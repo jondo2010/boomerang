@@ -1,0 +1,16 @@
+[package]
+name = "boomerang-runtime-contract-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+## Enable Serde support for portable types.
+serde = ["boomerang_runtime_types/serde"]
+
+[dependencies]
+document-features = "0.2"
+boomerang_runtime_types = { path = "../../..", default-features = false }

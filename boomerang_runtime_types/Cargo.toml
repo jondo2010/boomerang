@@ -1,0 +1,21 @@
+[package]
+name = "boomerang_runtime_types"
+description = "Portable borrowed deployment image contracts for Boomerang."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+## Provide shared observation state for native applications.
+hosted-observation = []
+## Enable Serde support for portable types.
+serde = ["dep:serde"]
+
+[dependencies]
+document-features.workspace = true
+thiserror.workspace = true
+tinymap.workspace = true
+serde = { workspace = true, optional = true, features = ["derive"] }

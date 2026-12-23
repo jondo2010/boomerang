@@ -1,12 +1,14 @@
+//! Compilation requests and target configuration.
+
 use crate::{
     render::{self, BindingConfiguration},
     *,
 };
 use boomerang_builder::{compiler::*, ComponentDescriptor};
-use std::collections::{btree_map::Entry, BTreeMap};
+use std::collections::BTreeMap;
 
 /// Explicit deployment choices shared by independently compiled application packages.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct DeploymentConfiguration {
     /// Deployment label attached to compilation diagnostics.
     pub name: String,
@@ -38,17 +40,53 @@ impl DeploymentInputs {
     /// This API selects no member target. The RTI package owns its target and toolchain.
     /// Local coordination returns a render-stage error.
     pub fn compile_coordination(self) -> Result<CoordinationCompilationOutput, CompilationError> {
+        self.compile_portable_coordination(&PortableOptions::default())
+    }
+    /// Generate the coordinator from the same portable lowering and policies as its members.
+    pub fn compile_portable_coordination(
+        self,
+        options: &PortableOptions,
+    ) -> Result<CoordinationCompilationOutput, CompilationError> {
+        options
+            .validate()
+            .map_err(|e| CompilationError::new(Stage::Lower, DiagnosticCode::InvalidInput, e))?;
         let name = self.configuration.name.clone();
-        let image = self.lower()?;
+        let (image, _) = self.lower_portable(options)?;
         let tokens = coordination::render_definitions(&image)
             .map_err(|e| CompilationError::render(e, &name))?;
         let source = render::format_rust(tokens).map_err(|e| CompilationError::render(e, &name))?;
         Ok(CoordinationCompilationOutput { image, source })
     }
+
     /// Use the builder's canonical semantic validation, lowering, and image validation.
     pub fn lower(self) -> Result<OwnedCompiledDeployment, CompilationError> {
+        let name = self.configuration.name.clone();
+        self.resolve()?
+            .lower()
+            .map_err(|e| CompilationError::lower(e, &name))
+    }
+
+    /// Resolve portable policies before the builder constructs execution levels.
+    fn lower_portable(
+        self,
+        options: &PortableOptions,
+    ) -> Result<
+        (
+            OwnedCompiledDeployment,
+            Vec<boomerang_builder::compiler::local::OwnedLocalSchedule>,
+        ),
+        CompilationError,
+    > {
+        let name = self.configuration.name.clone();
+        self.resolve()?
+            .lower_portable(options)
+            .map_err(|e| CompilationError::lower(e, &name))
+    }
+
+    /// Resolve component bindings and placement against the deployment configuration.
+    fn resolve(self) -> Result<ResolvedDeployment, CompilationError> {
         let config = self.configuration;
-        let resolved = ResolvedDeployment::new(
+        ResolvedDeployment::new(
             self.topology,
             self.catalog,
             self.bindings,
@@ -57,10 +95,7 @@ impl DeploymentInputs {
             config.coordination,
             config.boundaries,
         )
-        .map_err(|e| CompilationError::resolve(e, &config.name))?;
-        resolved
-            .lower()
-            .map_err(|e| CompilationError::lower(e, &config.name))
+        .map_err(|e| CompilationError::resolve(e, &config.name))
     }
 }
 /// Target facts supplied by the caller; never inferred from host `cfg!` values.
@@ -85,11 +120,41 @@ impl TargetContext {
     pub fn triple(&self) -> &TargetTriple {
         &self.triple
     }
+    /// Validate a member from either a configuration or a compiled deployment.
+    pub(crate) fn check_member<T>(
+        &self,
+        member: &str,
+        selected: Option<(T, &TargetTriple)>,
+        name: &str,
+    ) -> Result<T, CompilationError> {
+        let (key, target) = selected.ok_or_else(|| {
+            CompilationError::new(
+                Stage::Target,
+                DiagnosticCode::MissingTarget,
+                format!("missing federate '{member}'"),
+            )
+            .deployment(name)
+        })?;
+        if target != self.triple() {
+            return Err(CompilationError::new(
+                Stage::Target,
+                DiagnosticCode::TargetMismatch,
+                format!(
+                    "federate '{member}' targets '{target}' but target context is '{}'",
+                    self.triple()
+                ),
+            )
+            .deployment(name));
+        }
+        Ok(key)
+    }
+
     /// Captured `CARGO_CFG_*` facts. Interpretation remains the application's policy.
     pub fn cfg(&self) -> &BTreeMap<String, String> {
         &self.cfg
     }
     #[cfg(feature = "cargo-build")]
+    /// Attach the target configuration values from Cargo.
     pub(crate) fn with_cfg(mut self, cfg: BTreeMap<String, String>) -> Self {
         self.cfg = cfg;
         self
@@ -98,30 +163,18 @@ impl TargetContext {
 /// Explicit pure compilation request. Registration and selection are separate operations.
 #[derive(Debug)]
 pub struct Compilation {
-    /// Owned target-neutral application structure supplied to builder resolution.
-    topology: ApplicationTopology,
+    /// Registrations shared by both generation paths.
+    application: Application,
     /// Explicit deployment choices shared by all federates in the compiled image.
     configuration: DeploymentConfiguration,
     /// Stable identity of the federate selected for Rust source generation.
     federate: FederateId,
     /// Caller-supplied target facts checked before builder lowering.
     target: TargetContext,
-    /// Owned canonical host descriptors keyed by implementation identity.
-    catalog: ImplementationCatalog,
-    /// Rust payload export paths kept outside semantic resolution.
-    exports: BTreeMap<ImplementationId, PayloadExports>,
-    /// Explicit mapping from stable component-instance identity to registered implementation identity.
-    selections: BTreeMap<ComponentInstanceId, ImplementationId>,
     /// Application-installed runtime capabilities used by the generated binding constructor.
     bindings: BindingConfiguration,
-}
-/// Owned validated image and generated Rust for the selected federate.
-#[derive(Debug)]
-pub struct CompilationOutput {
-    /// Owned, validated deployment image containing all configured federates.
-    pub image: OwnedCompiledDeployment,
-    /// Formatted Rust tables and binding definitions for the selected federate.
-    pub source: String,
+    /// Concrete application alias selected for post-link measurement.
+    resource_manifest: Option<PayloadExports>,
 }
 /// Owned validated deployment image and target-neutral coordination source.
 #[derive(Debug)]
@@ -132,6 +185,51 @@ pub struct CoordinationCompilationOutput {
     pub source: String,
 }
 impl Compilation {
+    /// Compile a single local Federate from a validated placement plan.
+    pub fn local(plan: DeploymentPlan, target: TargetContext) -> Result<Self, CompilationError> {
+        Self::local_with(plan, target, None)
+    }
+
+    /// Bind a configured application to a local plan before Cargo source publication.
+    pub fn local_application(
+        application: Application,
+        plan: DeploymentPlan,
+        target: TargetContext,
+    ) -> Result<Self, CompilationError> {
+        Self::local_with(plan, target, Some(application))
+    }
+
+    /// Prepare a single-Federate compilation with optional application registrations.
+    fn local_with(
+        plan: DeploymentPlan,
+        target: TargetContext,
+        application: Option<Application>,
+    ) -> Result<Self, CompilationError> {
+        let member = plan.local_member().ok_or_else(|| {
+            CompilationError::new(
+                Stage::Target,
+                DiagnosticCode::InvalidInput,
+                "expected a single local Federate",
+            )
+        })?;
+        let configuration = crate::hosted::typed_configuration(&plan, target.triple())?;
+        let application = match application {
+            Some(mut app) => {
+                app.place(plan)?;
+                app
+            }
+            None => Application::new(plan.into_parts().0),
+        };
+        Ok(Self {
+            application,
+            configuration,
+            federate: member.id().clone(),
+            target,
+            bindings: BindingConfiguration::default(),
+            resource_manifest: None,
+        })
+    }
+
     pub fn new(
         topology: ApplicationTopology,
         configuration: DeploymentConfiguration,
@@ -139,15 +237,49 @@ impl Compilation {
         target: TargetContext,
     ) -> Self {
         Self {
-            topology,
+            application: Application::new(topology),
             configuration,
             federate,
             target,
-            catalog: ImplementationCatalog::new(),
-            exports: BTreeMap::new(),
-            selections: BTreeMap::new(),
             bindings: BindingConfiguration::default(),
+            resource_manifest: None,
         }
+    }
+    /// Emit measurements for a concrete application alias, such as `crate::Application`.
+    ///
+    /// Use this same alias for construction. Host tooling owns budget enforcement.
+    pub fn with_resource_manifest(
+        mut self,
+        application_type: &str,
+    ) -> Result<Self, CompilationError> {
+        let path = syn::parse_str::<syn::Path>(application_type).map_err(|e| {
+            CompilationError::new(
+                Stage::Registration,
+                DiagnosticCode::InvalidInput,
+                e.to_string(),
+            )
+        })?;
+        if path
+            .segments
+            .iter()
+            .any(|segment| !matches!(segment.arguments, syn::PathArguments::None))
+        {
+            return Err(CompilationError::new(
+                Stage::Registration,
+                DiagnosticCode::InvalidInput,
+                "resource manifest requires a concrete application alias",
+            ));
+        }
+        self.resource_manifest = Some(PayloadExports {
+            path,
+            authored: None,
+        });
+        Ok(self)
+    }
+    #[cfg(feature = "cargo-build")]
+    /// Check whether the request includes a resource manifest.
+    pub(crate) fn resource_manifest_enabled(&self) -> bool {
+        self.resource_manifest.is_some()
     }
     pub fn target(&self) -> &TargetContext {
         &self.target
@@ -157,129 +289,89 @@ impl Compilation {
     pub fn binding_configuration(&mut self, configuration: BindingConfiguration) {
         self.bindings = configuration;
     }
+    /// Register an implementation for the selected deployment.
     pub fn register(
         &mut self,
         implementation: ImplementationId,
         descriptor: ComponentDescriptor,
         payload: PayloadExports,
     ) -> Result<(), CompilationError> {
-        match self.exports.entry(implementation.clone()) {
-            Entry::Vacant(entry) => {
-                self.catalog.insert(implementation, descriptor);
-                entry.insert(payload);
-                Ok(())
-            }
-            Entry::Occupied(_) => Err(CompilationError::new(
-                Stage::Registration,
-                DiagnosticCode::DuplicateRegistration,
-                format!("duplicate implementation '{implementation}'"),
-            )
-            .deployment(&self.configuration.name)
-            .implementation(&implementation)),
-        }
+        self.application
+            .register(implementation, descriptor, payload)
+            .map_err(|error| error.deployment(&self.configuration.name))
     }
+
+    /// Select the implementation for one component.
     pub fn select(
         &mut self,
         component: ComponentInstanceId,
         implementation: ImplementationId,
     ) -> Result<(), CompilationError> {
-        match self.selections.entry(component.clone()) {
-            Entry::Vacant(entry) => {
-                entry.insert(implementation);
-                Ok(())
-            }
-            Entry::Occupied(_) => Err(CompilationError::new(
-                Stage::Registration,
-                DiagnosticCode::DuplicateSelection,
-                format!("duplicate selection for '{component}'"),
-            )
-            .deployment(&self.configuration.name)
-            .component(&component)
-            .implementation(&implementation)),
-        }
+        self.application
+            .select(component, implementation)
+            .map_err(|error| error.deployment(&self.configuration.name))
     }
-    /// Consume this request without filesystem, environment, process, or publication effects.
-    /// Descriptor fingerprints remain available for rendering after lowering consumes the catalog.
-    pub fn compile(self) -> Result<CompilationOutput, CompilationError> {
-        let deployment_name = self.configuration.name.clone();
-        let name = &deployment_name;
-        let federate = self
+
+    /// Access the registered application independently of the selected deployment.
+    pub fn application(&self) -> &Application {
+        &self.application
+    }
+
+    /// Compile the selected member with default portable storage and scheduling policies.
+    pub fn compile(self) -> Result<PortableCompilationOutput, CompilationError> {
+        self.compile_portable(PortableOptions::default())
+    }
+
+    /// Compile local deployment parts or one distributed Federate.
+    pub fn compile_portable(
+        self,
+        options: PortableOptions,
+    ) -> Result<PortableCompilationOutput, CompilationError> {
+        self.bindings.validate_services()?;
+        self.validate_target()?;
+        let deployment = self
+            .application
+            .compile_portable(self.configuration, &options)?;
+        let source = deployment.render_member(
+            self.federate.as_str(),
+            &self.target,
+            crate::application::MemberOutput::Portable(
+                self.resource_manifest.as_ref().map(|alias| &alias.path),
+            ),
+        )?;
+        Ok(PortableCompilationOutput {
+            image: deployment.image,
+            source,
+            companions: deployment.companions,
+            options,
+        })
+    }
+
+    /// Reject invalid single-artifact requests before lowering.
+    fn validate_target(&self) -> Result<(), CompilationError> {
+        let selected = self
             .configuration
             .federates
             .iter()
             .find(|f| f.id() == &self.federate)
-            .ok_or_else(|| {
-                CompilationError::new(
-                    Stage::Target,
-                    DiagnosticCode::MissingTarget,
-                    format!("missing federate '{}'", self.federate),
-                )
-                .deployment(name)
-            })?;
-        if federate.target() != self.target.triple() {
-            return Err(CompilationError::new(
-                Stage::Target,
-                DiagnosticCode::TargetMismatch,
-                format!(
-                    "federate '{}' targets '{}' but target context is '{}'",
-                    self.federate,
-                    federate.target(),
-                    self.target.triple()
-                ),
-            )
-            .deployment(name));
-        }
-        let bindings = self.selections.into_iter().map(|(component, implementation)| {
-            if !self.catalog.contains_key(&implementation) {
-                return Err(CompilationError::new(
-                    Stage::Registration, DiagnosticCode::MissingRegistration,
-                    format!("component '{component}' selects unregistered implementation '{implementation}'"),
-                ).deployment(name).component(&component).implementation(&implementation));
-            }
-            Ok(ImplementationBinding::new(component, implementation))
-        }).collect::<Result<Vec<_>, CompilationError>>()?;
-        let expected_fingerprints = self
-            .catalog
-            .iter()
-            .map(|(implementation, descriptor)| (implementation.clone(), descriptor.fingerprint()))
-            .collect();
-        let mut options = self.bindings;
-        options.distributed = matches!(
-            self.configuration.coordination,
-            CoordinationSelection::Distributed { .. }
-        );
-        let image = DeploymentInputs {
-            topology: self.topology,
-            configuration: self.configuration,
-            catalog: self.catalog,
-            bindings,
-        }
-        .lower()?;
-        let (index, _) = image
-            .federates()
-            .iter()
-            .find(|(_, f)| f.id() == &self.federate)
-            .expect("validated federate selection");
-        let slice = image.federate_slice(index).map_err(|e| {
-            CompilationError::new(Stage::Render, DiagnosticCode::Render, e.to_string())
-                .deployment(name)
-                .cause(e)
-        })?;
-        let mut tokens =
-            render::render_definitions(&slice, &expected_fingerprints, &self.exports, &options)
-                .map_err(|e| CompilationError::render(e, name))?;
-        if image.with_coordination(|projection| {
-            matches!(
-                projection,
-                boomerang_runtime::image::CoordinationProjection::CentralRti(_)
-            )
-        }) {
-            tokens.extend(
-                coordination::render_definitions(&image)
-                    .map_err(|e| CompilationError::render(e, name))?,
-            );
-        }
-        let source = render::format_rust(tokens).map_err(|e| CompilationError::render(e, name))?;
-        Ok(CompilationOutput { image, source })
+            .map(|f| ((), f.target()));
+        self.target
+            .check_member(self.federate.as_str(), selected, &self.configuration.name)
     }
+}
+
+/// Builder-owned replacement compilation options.
+pub use boomerang_builder::compiler::local::PortableOptions;
+
+/// Owned canonical deployment and explicitly selected replacement source.
+#[derive(Debug)]
+pub struct PortableCompilationOutput {
+    /// Canonical validated deployment.
+    pub image: OwnedCompiledDeployment,
+    /// Replacement application definitions.
+    pub source: String,
+    /// Host-owned policy tables over the canonical Enclave domain.
+    pub companions: Vec<boomerang_builder::compiler::local::OwnedLocalSchedule>,
+    /// Options selected for generated storage and scheduling policies.
+    pub options: PortableOptions,
 }

@@ -1,15 +1,15 @@
 //! Shared source generation from validated builder models and explicit payload paths.
 //! Application entry points own startup policy; these functions emit only definitions.
-mod bindings;
+pub(crate) mod authored;
+pub use authored::authored_schedule;
 mod image;
-use crate::PayloadExports;
-use anyhow::{anyhow, Context, Result};
-use boomerang_builder::compiler::{
-    ComponentInstanceId, FederateSlice, ImplementationId, RequiredBinding,
-};
+pub(crate) mod indices;
+/// Explicit replacement generation without legacy bindings.
+pub(crate) mod portable;
+use anyhow::{Context, Result};
+use boomerang_builder::compiler::{ComponentInstanceId, FederateSlice};
 use proc_macro2::TokenStream;
-use quote::quote;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Runtime capabilities installed by the application's startup code.
 #[derive(Debug, Default)]
@@ -18,8 +18,19 @@ pub struct BindingConfiguration {
     pub sources: BTreeMap<ComponentInstanceId, u32>,
     /// The application installs a manual clock before execution.
     pub manual_clock: bool,
-    /// Generate a binding function accepting the central RTI client bindings and sink.
-    pub distributed: bool,
+}
+impl BindingConfiguration {
+    /// Reject unsupported manual clock and source services before generation.
+    pub(crate) fn validate_services(&self) -> Result<(), crate::CompilationError> {
+        if self.manual_clock || !self.sources.is_empty() {
+            return Err(crate::CompilationError::new(
+                crate::Stage::Lower,
+                crate::DiagnosticCode::InvalidInput,
+                "generation does not support optional clock or source services",
+            ));
+        }
+        Ok(())
+    }
 }
 /// Format and validate generated Rust before returning it to a publisher.
 pub fn format_rust(tokens: TokenStream) -> Result<String> {
@@ -30,64 +41,28 @@ pub fn format_rust(tokens: TokenStream) -> Result<String> {
 pub fn image_fingerprint_input(slice: &FederateSlice<'_>) -> Result<String> {
     let mut tables = image::render_federate(slice);
     for (index, enclave) in slice.enclaves().iter().enumerate() {
-        tables.extend(enclave.with_image(|image| image::render_enclave_image(index, &image)));
+        tables.extend(enclave.with_image(|image| {
+            image::render_enclave_image(index, &image, &indices::KeySpace::Inline)
+        }));
     }
     format_rust(tables)
 }
-/// Emit image tables, compatibility checks, and callable typed binding construction.
-/// Each map key is the explicit implementation identity in the compiled image.
-pub fn render_definitions(
-    slice: &FederateSlice<'_>,
-    expected_fingerprints: &BTreeMap<
-        ImplementationId,
-        boomerang_runtime::binding::DescriptorFingerprint,
-    >,
-    exports: &BTreeMap<ImplementationId, PayloadExports>,
-    configuration: &BindingConfiguration,
-) -> Result<TokenStream> {
-    let selected = slice
-        .enclaves()
-        .iter()
-        .flat_map(|enclave| enclave.required_bindings().iter())
-        .map(RequiredBinding::implementation)
-        .collect::<BTreeSet<_>>();
-    let mut checks = TokenStream::new();
-    for implementation in selected {
-        let (Some(fingerprint), Some(payload)) = (
-            expected_fingerprints.get(implementation),
-            exports.get(implementation),
-        ) else {
-            return Err(anyhow!(
-                "missing registration for implementation '{implementation}'"
-            ));
-        };
-        let bytes = fingerprint.to_bytes();
-        let bytes = bytes.iter();
-        let path = &payload.path;
-        checks.extend(quote! {
-            const _: ()=boomerang_runtime::binding::assert_descriptor_fingerprint(boomerang_runtime::binding::DescriptorFingerprint::new([#(#bytes),*]),<#path::Payload as boomerang_runtime::binding::ComponentPayload>::DESCRIPTOR_FINGERPRINT);
-        });
+pub use portable::{local_runner, local_runner_with_payloads, RunnerConstructor, RunnerTarget};
+
+#[cfg(test)]
+mod tests {
+    use quote::quote;
+
+    use crate::render::format_rust;
+
+    /// Confirms malformed structural output fails at the publication boundary.
+    #[test]
+    fn malformed_generated_tokens_are_rejected_before_publication() {
+        let error = format_rust(quote!(fn incomplete)).unwrap_err();
+
+        assert!(
+            error.to_string().contains("generated Rust syntax"),
+            "{error:#}"
+        );
     }
-    let mut routes = BTreeMap::new();
-    let mut tables = TokenStream::new();
-    for (index, enclave) in slice.enclaves().iter().enumerate() {
-        enclave.with_image(|img| -> Result<()> {
-            tables.extend(image::render_enclave_image(index, &img));
-            bindings::collect_route_bindings(&mut routes, enclave, &img, exports)
-        })?;
-    }
-    let federate = image::render_federate(slice);
-    let bindings = bindings::render_bindings(
-        slice.enclaves(),
-        slice.enclave_range().start(),
-        exports,
-        routes,
-        configuration,
-    )?;
-    Ok(quote! {
-        use boomerang_runtime::{EnclaveBindings,FederateBindings};
-        use boomerang_runtime::image::*;
-        use tinymap::{IndexSpan,SliceRange,TinyMapRef};
-        #checks #tables #federate #bindings
-    })
 }

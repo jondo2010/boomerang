@@ -1,0 +1,518 @@
+use boomerang_builder::{
+    compiler::{local::PortableOptions, *},
+    DescriptorBound::Known,
+    DescriptorBounds,
+};
+use boomerang_runtime_types::image::RecoveryPolicy;
+
+fn gain(offset: u64) -> ReactorDeclaration {
+    ReactorDeclaration {
+        contract: "GainPorts".into(),
+        implementation: "Gain".into(),
+        fields: vec![
+            ReactorField::Input(
+                "input".into(),
+                PayloadSchema {
+                    key: "test/v1",
+                    local: std::any::TypeId::of::<u32>(),
+                },
+            ),
+            ReactorField::Output(
+                "output".into(),
+                PayloadSchema {
+                    key: "test/v1",
+                    local: std::any::TypeId::of::<u32>(),
+                },
+            ),
+            ReactorField::Timer("tick".into(), offset),
+        ],
+        reactions: vec![
+            ReactionDeclaration {
+                deadline: None,
+                external_effect: false,
+                mode: None,
+                mutable: false,
+                name: "scale".into(),
+                triggers: vec![ReactionTrigger::Field("input".into())],
+                arguments: vec![
+                    ReactionArgument::Write("output".into()),
+                    ReactionArgument::Read("input".into()),
+                ],
+                priority: 7,
+            },
+            ReactionDeclaration {
+                deadline: None,
+                external_effect: false,
+                mode: None,
+                mutable: false,
+                name: "observe".into(),
+                triggers: vec![
+                    ReactionTrigger::Field("tick".into()),
+                    ReactionTrigger::Shutdown,
+                ],
+                arguments: vec![],
+                priority: 3,
+            },
+        ],
+    }
+}
+
+#[test]
+fn failed_projection_does_not_reserve_the_instance_or_implementation_bounds() -> anyhow::Result<()>
+{
+    let mut draft = TopologyDraft::new("projection")?;
+    let first = gain(5).resolve()?;
+    let mut leaked = None;
+    let result = draft.component_tree("gain", [("gain", &first)], |ports| {
+        leaked = Some(ports.output::<u32>("output")?);
+        ports.input::<bool>("input")
+    });
+    assert!(matches!(result, Err(TopologyAuthoringError::Interface(_))));
+
+    // A leaked catalog entry rejects different bounds even when the component ID is reusable.
+    let retry = gain(5).resolve_with_bounds(DescriptorBounds {
+        state_bytes: Known(16),
+        ..Default::default()
+    })?;
+    let (accepted, _) = draft.component_tree("gain", [("gain", &retry)], |ports| {
+        ports.input::<u32>("input")
+    })?;
+    // Reusing the same stable path must not revive a handle from the rejected projection.
+    assert!(matches!(
+        draft.connect(&leaked.unwrap(), &accepted.ports),
+        Err(TopologyAuthoringError::ForeignHandle)
+    ));
+    let (graph, catalog, bindings) = draft.finish_configured()?;
+    ResolvedDeployment::local(
+        &graph,
+        catalog,
+        bindings,
+        TargetTriple::new("x86_64-unknown-linux-gnu")?,
+    )?;
+    Ok(())
+}
+
+fn deployment(export: ReactorDeclaration) -> anyhow::Result<ResolvedDeployment> {
+    let mut topology = TopologyDraft::new("pair")?;
+    let enclave = topology.enclave("first")?;
+    let gain = gain(5).resolve()?;
+    let a = topology.component("first", &gain, &enclave)?;
+    let b = topology.component("second", &gain, &enclave)?;
+    topology.connect(&a.output::<u32>("output")?, &b.input::<u32>("input")?)?;
+    let export = export.resolve_with_bounds(DescriptorBounds {
+        queue_capacity: Known(4),
+        payload_bytes: Known(64),
+        state_bytes: Known(16),
+        scratch_bytes: Known(64),
+    })?;
+    let implementation = ImplementationId::new("Gain")?;
+    let host = FederateId::new("host")?;
+    Ok(ResolvedDeployment::new(
+        topology.finish()?,
+        [(implementation.clone(), export.descriptor().clone())].into(),
+        ["first", "second"].map(|instance| {
+            ImplementationBinding::new(
+                ComponentInstanceId::new(instance).unwrap(),
+                implementation.clone(),
+            )
+        }),
+        [PlacementAssignment::new(
+            PlacementGroupId::new("placement/first")?,
+            host.clone(),
+        )],
+        [FederateConfig::new(
+            host,
+            TargetTriple::new("x86_64-unknown-linux-gnu")?,
+            RuntimeBackendId::new("native")?,
+            RecoveryPolicy::FailStop,
+        )],
+        CoordinationSelection::Local,
+        [],
+    )?)
+}
+
+#[test]
+fn shared_implementation_preserves_instance_slots_and_parameter_order() -> anyhow::Result<()> {
+    let (image, schedules) = deployment(gain(5))?.lower_portable(&PortableOptions::default())?;
+    let enclave = image.enclaves().values().next().unwrap();
+    let mut pairs = Vec::new();
+    for (args, policy) in enclave
+        .callback_arguments()
+        .iter()
+        .zip(&schedules[0].reactions)
+    {
+        match args.as_slice() {
+            [CallbackArgument::Output(y), CallbackArgument::Input(x)] => {
+                assert_eq!(policy.priority, 7);
+                if pairs.is_empty() {
+                    let declaration = gain(5);
+                    let reaction = &declaration.reactions[0];
+                    for invalid in [
+                        vec![args[0]],
+                        vec![args[1], args[0]],
+                        vec![args[0], args[1], args[0]],
+                    ] {
+                        assert!(matches!(
+                            reaction.bind_arguments(&invalid),
+                            Err(DeclarationError::Layout(..))
+                        ));
+                    }
+                }
+                pairs.push((*y, *x));
+            }
+            [] => assert_eq!(policy.priority, 3),
+            _ => panic!("unexpected callback arguments {args:?}"),
+        }
+    }
+    assert_eq!(enclave.callback_arguments().len(), 4);
+    assert_eq!(pairs.len(), 2);
+    assert_ne!(pairs[0].0, pairs[1].0);
+    assert_ne!(pairs[0].1, pairs[1].1);
+    Ok(())
+}
+
+#[test]
+fn configured_offsets_share_code_but_require_matching_exports() -> anyhow::Result<()> {
+    let bounds = DescriptorBounds {
+        queue_capacity: Known(4),
+        payload_bytes: Known(64),
+        state_bytes: Known(16),
+        scratch_bytes: Known(64),
+    };
+    let mut graph = TopologyDraft::new("pair")?;
+    let first = gain(5).resolve_with_bounds(bounds)?;
+    let second = gain(6).resolve_with_bounds(bounds)?;
+    let a = graph.instance("first", &first)?;
+    let b = graph.instance("second", &second)?;
+    let graph = graph.finish()?;
+    let resolve = |export: &ConfiguredComponent| -> anyhow::Result<ResolvedDeployment> {
+        let mut catalog = ImplementationCatalog::new();
+        let selections = [
+            export.register(a.id().clone(), &mut catalog)?,
+            second.register(b.id().clone(), &mut catalog)?,
+        ];
+        assert_eq!(catalog.len(), 1);
+        Ok(ResolvedDeployment::local(
+            &graph,
+            catalog,
+            selections,
+            TargetTriple::new("x86_64-unknown-linux-gnu")?,
+        )?)
+    };
+    let options = PortableOptions::default();
+    assert!(matches!(
+        resolve(&second)?.lower_portable(&options),
+        Err(CompileError::InvalidDeployment { .. })
+    ));
+    let (image, _) = resolve(&first)?.lower_portable(&options)?;
+    let enclave = image.enclaves().values().next().unwrap();
+    enclave.with_image(|image| {
+        let offsets = image
+            .timer_startup_actions
+            .iter()
+            .map(|action| action.logical_delay_nanos())
+            .collect::<Vec<_>>();
+        assert_eq!(offsets, [5, 6]);
+    });
+    let declarations = enclave
+        .reactor_declarations()
+        .map(|(id, d, _)| (id.to_string(), d.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        declarations,
+        [("first".into(), gain(5)), ("second".into(), gain(6))]
+    );
+    Ok(())
+}
+
+#[test]
+fn rejects_mismatched_exports_before_execution() -> anyhow::Result<()> {
+    let mut no_write = gain(5);
+    no_write.reactions[0].arguments.remove(0);
+    for export in [gain(6), no_write] {
+        let result = deployment(export)?.lower_portable(&PortableOptions::default());
+        assert!(matches!(
+            result,
+            Err(CompileError::InvalidDeployment { .. })
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn transition_requires_one_group_and_one_destination_per_reaction() {
+    let mut declaration = gain(5);
+    let transition = ReactionArgument::Transition("b".into(), ModeTransitionKind::Reset);
+    declaration.reactions[0].arguments.push(transition);
+    assert!(matches!(
+        declaration.clone().resolve(),
+        Err(DeclarationError::Modes(_))
+    ));
+
+    declaration
+        .fields
+        .push(ReactorField::Modes("modes".into(), "a".into()));
+    declaration.reactions[0]
+        .arguments
+        .push(ReactionArgument::Transition(
+            "a".into(),
+            ModeTransitionKind::History,
+        ));
+    assert!(matches!(
+        declaration.resolve(),
+        Err(DeclarationError::Modes(_))
+    ));
+}
+
+#[test]
+fn rejects_invalid_port_access_during_import() {
+    for invalid in [
+        ReactionArgument::Write("input".into()),
+        ReactionArgument::Read("tick".into()),
+        ReactionArgument::Read("absent".into()),
+        ReactionArgument::Write("output".into()),
+    ] {
+        let mut declaration = gain(5);
+        declaration.reactions[0].arguments.push(invalid);
+        assert!(matches!(
+            declaration.resolve(),
+            Err(DeclarationError::Access { reaction, .. }) if reaction == "scale"
+        ));
+    }
+}
+
+#[cfg(feature = "descriptor-fingerprint")]
+#[test]
+fn configured_fingerprint_preserves_timing_and_implementation_identity_preserves_abi(
+) -> anyhow::Result<()> {
+    let baseline = gain(5).resolve()?;
+    let mut reversed = gain(5);
+    reversed.reactions[0].arguments.reverse();
+    let mut optional = gain(5);
+    optional.reactions[0].arguments[1] = ReactionArgument::OptionalRead("input".into());
+    let mut stop = gain(5);
+    stop.reactions[0].arguments.push(ReactionArgument::Stop);
+    let mut receiver = gain(5);
+    receiver.reactions[0].mutable = true;
+    let mut payload = gain(5);
+    for field in &mut payload.fields {
+        if let ReactorField::Input(_, schema) | ReactorField::Output(_, schema) = field {
+            schema.key = "test/v2";
+        }
+    }
+    let offset = gain(6).resolve()?;
+    assert_eq!(
+        baseline.descriptor().implementation_fingerprint(),
+        offset.descriptor().implementation_fingerprint()
+    );
+    assert_ne!(
+        baseline.descriptor().fingerprint(),
+        offset.descriptor().fingerprint()
+    );
+    for changed in [reversed, optional, stop, receiver, payload] {
+        let changed = changed.resolve()?;
+        assert_eq!((&baseline).contract(), (&changed).contract());
+        assert_ne!(
+            baseline.descriptor().implementation_fingerprint(),
+            changed.descriptor().implementation_fingerprint()
+        );
+        assert_ne!(
+            baseline.descriptor().fingerprint(),
+            changed.descriptor().fingerprint()
+        );
+    }
+    Ok(())
+}
+
+#[test]
+fn lifecycle_names_cannot_alias_one_shot_timers() {
+    for reserved in ["startup", "shutdown"] {
+        let mut declaration = gain(5);
+        declaration
+            .fields
+            .push(ReactorField::Timer(reserved.into(), 17));
+        assert!(
+            matches!(declaration.resolve(),Err(DeclarationError::DuplicateField(name)) if name==reserved)
+        );
+    }
+}
+
+#[test]
+fn reject_wrong_handle_types_and_conflicting_payload_contracts() -> anyhow::Result<()> {
+    for conflict in [
+        PayloadSchema {
+            key: "test/v1",
+            local: std::any::TypeId::of::<i32>(),
+        },
+        PayloadSchema {
+            key: "test/v2",
+            local: std::any::TypeId::of::<u32>(),
+        },
+    ] {
+        let mut declaration = gain(5);
+        declaration.fields[1] = ReactorField::Output("output".into(), conflict);
+        let mut topology = TopologyDraft::new("invalid")?;
+        let enclave = topology.enclave("local")?;
+        let ports = topology.component("gain", &declaration.resolve()?, &enclave)?;
+        assert!(matches!(
+            ports.input::<i32>("input"),
+            Err(DeclarationError::Port(_))
+        ));
+        assert!(topology
+            .finish()
+            .unwrap_err()
+            .to_string()
+            .contains("inconsistent payload schema"));
+    }
+    Ok(())
+}
+
+#[test]
+fn direct_child_inherits_placement_and_rejects_a_split() -> anyhow::Result<()> {
+    let mut declaration = gain(5);
+    let schema = declaration.fields[0].schema().unwrap();
+    declaration.fields.extend([
+        ReactorField::Child("inner".into()),
+        ReactorField::ChildInput("inner.input".into(), schema),
+        ReactorField::ChildOutput("inner.output".into(), schema),
+    ]);
+    let mut graph = TopologyDraft::new("parent")?;
+    let parent = graph.instance("outer", &declaration.resolve()?)?;
+    let child = graph.child(&parent, "inner", &gain(6).resolve()?)?;
+    let graph = graph.finish()?;
+    let mut builder = DeploymentBuilder::new(&graph);
+    let host = builder.federate("host")?;
+    let worker = builder.enclave(&host, "worker")?;
+    builder.assign(&parent, &worker)?;
+    builder.assign(&child, &host)?;
+    assert!(builder.finish().is_err());
+    let local = DeploymentBuilder::local(&graph)?;
+    assert_eq!(local.topology().reactors().count(), 2);
+    assert_eq!(local.topology().enclaves().count(), 1);
+    Ok(())
+}
+
+#[test]
+fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()> {
+    use boomerang_runtime_types::image::DeadlineMissImage;
+    let mut declaration = gain(5);
+    let [body, handler] = declaration.reactions.as_mut_slice() else {
+        unreachable!()
+    };
+    body.deadline = Some((
+        13,
+        boomerang_runtime_types::image::DeadlineMiss::Handler(handler.name.clone()),
+    ));
+    body.arguments.clear();
+    handler.triggers.clear();
+    handler.external_effect = true;
+    handler.arguments = vec![
+        ReactionArgument::OptionalRead("input".into()),
+        ReactionArgument::Write("output".into()),
+    ];
+    let component = declaration.resolve_with_bounds(DescriptorBounds {
+        queue_capacity: Known(4),
+        payload_bytes: Known(64),
+        state_bytes: Known(16),
+        scratch_bytes: Known(64),
+    })?;
+    let mut graph = TopologyDraft::new("control")?;
+    let node = graph.instance("node", &component)?;
+    let mut catalog = ImplementationCatalog::new();
+    let binding = component.register(node.id().clone(), &mut catalog)?;
+    let graph = graph.finish()?;
+    let deployment = ResolvedDeployment::local(
+        &graph,
+        catalog,
+        [binding],
+        TargetTriple::new("x86_64-unknown-linux-gnu")?,
+    )?;
+    let (image, schedules) = deployment.lower_portable(&PortableOptions::default())?;
+    let enclave = image.enclaves().values().next().unwrap();
+    let schedule = schedules[0].image();
+    let deadlines = schedule
+        .reactions
+        .values()
+        .filter_map(|p| p.deadline.as_ref())
+        .collect::<Vec<_>>();
+    assert_eq!(deadlines.len(), 1);
+    assert_eq!(deadlines[0].relative_nanos, 13);
+    let DeadlineMissImage::Handler(key) = deadlines[0].on_miss else {
+        panic!("missing handler")
+    };
+    assert!(matches!(
+        enclave.callback_arguments()[key.as_u32() as usize].as_slice(),
+        [CallbackArgument::Input(_), CallbackArgument::Output(_)]
+    ));
+    assert!(enclave.reactions()[key].external_effect());
+    Ok(())
+}
+
+#[test]
+fn compatible_override_preserves_the_frozen_instance() -> anyhow::Result<()> {
+    let bounds = DescriptorBounds {
+        queue_capacity: Known(4),
+        payload_bytes: Known(64),
+        state_bytes: Known(16),
+        scratch_bytes: Known(64),
+    };
+    let mut graph = TopologyDraft::new("substitution")?;
+    let default = gain(5).resolve_with_bounds(bounds)?;
+    let first = graph.instance("first", &default)?;
+    let second = graph.instance("second", &default)?;
+    let graph = graph.finish()?;
+    let mut alternate = gain(5);
+    alternate.implementation = "Alternate".into();
+    let replacement = alternate.clone().resolve_with_bounds(bounds)?;
+    let mut catalog = ImplementationCatalog::new();
+    let bindings = [
+        default.register(first.id().clone(), &mut catalog)?,
+        replacement.register(second.id().clone(), &mut catalog)?,
+    ];
+    let resolved = ResolvedDeployment::local(
+        &graph,
+        catalog,
+        bindings,
+        TargetTriple::new("x86_64-unknown-linux-gnu")?,
+    )?;
+    let (image, _) = resolved.lower_portable(&PortableOptions::default())?;
+    let actual = image
+        .enclaves()
+        .values()
+        .next()
+        .unwrap()
+        .reactor_declarations()
+        .map(|(_, decl, _)| decl.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(actual, [gain(5), alternate]);
+    Ok(())
+}
+
+#[test]
+fn local_resolution_equality_ignores_input_ownership() -> anyhow::Result<()> {
+    let mut draft = TopologyDraft::new("local")?;
+    let component = gain(5).resolve()?;
+    draft.component_tree("gain", [("gain", &component)], |_| Ok(()))?;
+    let (graph, catalog, bindings) = draft.finish_configured()?;
+    let target = TargetTriple::new("x86_64-unknown-linux-gnu")?;
+    let borrowed =
+        DeploymentResolution::local_borrowed(&graph, &catalog, &bindings, target.clone())?;
+    let owned = ResolvedDeployment::local(&graph, catalog.clone(), bindings.clone(), target)?;
+    assert_eq!(borrowed, owned);
+
+    let mut canonical = ImplementationBindings::default();
+    for binding in bindings {
+        canonical.insert(binding).unwrap();
+    }
+    let explicit = DeploymentResolution::borrowed(
+        owned.topology(),
+        &catalog,
+        &canonical,
+        owned.placements().cloned(),
+        owned.federates().cloned(),
+        CoordinationSelection::Local,
+        [],
+    )?;
+    assert_eq!(explicit, owned);
+    Ok(())
+}

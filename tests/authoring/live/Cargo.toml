@@ -1,0 +1,15 @@
+[package]
+name = "authoring-live"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+rx = { package = "boomerang", path = "../../../boomerang", features = ["hosted"] }
+contracts = { package = "authoring-contracts", path = "../contracts" }
+
+[dev-dependencies]
+boomerang_hosted = { workspace = true, features = ["bounded-tracing"] }
+tracing.workspace = true
+tracing-bounded.workspace = true

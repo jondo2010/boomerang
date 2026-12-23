@@ -1,0 +1,227 @@
+//! Check direct effects, rejected capabilities and final state extraction.
+#![expect(
+    dead_code,
+    reason = "Included examples expose CLI entry points that tests bypass."
+)]
+
+include!("../examples/deployment.rs");
+
+use boomerang::runtime::Terminal;
+#[test]
+fn shared_source_stops_after_five_publications() -> Result<(), Box<dyn std::error::Error>> {
+    let (mut run, source) = execute(Runner::default())?;
+    assert_eq!(run.terminal, Terminal::Graceful);
+    assert_eq!(
+        run.take_state::<components::Source>(&source).unwrap().next,
+        6
+    );
+    Ok(())
+}
+
+mod initialization {
+    // Reject unsupported capabilities before an initializer can touch the device.
+    use boomerang::{
+        builder::InitializerCapabilities, prelude::*, Describe, Frame, ReactorImplementation,
+        Signature,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static INITIALIZER_CALLS: AtomicUsize = AtomicUsize::new(0);
+
+    #[derive(Reactor)]
+    #[reactor(config=InitializerCapabilities)]
+    struct Driver;
+    impl Describe for Driver {
+        type Declaration = Self;
+        fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
+            emit(&[Signature {
+                id: "apply",
+                effect: true,
+                priority: 0,
+                deadline: None,
+                mode: "",
+                mutable: false,
+                triggers: &["startup"],
+                args: &[],
+            }])
+        }
+    }
+    impl Initialize for Driver {
+        fn hosted_requirements(
+            config: &InitializerCapabilities,
+        ) -> Option<&InitializerCapabilities> {
+            Some(config)
+        }
+        fn initialize(_: InitializerCapabilities) -> Result<Self, Error> {
+            INITIALIZER_CALLS.fetch_add(1, Ordering::SeqCst);
+            Ok(Self)
+        }
+    }
+    impl ReactorImplementation for Driver {
+        fn invoke(&mut self, _: &str, frame: &Frame<'_>) -> ReactionResult {
+            frame.effect(DirectOutcome::Committed)
+        }
+    }
+
+    #[test]
+    fn unsupported_capabilities_fail_before_user_initialization() -> anyhow::Result<()> {
+        for (output_observer, clock_control, source, action) in [
+            (false, false, None, true),
+            (true, false, None, false),
+            (false, true, None, false),
+            (false, false, Some("sensor"), false),
+            (true, true, Some("sensor"), false),
+        ] {
+            let mut app = TopologyBuilder::new("output")?;
+            app.register::<Driver>("Driver")?;
+            let requirements = InitializerCapabilities {
+                source: source.map(str::to_owned),
+                actions: if action {
+                    vec![boomerang::builder::ActionSlotId::new("Driver/sample").unwrap()]
+                } else {
+                    vec![]
+                },
+                clock_control,
+                output_observer,
+            };
+            let Err(error) = app.component::<Driver>("driver", requirements) else {
+                panic!("unsupported initializer accepted");
+            };
+            assert!(error.to_string().contains("unsupported"), "{error}");
+            assert!(app.ports("driver").is_err());
+        }
+        assert_eq!(INITIALIZER_CALLS.load(Ordering::SeqCst), 0);
+        Ok(())
+    }
+}
+
+mod outcomes {
+    include!("../examples/output_outcomes.rs");
+
+    use boomerang::{Describe, Frame, ReactorImplementation, Signature};
+    #[derive(Reactor)]
+    #[reactor(config=Calls)]
+    struct Failing(Calls);
+    #[reactions]
+    impl Failing {
+        #[init]
+        fn new(calls: Calls) -> Self {
+            Self(calls)
+        }
+        #[reaction(startup)]
+        #[effect]
+        fn apply(&self) -> DirectOutcome {
+            self.0.lock().unwrap().push("partial");
+            DirectOutcome::Failed
+        }
+        #[reaction(shutdown)]
+        fn stop(&self) {
+            self.0.lock().unwrap().push("shutdown");
+        }
+    }
+    #[test]
+    fn multiple_effects_and_instances_keep_their_own_order() -> anyhow::Result<()> {
+        let left = Calls::default();
+        let right = Calls::default();
+        execute(Runner::default(), left.clone(), right.clone())?;
+        assert_eq!(*left.lock().unwrap(), ["apply", "stop"]);
+        assert_eq!(*right.lock().unwrap(), ["apply", "stop"]);
+        Ok(())
+    }
+    #[test]
+    fn failed_effect_stops_before_shutdown_callbacks() -> anyhow::Result<()> {
+        let calls = Calls::default();
+        let mut app = TopologyBuilder::new("failure")?;
+        app.component::<Failing>("device", calls.clone())?;
+        assert!(Runner::default().run(app.finish()?).is_err());
+        assert_eq!(*calls.lock().unwrap(), ["partial"]);
+        Ok(())
+    }
+    #[test]
+    fn fast_forward_rejects_before_physical_side_effect() -> anyhow::Result<()> {
+        let calls = Calls::default();
+        let mut app = TopologyBuilder::new("early")?;
+        app.component::<Driver>("device", calls.clone())?;
+        assert!(Runner::logical().run(app.finish()?).is_err());
+        assert!(calls.lock().unwrap().is_empty());
+        Ok(())
+    }
+
+    // A handwritten binding can omit a report or submit one without a declaration.
+    type Binding = (Calls, Option<DirectOutcome>);
+    struct Bound<const DECLARED: bool>(Binding);
+    impl<const DECLARED: bool> Reactor for Bound<DECLARED> {
+        type Config = Binding;
+        type Resources = ();
+        type Interface = ();
+        fn configure(_: &Binding) -> Result<(), Error> {
+            Ok(())
+        }
+    }
+    impl<const DECLARED: bool> Describe for Bound<DECLARED> {
+        type Declaration = Self;
+        fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
+            emit(&[Signature {
+                id: "apply",
+                effect: DECLARED,
+                priority: 0,
+                deadline: None,
+                mode: "",
+                mutable: false,
+                triggers: &["startup"],
+                args: &[],
+            }])
+        }
+    }
+    impl<const DECLARED: bool> Initialize for Bound<DECLARED> {
+        fn initialize(binding: Binding) -> Result<Self, Error> {
+            Ok(Self(binding))
+        }
+    }
+    impl<const DECLARED: bool> ReactorImplementation for Bound<DECLARED> {
+        fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> ReactionResult {
+            assert_eq!(id, "apply");
+            let (calls, output) = &self.0;
+            calls.lock().unwrap().push("apply");
+            if let Some(outcome) = output {
+                frame.effect(*outcome)?;
+            }
+            Ok(())
+        }
+    }
+    fn check<const DECLARED: bool>(
+        output: Option<DirectOutcome>,
+        valid: bool,
+    ) -> anyhow::Result<()> {
+        let calls = Calls::default();
+        let mut app = TopologyBuilder::new("bound")?;
+        app.register::<Bound<DECLARED>>("Bound")?;
+        app.component::<Bound<DECLARED>>("main", (calls.clone(), output))?;
+        let graph = app.finish()?;
+        let result = if !DECLARED && output.is_none() {
+            Runner::logical().run(graph)
+        } else {
+            Runner::default().run(graph)
+        };
+        assert_eq!(
+            result.is_ok(),
+            valid,
+            "declared={DECLARED}, output={output:?}"
+        );
+        assert_eq!(*calls.lock().unwrap(), ["apply"]);
+        Ok(())
+    }
+    #[test]
+    fn manual_bindings_must_report_exactly_the_declared_effects() -> anyhow::Result<()> {
+        check::<false>(None, true)?;
+        check::<false>(Some(DirectOutcome::Committed), false)?;
+        check::<true>(None, false)?;
+        for (output, valid) in [
+            (DirectOutcome::Unchanged, true),
+            (DirectOutcome::Committed, true),
+            (DirectOutcome::Failed, false),
+        ] {
+            check::<true>(Some(output), valid)?;
+        }
+        Ok(())
+    }
+}

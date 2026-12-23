@@ -1,3 +1,5 @@
+//! Reactions and their relationships to ports and actions.
+
 use crate::compiler::{ActionId, ModeId, PortId, ReactionId, ReactorId};
 use std::ops::{BitOr, BitOrAssign};
 
@@ -28,6 +30,7 @@ impl ReactionRelationFlags {
         self.0 & Self::EFFECT.0 != 0
     }
 
+    /// Test whether the relation specifies no access roles.
     pub(super) fn is_empty(self) -> bool {
         self.0 == 0
     }
@@ -132,9 +135,14 @@ impl ModeTransition {
     }
 }
 
-/// Optional modal metadata used when constructing a reaction.
+/// Authored ordering and optional modal metadata for one reaction.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct ReactionOptions {
+    /// Reactor-local source position, starting at zero and including reactions inside modes.
+    ///
+    /// Positions must be unique and contiguous within each reactor.
+    /// Portable scheduling uses this order when same-reactor priorities are equal.
+    pub declaration_position: u32,
     /// Reactor-local mode that lexically owns the reaction.
     ///
     /// Inherited scope is expressed by the owning reactor's structural ancestry.
@@ -183,6 +191,12 @@ pub struct Reaction {
 }
 
 impl Reaction {
+    /// Returns the reactor-local source declaration position.
+    pub fn declaration_position(&self) -> u32 {
+        self.options.declaration_position
+    }
+
+    /// Order relations by target category, declaration position and identity.
     pub(super) fn canonicalize(&mut self) {
         self.relations.sort_by(|left, right| {
             let left_category = u8::from(matches!(left.target, ReactionRelationTarget::Port(_)));

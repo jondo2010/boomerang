@@ -24,5 +24,5 @@ pub use reaction::{
     ModeTransition, ModeTransitionKind, Reaction, ReactionOptions, ReactionRelation,
     ReactionRelationFlags, ReactionRelationTarget,
 };
-pub use reactor::Reactor;
+pub use reactor::{Reactor, ReactorPlacement};
 pub use topology::{ApplicationTopology, ApplicationTopologyBuilder, TopologyBuildError};

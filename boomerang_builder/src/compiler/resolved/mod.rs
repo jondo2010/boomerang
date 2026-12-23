@@ -2,16 +2,22 @@
 //!
 //! The implementation catalog owns one descriptor per implementation identity.
 //! Component selections retain identities instead of descriptor copies.
-//! Resolution owns the catalog and rejects missing catalog entries.
+//! Resolution accepts owned or borrowed application inputs.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::{
-    ApplicationTopology, BoundaryBinding, BoundaryId, ComponentInstanceId, ContractId,
-    CoordinationSelection, FederateConfig, FederateId, ImplementationBinding,
-    ImplementationCatalog, ImplementationId, PlacementAssignment, PlacementGroupId, ReactorId,
-    StableEnclaveId,
+    local::{OwnedLocalSchedule, PortableOptions},
+    ApplicationTopology, BoundaryBinding, BoundaryId, CompileError, ComponentInstanceId,
+    ContractId, CoordinationSelection, FederateConfig, FederateId, ImplementationBinding,
+    ImplementationCatalog, ImplementationId, OwnedCompiledDeployment, PlacementAssignment,
+    PlacementGroupId, ReactorId, StableEnclaveId,
 };
+
+mod placement;
+pub(super) use placement::place_enclaves;
+pub use placement::PlacementPlan;
 
 #[cfg(test)]
 mod tests;
@@ -19,6 +25,18 @@ mod tests;
 /// Failure while resolving implementation and placement selections.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum ResolveError {
+    /// A typed handle did not originate in this graph or deployment.
+    #[error("foreign topology or deployment handle")]
+    ForeignHandle,
+    /// A name or assignment conflicts with an earlier selection.
+    #[error("invalid deployment selection: {0}")]
+    InvalidSelection(String),
+    /// A deployment name is invalid.
+    #[error(transparent)]
+    Identity(#[from] super::InvalidStableId),
+    /// The selected placement breaks a structural constraint.
+    #[error(transparent)]
+    Layout(#[from] super::TopologyBuildError),
     /// More than one implementation was selected for a component.
     #[error("duplicate implementation binding for component `{component}`")]
     DuplicateComponentBinding {
@@ -64,6 +82,28 @@ pub enum ResolveError {
         provided_version: u64,
         /// Selected implementation identity.
         implementation: ImplementationId,
+    },
+    /// A deployment names an Enclave that the application does not contain.
+    #[error("placement targets unknown Enclave `{enclave}`")]
+    UnknownEnclavePlacement {
+        /// Unknown Enclave identity.
+        enclave: StableEnclaveId,
+    },
+    /// An Enclave has more than one explicit assignment.
+    #[error("duplicate placement for Enclave `{enclave}`")]
+    DuplicateEnclavePlacement {
+        /// Enclave with multiple assignments.
+        enclave: StableEnclaveId,
+    },
+    /// Two Enclaves assign a shared placement group to different Federates.
+    #[error("placement group `{placement_group}` cannot belong to both `{first}` and `{second}`")]
+    ConflictingPlacement {
+        /// Group shared by the Enclaves.
+        placement_group: PlacementGroupId,
+        /// First selected owner.
+        first: FederateId,
+        /// Incompatible owner.
+        second: FederateId,
     },
     /// More than one Federate was selected for a placement group.
     #[error("duplicate assignment for placement group `{placement_group}`")]
@@ -158,15 +198,40 @@ pub enum ResolveError {
     },
 }
 
-/// Complete canonical deployment resolution for one topology.
+/// Unique implementation selections in canonical component order.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ImplementationBindings(BTreeMap<ComponentInstanceId, ImplementationBinding>);
+
+impl ImplementationBindings {
+    /// Insert one selection. Return the rejected binding if the component already has one.
+    pub fn insert(&mut self, binding: ImplementationBinding) -> Result<(), ImplementationBinding> {
+        match self.0.entry(binding.component().clone()) {
+            std::collections::btree_map::Entry::Vacant(entry) => {
+                entry.insert(binding);
+                Ok(())
+            }
+            std::collections::btree_map::Entry::Occupied(_) => Err(binding),
+        }
+    }
+
+    /// Visit the selected implementations in stable component order.
+    pub fn iter(&self) -> impl Iterator<Item = &ImplementationBinding> {
+        self.0.values()
+    }
+}
+
+/// A resolved deployment that owns all application inputs.
+pub type ResolvedDeployment = DeploymentResolution<'static>;
+
+/// Canonical deployment selections over owned or borrowed application inputs.
 #[derive(Debug, Eq, PartialEq)]
-pub struct ResolvedDeployment {
+pub struct DeploymentResolution<'app> {
     /// Target-neutral application structure.
-    topology: ApplicationTopology,
-    /// Owned canonical descriptors, stored once per implementation identity.
-    catalog: ImplementationCatalog,
+    topology: Cow<'app, ApplicationTopology>,
+    /// Canonical descriptors, stored once per implementation identity.
+    catalog: Cow<'app, ImplementationCatalog>,
     /// Component implementation selections in stable component order.
-    bindings: BTreeMap<ComponentInstanceId, ImplementationBinding>,
+    bindings: Cow<'app, ImplementationBindings>,
     /// Placement ownership in stable group order.
     placements: BTreeMap<PlacementGroupId, PlacementAssignment>,
     /// Federate configurations in stable identity order.
@@ -178,6 +243,31 @@ pub struct ResolvedDeployment {
 }
 
 impl ResolvedDeployment {
+    /// Resolve the local profile with no network or transport configuration.
+    pub fn local(
+        graph: &ApplicationTopology,
+        catalog: ImplementationCatalog,
+        bindings: impl IntoIterator<Item = ImplementationBinding>,
+        target: super::TargetTriple,
+    ) -> Result<Self, ResolveError> {
+        let (topology, plan) = super::DeploymentBuilder::local(graph)?.into_parts();
+        let host = FederateConfig::new(
+            FederateId::new("host")?,
+            target,
+            super::RuntimeBackendId::new("next")?,
+            boomerang_runtime_types::image::RecoveryPolicy::FailStop,
+        );
+        Self::new(
+            topology,
+            catalog,
+            bindings,
+            plan.placements,
+            [host],
+            CoordinationSelection::Local,
+            [],
+        )
+    }
+
     /// Validates and canonicalizes all deployment selections against one implementation catalog.
     pub fn new(
         topology: ApplicationTopology,
@@ -188,21 +278,79 @@ impl ResolvedDeployment {
         coordination: CoordinationSelection,
         boundary_bindings: impl IntoIterator<Item = BoundaryBinding>,
     ) -> Result<Self, ResolveError> {
-        let mut canonical_bindings = BTreeMap::new();
-        let mut duplicate_component_bindings = BTreeSet::new();
+        let mut canonical = ImplementationBindings::default();
+        let mut duplicates = BTreeSet::new();
         for binding in bindings {
-            let component = binding.component().clone();
-            if canonical_bindings
-                .insert(component.clone(), binding)
-                .is_some()
-            {
-                duplicate_component_bindings.insert(component);
+            if let Err(duplicate) = canonical.insert(binding) {
+                duplicates.insert(duplicate.component().clone());
             }
         }
-        if let Some(component) = duplicate_component_bindings.into_iter().next() {
+        if let Some(component) = duplicates.into_iter().next() {
             return Err(ResolveError::DuplicateComponentBinding { component });
         }
+        Self::resolve(
+            Cow::Owned(topology),
+            Cow::Owned(catalog),
+            Cow::Owned(canonical),
+            placements,
+            federates,
+            coordination,
+            boundary_bindings,
+        )
+    }
+}
 
+impl<'app> DeploymentResolution<'app> {
+    /// Consumes this resolved deployment to produce validated, canonical, immutable compiled images.
+    pub fn lower(self) -> Result<OwnedCompiledDeployment, CompileError> {
+        super::lower::lower(&self)
+    }
+
+    /// Compiles policy-aware portable levels and their matching local companions together.
+    ///
+    /// `options` supplies stable reaction policies and bounded execution resources.
+    /// This method resolves policies before graph analysis and canonical image construction.
+    /// The first tuple element owns the canonical deployment image.
+    /// The second owns one scheduling companion per Enclave, in the image's canonical Enclave order.
+    /// No target initializer or authored callback executes during compilation.
+    pub fn lower_portable(
+        self,
+        options: &PortableOptions,
+    ) -> Result<(OwnedCompiledDeployment, Vec<OwnedLocalSchedule>), CompileError> {
+        super::lower::lower_portable(&self, options)
+    }
+
+    /// Borrow application data while this deployment owns its placement and boundary policies.
+    pub fn borrowed(
+        topology: &'app ApplicationTopology,
+        catalog: &'app ImplementationCatalog,
+        bindings: &'app ImplementationBindings,
+        placements: impl IntoIterator<Item = PlacementAssignment>,
+        federates: impl IntoIterator<Item = FederateConfig>,
+        coordination: CoordinationSelection,
+        boundary_bindings: impl IntoIterator<Item = BoundaryBinding>,
+    ) -> Result<Self, ResolveError> {
+        Self::resolve(
+            Cow::Borrowed(topology),
+            Cow::Borrowed(catalog),
+            Cow::Borrowed(bindings),
+            placements,
+            federates,
+            coordination,
+            boundary_bindings,
+        )
+    }
+
+    /// Validate both ownership modes with the same ordering and duplicate diagnostics.
+    fn resolve(
+        topology: Cow<'app, ApplicationTopology>,
+        catalog: Cow<'app, ImplementationCatalog>,
+        bindings: Cow<'app, ImplementationBindings>,
+        placements: impl IntoIterator<Item = PlacementAssignment>,
+        federates: impl IntoIterator<Item = FederateConfig>,
+        coordination: CoordinationSelection,
+        boundary_bindings: impl IntoIterator<Item = BoundaryBinding>,
+    ) -> Result<Self, ResolveError> {
         let mut canonical_placements = BTreeMap::new();
         let mut duplicate_placement_assignments = BTreeSet::new();
         for assignment in placements {
@@ -248,7 +396,7 @@ impl ResolvedDeployment {
             return Err(ResolveError::DuplicateBoundaryBinding { boundary });
         }
 
-        for binding in canonical_bindings.values() {
+        for binding in bindings.iter() {
             if topology.component(binding.component()).is_none() {
                 return Err(ResolveError::UnknownComponentBinding {
                     component: binding.component().clone(),
@@ -257,7 +405,7 @@ impl ResolvedDeployment {
             }
         }
         for (component_id, component) in topology.components() {
-            let binding = canonical_bindings.get(component_id).ok_or_else(|| {
+            let binding = bindings.0.get(component_id).ok_or_else(|| {
                 ResolveError::MissingComponentBinding {
                     component: component_id.clone(),
                 }
@@ -317,70 +465,9 @@ impl ResolvedDeployment {
             }
         }
 
-        if canonical_federates.is_empty() {
-            return Err(ResolveError::NoFederates);
-        }
-        let federate_count = canonical_federates.len();
-        if !matches!(
-            (&coordination, federate_count),
-            (CoordinationSelection::Local, 1) | (CoordinationSelection::Distributed { .. }, 2..)
-        ) {
-            return Err(ResolveError::InvalidCoordination {
-                federate_count,
-                coordination,
-            });
-        }
-
-        let mut reactor_federates = BTreeMap::new();
-        let mut enclave_federates = BTreeMap::new();
-        for (reactor_id, reactor) in topology.reactors() {
-            let placement_group =
-                reactor
-                    .placement_group()
-                    .ok_or_else(|| ResolveError::UnplacedReactor {
-                        reactor: reactor_id.clone(),
-                    })?;
-            let federate = canonical_placements
-                .get(placement_group)
-                .expect("all topology placement groups are assigned")
-                .federate()
-                .clone();
-            reactor_federates.insert(reactor_id.clone(), federate.clone());
-
-            if let Some(first) =
-                enclave_federates.insert(reactor.enclave().clone(), federate.clone())
-            {
-                if first != federate {
-                    return Err(ResolveError::SplitEnclave {
-                        enclave: reactor.enclave().clone(),
-                        first,
-                        second: federate,
-                    });
-                }
-            }
-        }
-
-        let mut cross_federate_boundaries = BTreeSet::new();
-        for (boundary, connection) in topology.connections() {
-            let source_reactor = topology
-                .port(connection.source())
-                .expect("topology connections reference source ports")
-                .reactor();
-            let target_reactor = topology
-                .port(connection.target())
-                .expect("topology connections reference target ports")
-                .reactor();
-            let source_federate = reactor_federates
-                .get(source_reactor)
-                .expect("topology ports reference placed source reactors");
-            let target_federate = reactor_federates
-                .get(target_reactor)
-                .expect("topology ports reference placed target reactors");
-            if source_federate != target_federate {
-                cross_federate_boundaries.insert(boundary.clone());
-            }
-        }
-
+        coordination.validate_federate_count(canonical_federates.len())?;
+        let cross_federate_boundaries =
+            placement::cross_federate_boundaries(&topology, &canonical_placements)?;
         for boundary in canonical_boundary_bindings.keys() {
             if topology.connection(boundary).is_none() {
                 return Err(ResolveError::UnknownBoundaryBinding {
@@ -402,7 +489,7 @@ impl ResolvedDeployment {
         Ok(Self {
             topology,
             catalog,
-            bindings: canonical_bindings,
+            bindings,
             placements: canonical_placements,
             federates: canonical_federates,
             coordination,
@@ -425,12 +512,12 @@ impl ResolvedDeployment {
 
     /// Iterates implementation bindings in stable component order.
     pub fn bindings(&self) -> impl Iterator<Item = &ImplementationBinding> {
-        self.bindings.values()
+        self.bindings.iter()
     }
 
     /// Looks up the selected implementation for a component.
     pub fn binding(&self, component: &ComponentInstanceId) -> Option<&ImplementationBinding> {
-        self.bindings.get(component)
+        self.bindings.0.get(component)
     }
 
     /// Iterates placement assignments in stable group order.

@@ -1,7 +1,6 @@
-use crate::{
-    compiler::{BoundaryId, PortId},
-    runtime,
-};
+//! Boundary endpoints and connection semantics.
+
+use crate::compiler::{BoundaryId, PortId};
 
 /// Transfer semantics of a structural connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,12 +8,12 @@ pub enum ConnectionSemantics {
     /// Logical connection carrying an optional `after` delay.
     Logical {
         /// Optional logical delay applied to transferred values.
-        after: Option<runtime::Duration>,
+        after: Option<time::Duration>,
     },
     /// Physical connection carrying an optional `after` delay.
     Physical {
         /// Optional physical delay applied to transferred values.
-        after: Option<runtime::Duration>,
+        after: Option<time::Duration>,
     },
 }
 

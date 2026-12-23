@@ -1,7 +1,6 @@
-use crate::{
-    compiler::{ActionId, ModeId, ReactorId},
-    runtime,
-};
+//! Action declarations and scheduling properties.
+
+use crate::compiler::{ActionId, ModeId, ReactorId};
 
 /// Structural action category and its category-specific timing.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -9,19 +8,19 @@ pub enum ActionKind {
     /// Logical action scheduled in logical time.
     Logical {
         /// Optional minimum logical delay before scheduling.
-        minimum_delay: Option<runtime::Duration>,
+        minimum_delay: Option<time::Duration>,
     },
     /// Physical action sourced outside logical time.
     Physical {
         /// Optional minimum physical delay before scheduling.
-        minimum_delay: Option<runtime::Duration>,
+        minimum_delay: Option<time::Duration>,
     },
     /// Runtime timer action.
     Timer {
         /// Optional timer offset from startup.
-        offset: Option<runtime::Duration>,
+        offset: Option<time::Duration>,
         /// Optional timer period.
-        period: Option<runtime::Duration>,
+        period: Option<time::Duration>,
     },
     /// Built-in startup action.
     Startup,

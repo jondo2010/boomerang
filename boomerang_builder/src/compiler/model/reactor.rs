@@ -1,3 +1,5 @@
+//! Structural reactor ownership and deployment membership.
+
 use super::BankMember;
 use crate::compiler::{ComponentInstanceId, ModeId, PlacementGroupId, ReactorId, StableEnclaveId};
 
@@ -12,23 +14,36 @@ pub struct Reactor {
     pub(super) parent: Option<ReactorId>,
     /// Optional structural bank membership.
     pub(super) bank: Option<BankMember>,
-    /// Enclave containing this reactor.
-    pub(super) enclave: StableEnclaveId,
-    /// Optional placement-group identity.
-    pub(super) placement_group: Option<PlacementGroupId>,
     /// Optional enclosing mode owned by the structural parent reactor.
     pub(super) scope_mode: Option<ModeId>,
 }
 
+/// Placement supplied separately by callers with an existing deployment.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ReactorPlacement {
+    /// Enclave that executes the reactor.
+    pub(super) enclave: StableEnclaveId,
+    /// Optional group that constrains reactor placement.
+    pub(super) placement_group: Option<PlacementGroupId>,
+}
+impl ReactorPlacement {
+    /// Containing Enclave.
+    pub fn enclave(&self) -> &StableEnclaveId {
+        &self.enclave
+    }
+    /// Group used to assign this reactor to a Federate.
+    pub fn placement_group(&self) -> Option<&PlacementGroupId> {
+        self.placement_group.as_ref()
+    }
+}
+
 impl Reactor {
-    /// Creates a structural reactor declaration.
+    /// Declare a logical reactor without selecting its deployment.
     pub fn new(
         id: ReactorId,
         component: ComponentInstanceId,
         parent: Option<ReactorId>,
         bank: Option<BankMember>,
-        enclave: StableEnclaveId,
-        placement_group: Option<PlacementGroupId>,
         scope_mode: Option<ModeId>,
     ) -> Self {
         Self {
@@ -36,10 +51,26 @@ impl Reactor {
             component,
             parent,
             bank,
-            enclave,
-            placement_group,
             scope_mode,
         }
+    }
+    /// Pair a declaration with explicit placement for existing low-level callers.
+    pub fn placed(
+        id: ReactorId,
+        component: ComponentInstanceId,
+        parent: Option<ReactorId>,
+        bank: Option<BankMember>,
+        enclave: StableEnclaveId,
+        placement_group: Option<PlacementGroupId>,
+        scope_mode: Option<ModeId>,
+    ) -> (Self, ReactorPlacement) {
+        (
+            Self::new(id, component, parent, bank, scope_mode),
+            ReactorPlacement {
+                enclave,
+                placement_group,
+            },
+        )
     }
 
     /// Returns the stable reactor identity.
@@ -60,16 +91,6 @@ impl Reactor {
     /// Returns the optional structural bank membership.
     pub fn bank(&self) -> Option<BankMember> {
         self.bank
-    }
-
-    /// Returns the containing Enclave identity.
-    pub fn enclave(&self) -> &StableEnclaveId {
-        &self.enclave
-    }
-
-    /// Returns the optional placement-group identity.
-    pub fn placement_group(&self) -> Option<&PlacementGroupId> {
-        self.placement_group.as_ref()
     }
 
     /// Returns the optional enclosing parent-mode identity.

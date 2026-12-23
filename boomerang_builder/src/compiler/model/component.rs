@@ -1,8 +1,12 @@
+//! Component instances and their contracts.
+
 use crate::compiler::{ComponentInstanceId, ContractId};
 
 /// Logical component instance and its required contract.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComponentInstance {
+    /// Configured reactor requirements, independent of the export catalog.
+    pub(crate) declaration: Option<std::sync::Arc<crate::compiler::ReactorDeclaration>>,
     /// Stable component identity.
     pub(super) id: ComponentInstanceId,
     /// Required external contract.
@@ -19,6 +23,7 @@ impl ComponentInstance {
         contract_version: u64,
     ) -> Self {
         Self {
+            declaration: None,
             id,
             contract,
             contract_version,
@@ -32,6 +37,7 @@ impl ComponentInstance {
         contract_version: u64,
     ) -> Result<Self, crate::compiler::InvalidStableId> {
         Ok(Self {
+            declaration: None,
             id: ComponentInstanceId::new(id)?,
             contract: ContractId::new(contract)?,
             contract_version,

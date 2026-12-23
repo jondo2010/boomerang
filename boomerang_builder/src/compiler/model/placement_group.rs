@@ -1,3 +1,5 @@
+//! Groups for reactor placement constraints.
+
 use crate::compiler::PlacementGroupId;
 
 /// Hierarchical placement-group declaration.

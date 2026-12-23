@@ -1,0 +1,560 @@
+//! Registers hosted factories and binds physical inputs.
+//!
+//! Compilation consumes the configured graph and retains its factories for the first execution.
+//! Use [`CompiledApplication::into_parts`] to keep a reusable schedule.
+//! A later run checks the new graph and implementation choices before the first factory runs.
+
+use super::{Export, Initialize, Run, StorageLimits};
+use crate::builder::{DescriptorBound::Known, DescriptorBounds};
+use crate::topology::{ComponentHandle, InterfacePorts};
+use crate::ConfiguredGraph;
+use crate::{builder::compiler::*, Reactor};
+use anyhow::{ensure, Context, Result};
+pub use boomerang_runtime::execution::setup::Pacing;
+use boomerang_runtime::sched::machine::Terminal;
+use std::any::{Any, TypeId};
+use std::{collections::BTreeMap, time::Duration};
+
+/// Execution policy is independent of topology and factory configuration.
+#[derive(Clone, Copy, Debug)]
+pub struct RunOptions {
+    /// Native runs wait for monotonic release. Logical runs fast-forward.
+    pub pacing: Pacing,
+    /// Inclusive application horizon relative to startup.
+    pub timeout: Option<Duration>,
+    /// Upper bound on simultaneous callbacks, including the single-worker case.
+    pub workers: Option<std::num::NonZeroUsize>,
+    /// Optional hard ceilings for variable resources.
+    pub storage: StorageLimits,
+}
+impl Default for RunOptions {
+    fn default() -> Self {
+        Self {
+            pacing: Pacing::Native,
+            timeout: None,
+            workers: None,
+            storage: StorageLimits::default(),
+        }
+    }
+}
+
+/// Initial descriptor sizes. RunOptions::storage sets hard ceilings.
+#[derive(Clone, Copy, Debug)]
+struct SizingHints {
+    /// Initial queued events.
+    pub queue_capacity: u64,
+    /// Initial payload storage in bytes.
+    pub payload_bytes: u64,
+    /// Initial scratch storage in bytes.
+    pub scratch_bytes: u64,
+}
+
+/// Holds one configured instance until validation of the full tree.
+struct Prepared {
+    /// Reactor declaration for topology assembly.
+    component: ConfiguredComponent,
+    /// Callable methods and deferred state factory.
+    export: Export,
+    /// Configurations that expansion transfers to child instances.
+    configs: crate::plan::ChildConfigs,
+}
+
+/// Checks initializer requirements and derives a bounded component from the configured plan.
+fn prepare<I: Initialize + Send>(
+    name: &str,
+    hints: SizingHints,
+    config: <I::Declaration as Reactor>::Config,
+) -> Result<Prepared>
+where
+    <I::Declaration as Reactor>::Config: 'static,
+{
+    super::check_requirements::<I>(name, &config)?;
+    let bounds = DescriptorBounds {
+        state_bytes: Known(core::mem::size_of::<I>() as u64),
+        queue_capacity: Known(hints.queue_capacity),
+        payload_bytes: Known(hints.payload_bytes),
+        scratch_bytes: Known(hints.scratch_bytes),
+    };
+    let (plan, configs) = crate::plan::configured_plan::<I>(name, &config)?;
+    let (component, export) = Export::from_plan::<I>(
+        I::declaration_name(),
+        name,
+        config,
+        bounds,
+        I::initialize,
+        plan,
+    )?;
+    Ok(Prepared {
+        component,
+        export,
+        configs,
+    })
+}
+
+/// Factory information for a live implementation before the builder configures it.
+#[doc(hidden)]
+#[derive(Clone)]
+pub struct Registration {
+    /// Implementation name used for registration and diagnostics.
+    name: String,
+    /// Check the erased configuration and prepare the deferred factory.
+    prepare: fn(&str, SizingHints, Box<dyn Any>) -> Result<Prepared>,
+}
+
+impl Registration {
+    /// Register the factory for a concrete implementation and its configuration type.
+    pub fn of<I: Initialize + Send>(name: &str) -> Self
+    where
+        <I::Declaration as Reactor>::Config: 'static,
+    {
+        Registration {
+            name: name.into(),
+            prepare: |name, hints, config| {
+                let config = config
+                    .downcast::<<I::Declaration as Reactor>::Config>()
+                    .map_err(|_| anyhow::anyhow!("incompatible configuration for {name}"))?;
+                prepare::<I>(name, hints, *config)
+            },
+        }
+    }
+}
+
+impl Default for SizingHints {
+    fn default() -> Self {
+        Self {
+            queue_capacity: 4,
+            payload_bytes: 64,
+            scratch_bytes: 64,
+        }
+    }
+}
+
+/// Collects native execution resources during topology assembly.
+#[derive(Default)]
+pub(crate) struct LiveBindings {
+    /// Physical input endpoints and execution observer.
+    pub(crate) inputs: super::Inputs<super::HostedValue>,
+    /// Deferred factories by component instance identity.
+    pub(crate) exports: BTreeMap<String, Export>,
+    /// Explicit factory choices by concrete implementation type.
+    registrations: BTreeMap<TypeId, Registration>,
+}
+
+impl crate::TopologyBuilder {
+    /// Supply this graph's stop handle to a live initializer through its configuration.
+    /// A worker can request graceful shutdown without a physical input.
+    /// Drop all handles to permit automatic idle termination.
+    pub fn stop_handle(&mut self) -> boomerang_hosted::StopHandle {
+        self.live.inputs.inbox.stop_handle()
+    }
+
+    /// Register a child implementation once, independent of instance paths and configuration.
+    pub fn register<I: Initialize + Send>(&mut self, name: &str) -> Result<()>
+    where
+        <I::Declaration as Reactor>::Config: 'static,
+    {
+        ImplementationId::new(name)?;
+        let key = TypeId::of::<I>();
+        ensure!(
+            !self.live.registrations.contains_key(&key)
+                && !self.live.registrations.values().any(|r| r.name == name),
+            "duplicate registration for {name}"
+        );
+        self.live
+            .registrations
+            .insert(key, Registration::of::<I>(name));
+        Ok(())
+    }
+
+    /// Checks the complete instance tree before it installs factories and ports.
+    pub(crate) fn install_live<I: crate::Describe>(
+        &mut self,
+        path: &str,
+        config: <I::Declaration as Reactor>::Config,
+    ) -> Result<ComponentHandle<I>>
+    where
+        <I::Declaration as Reactor>::Config: 'static,
+        <I::Declaration as Reactor>::Interface: InterfacePorts,
+    {
+        let registration = self
+            .live
+            .registrations
+            .get(&TypeId::of::<I>())
+            .cloned()
+            .or_else(I::registration)
+            .with_context(|| format!("no live initializer registered for {path}"))?;
+        let prepared =
+            (registration.prepare)(&registration.name, SizingHints::default(), Box::new(config))?;
+        // Resolve the complete tree before publishing any instance handles.
+        let mut pending = BTreeMap::new();
+        self.expand(path, prepared, &mut Vec::new(), &mut pending)?;
+        let mut identities = BTreeMap::new();
+        for export in self
+            .live
+            .exports
+            .values()
+            .chain(pending.values().map(|p| &p.export))
+        {
+            let id = &export.identity.0.implementation;
+            if let Some(previous) = identities.insert(id, export.implementation) {
+                ensure!(
+                    previous == export.implementation,
+                    "incompatible implementation identity {id}"
+                );
+            }
+        }
+        let selected = self.install_tree::<I>(
+            path,
+            pending
+                .iter()
+                .map(|(path, p)| (path.as_str(), &p.component)),
+        )?;
+        self.live.exports.extend(
+            pending
+                .into_iter()
+                .map(|(path, p)| (self.instances_by_path[&path].id().to_string(), p.export)),
+        );
+        Ok(selected)
+    }
+
+    /// Resolves descendant factories and rejects recursive implementations.
+    fn expand(
+        &self,
+        path: &str,
+        mut prepared: Prepared,
+        ancestors: &mut Vec<TypeId>,
+        pending: &mut BTreeMap<String, Prepared>,
+    ) -> Result<()> {
+        let export = &prepared.export;
+        ensure!(
+            !ancestors.contains(&export.implementation),
+            "recursive child reactor at {path}"
+        );
+        ensure!(
+            !self.live.exports.contains_key(path),
+            "duplicate instance {path}"
+        );
+        ancestors.push(export.implementation);
+        for child in &export.children {
+            let child_path = format!("{path}/{}", child.path);
+            let crate::plan::ChildConfig {
+                config,
+                registration: default,
+                ..
+            } = prepared
+                .configs
+                .remove(&child.path)
+                .with_context(|| format!("missing configuration at {child_path}"))?;
+            let selected = self
+                .live
+                .registrations
+                .get(&child.implementation)
+                .or_else(|| {
+                    default.as_ref().filter(|candidate| {
+                        !self
+                            .live
+                            .registrations
+                            .values()
+                            .any(|registration| registration.name == candidate.name)
+                    })
+                })
+                .with_context(|| format!("unregistered child implementation at {child_path}"))?;
+            let child = (selected.prepare)(&selected.name, SizingHints::default(), config)
+                .with_context(|| format!("cannot configure {child_path}"))?;
+            self.expand(&child_path, child, ancestors, pending)?;
+        }
+        ancestors.pop();
+        ensure!(
+            pending.insert(path.to_owned(), prepared).is_none(),
+            "duplicate child {path}"
+        );
+        Ok(())
+    }
+}
+
+/// An external producer bound to a single configured run.
+pub struct PhysicalSender<T>(
+    boomerang_hosted::LocalSender<super::HostedValue>,
+    std::marker::PhantomData<T>,
+);
+impl<T> Clone for PhysicalSender<T> {
+    fn clone(&self) -> Self {
+        Self(self.0.clone(), std::marker::PhantomData)
+    }
+}
+impl<T: Send + Sync + 'static> PhysicalSender<T> {
+    /// Wait for scheduler acceptance on a separate producer thread.
+    /// A closed or full destination returns the original value.
+    pub fn send(&self, value: T) -> Result<(), T> {
+        self.0
+            .send(super::HostedValue(Box::new(value)))
+            .map_err(|v| *v.0.downcast::<T>().expect("producer type"))
+    }
+}
+impl ConfiguredGraph {
+    /// Attach a fresh scheduler source from the hosted telemetry exporter.
+    pub fn observe(&mut self, handle: boomerang_runtime_types::observation::ObservationHandle) {
+        self.inputs.observer = Some(handle);
+    }
+    /// Bind an ordinary physical action before starting native execution.
+    /// Drop all sender clones to allow automatic idle termination.
+    pub fn physical_input<T: Send + Sync + 'static>(
+        &mut self,
+        instance: &str,
+        path: &str,
+    ) -> Result<PhysicalSender<T>> {
+        let index = self.bind_input::<T>(instance, path)?;
+        Ok(PhysicalSender(
+            self.inputs.inbox.sender(index),
+            std::marker::PhantomData,
+        ))
+    }
+
+    /// Bind one required pre-start sample. The initializer must use a capacity-one
+    /// channel and a nonblocking send. The owner admits the sample after all
+    /// initializers succeed, before dispatching the first reaction.
+    pub fn initial_input<T: Send + Sync + 'static>(
+        &mut self,
+        instance: &str,
+        path: &str,
+        initial: std::sync::mpsc::Receiver<T>,
+    ) -> Result<()> {
+        let index = self.bind_input::<T>(instance, path)?;
+        self.inputs.inbox.initial(index, move || {
+            initial
+                .try_recv()
+                .ok()
+                .map(|value| super::HostedValue(Box::new(value)))
+        });
+        Ok(())
+    }
+
+    /// Checks the physical payload type and assigns a producer ordinal.
+    fn bind_input<T: 'static>(&mut self, instance: &str, path: &str) -> Result<usize> {
+        let e = self.exports.get(instance).context("unknown instance")?;
+        ensure!(e.identity.0.fields.iter().any(|f| matches!(f,ReactorField::Physical(name,_,_,schema) if name==path && schema.local==TypeId::of::<T>())), "unknown physical action or incorrect payload type");
+        let index = self.inputs.paths.len();
+        self.inputs.paths.push((instance.into(), path.into()));
+        Ok(index)
+    }
+
+    /// Compile and run with native pacing and automatic worker selection.
+    pub fn run(self) -> Result<Run> {
+        self.compile()?.run(RunOptions::default())
+    }
+
+    /// Compile for an implicit host and execute after complete preflight.
+    pub fn run_logical(self, timeout: Option<Duration>) -> Result<Run> {
+        self.compile()?.run_logical(timeout)
+    }
+
+    /// Match factories to typed component IDs before any initializer runs.
+    fn implementation_types(&self) -> Result<Vec<TypeId>> {
+        ensure!(
+            self.exports.len() == self.graph.components().count(),
+            "live execution requires a factory for every component"
+        );
+        self.graph
+            .components()
+            .map(|(id, _)| {
+                self.exports
+                    .get(&id.to_string())
+                    .map(|export| export.implementation)
+                    .with_context(|| format!("missing factory for {id}"))
+            })
+            .collect()
+    }
+
+    /// Prepare fresh factories for a previously compiled schedule.
+    pub fn into_configuration(self) -> Result<RunConfiguration> {
+        let types = self.implementation_types()?;
+        Ok(RunConfiguration {
+            source: ConfigurationSource::Fresh(Box::new(ScheduleRequirements {
+                topology: self.graph,
+                selections: self.selections,
+                types,
+            })),
+            exports: self.exports,
+            inputs: self.inputs,
+        })
+    }
+
+    /// Consume the graph and prepare its first execution. Factories stay dormant.
+    pub fn compile(self) -> Result<CompiledApplication> {
+        let types = self.implementation_types()?;
+        let target = TargetTriple::new(format!(
+            "{}-unknown-{}",
+            std::env::consts::ARCH,
+            std::env::consts::OS
+        ))?;
+        let program = self.compile_local(
+            target,
+            &local::PortableOptions {
+                infer_parallel_lanes: true,
+                ..Default::default()
+            },
+        )?;
+        let identity = self.graph.identity();
+        Ok(CompiledApplication {
+            schedule: CompiledSchedule {
+                program,
+                requirements: ScheduleRequirements {
+                    topology: self.graph,
+                    selections: self.selections,
+                    types,
+                },
+            },
+            configuration: RunConfiguration {
+                source: ConfigurationSource::Initial(identity),
+                inputs: self.inputs,
+                exports: self.exports,
+            },
+        })
+    }
+}
+
+/// A native schedule and the move-only configuration for its first run.
+pub struct CompiledApplication {
+    /// Reusable execution data.
+    schedule: CompiledSchedule,
+    /// Factories and inputs from the graph that produced the schedule.
+    configuration: RunConfiguration,
+}
+
+impl std::fmt::Debug for CompiledApplication {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let program = &self.schedule.program;
+        f.debug_struct("CompiledApplication")
+            .field("topology", self.topology())
+            .field("image", program.parts().0)
+            .field("delays", &program.delays())
+            .finish_non_exhaustive()
+    }
+}
+
+impl CompiledApplication {
+    /// Attach a scheduler observer. Preserve any observer that the graph already supplied.
+    pub fn observe(
+        &mut self,
+        handle: boomerang_runtime_types::observation::ObservationHandle,
+    ) -> Result<()> {
+        ensure!(
+            self.configuration.inputs.observer.is_none(),
+            "application already has a telemetry observer"
+        );
+        self.configuration.inputs.observer = Some(handle);
+        Ok(())
+    }
+
+    /// Inspect the logical topology before execution.
+    pub fn topology(&self) -> &ApplicationTopology {
+        &self.schedule.requirements.topology
+    }
+
+    /// Borrow the compiled image and dispatch policy for schedule inspection.
+    pub fn program(&self) -> &LocalProgram {
+        &self.schedule.program
+    }
+
+    /// Retain the schedule for subsequent runs with fresh configurations.
+    pub fn into_parts(self) -> (CompiledSchedule, RunConfiguration) {
+        (self.schedule, self.configuration)
+    }
+
+    /// Run with logical time and the default storage limits.
+    pub fn run_logical(self, timeout: Option<Duration>) -> Result<Run> {
+        self.run_with_limits(timeout, StorageLimits::default())
+    }
+
+    /// Apply storage ceilings before the first initializer.
+    pub fn run_with_limits(self, timeout: Option<Duration>, limits: StorageLimits) -> Result<Run> {
+        self.run(RunOptions {
+            pacing: Pacing::Logical,
+            timeout,
+            storage: limits,
+            ..Default::default()
+        })
+    }
+
+    /// Execute the application once with the supplied policy.
+    pub fn run(self, options: RunOptions) -> Result<Run> {
+        self.schedule.run(self.configuration, options)
+    }
+}
+
+/// Information required to validate a fresh configuration before startup.
+struct ScheduleRequirements {
+    /// Logical graph before placement.
+    topology: ApplicationTopology,
+    /// Implementation choices in registration order.
+    selections: Vec<ImplementationBinding>,
+    /// Concrete reactor types in canonical component order.
+    types: Vec<TypeId>,
+}
+
+/// Evidence that a configuration matches a schedule.
+enum ConfigurationSource {
+    /// Only the original schedule accepts its initial configuration.
+    Initial(TopologyIdentity),
+    /// A new graph must match all schedule requirements.
+    Fresh(Box<ScheduleRequirements>),
+}
+
+/// Deferred factories and input endpoints for one execution.
+pub struct RunConfiguration {
+    /// Origin or structural requirements for preflight.
+    source: ConfigurationSource,
+    /// Factories keyed by stable instance path.
+    exports: BTreeMap<String, Export>,
+    /// Native input endpoints and observer.
+    inputs: super::Inputs<super::HostedValue>,
+}
+
+/// A reusable native program independent of per-run factories and inputs.
+pub struct CompiledSchedule {
+    /// Local schedule and delays for the native target.
+    program: LocalProgram,
+    /// Conditions for reusing the program.
+    requirements: ScheduleRequirements,
+}
+
+impl CompiledSchedule {
+    /// Check compatibility before the first initializer. Consume the configuration once.
+    pub fn run(&self, configuration: RunConfiguration, options: RunOptions) -> Result<Run> {
+        let expected = &self.requirements;
+        let identity = match configuration.source {
+            ConfigurationSource::Initial(identity) => {
+                ensure!(
+                    identity.belongs_to(&expected.topology),
+                    "configuration belongs to another schedule"
+                );
+                identity
+            }
+            ConfigurationSource::Fresh(candidate) => {
+                ensure!(
+                    expected.topology == candidate.topology
+                        && expected.selections == candidate.selections,
+                    "different application topology or bindings"
+                );
+                ensure!(
+                    expected.types == candidate.types,
+                    "different implementation type"
+                );
+                candidate.topology.identity()
+            }
+        };
+        let mut run = super::execution::run_limited(
+            &self.program,
+            configuration.exports,
+            options,
+            configuration.inputs,
+        )?;
+        run.identity = Some(identity);
+        ensure!(
+            matches!(run.terminal, Terminal::Graceful | Terminal::Idle),
+            "termination: {:?}",
+            run.terminal
+        );
+        Ok(run)
+    }
+}

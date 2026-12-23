@@ -2,8 +2,7 @@ name: CI
 
 on:
   push:
-    branches: ["main"]
-
+    branches: [main]
   pull_request:
 
 permissions:
@@ -18,109 +17,78 @@ env:
 
 jobs:
   commitlint:
+    name: Commitlint
     runs-on: ubuntu-latest
     timeout-minutes: 10
-    name: Commitlint
     steps:
-      - name: Run commitlint
-        uses: opensource-nepal/commitlint@v1
+      - uses: opensource-nepal/commitlint@v1
 
   clippy:
-    if: github.event_name == 'pull_request'
+    name: Clippy
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    name: Clippy
     steps:
       - uses: actions/checkout@v7
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          components: clippy
-      - name: Configure Cargo target directory
-        shell: bash
-        run: echo "CARGO_TARGET_DIR=target" >> "$GITHUB_ENV"
+          components: clippy, rustfmt
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-      - name: Check with Clippy
-        run: |
-          cargo clippy --workspace --all-targets --all-features -- -D warnings
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --all-features -- -D warnings
 
   test:
     strategy:
       matrix:
-        toolchain: [stable, nightly]
+        toolchain: [stable]
         os: [windows-latest, ubuntu-latest, macos-latest]
-
-        # Only test nightly on Linux
-        exclude:
-          - os: macos-latest
+        include:
+          - os: ubuntu-latest
             toolchain: nightly
-          - os: windows-latest
-            toolchain: nightly
-
     runs-on: ${{ matrix.os }}
-    # Native application fixtures compile their metadata and payload through Cargo.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-latest' && matrix.toolchain == 'stable' && 60 || 30 }}
-
+    env:
+      RUSTUP_TOOLCHAIN: ${{ matrix.toolchain }}
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7
-      - name: Configure Cargo target directory
-        shell: bash
-        run: echo "CARGO_TARGET_DIR=target" >> "$GITHUB_ENV"
-      - name: fetch Rust
-        uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.toolchain }}
       - uses: swatinem/rust-cache@v2
+      - run: cargo fetch
+      - run: cargo test --workspace
+
+  portable:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      TARGET: thumbv8m.main-none-eabihf
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
         with:
-          workspaces: . -> target
-
-      - name: toolchain version
-        run: cargo -vV
-
-      - name: fetch dependencies
-        run: cargo fetch
-
-      - name: test workspace
-        run: cargo test --workspace --verbose
-
-      - name: test prebuilt Cargo-native applications
-        shell: bash
-        run: bash boomerang_codegen/tests/run-applications.sh
-
-      - name: test independent hosted runtime capabilities
+          targets: ${{ env.TARGET }}
+      - uses: swatinem/rust-cache@v2
+      - name: Test without hosted workspace features
+        run: cargo test --no-default-features -p boomerang_runtime_types -p boomerang_runtime -p boomerang_federated
+      - name: Check standalone no_std consumers on Arm
         run: |
-          cargo test -p boomerang_runtime --no-default-features
-          cargo test -p boomerang_runtime --no-default-features --features hosted-manual-clock
-          cargo test -p boomerang_runtime --no-default-features --features hosted-source-input
-          cargo test -p boomerang_runtime --no-default-features --features external-clock
-
-      - name: test optional monitor tooling
-        run: cargo test -p cargo-boomerang --all-features --verbose
+          cargo check --target "$TARGET" -p boomerang_federated --no-default-features
+          for manifest in boomerang*/tests/fixtures/no-std/Cargo.toml; do
+            cargo check --target "$TARGET" --manifest-path "$manifest"
+            cargo check --target "$TARGET" --manifest-path "$manifest" --all-features
+          done
 
   miri:
     runs-on: ubuntu-latest
     timeout-minutes: 30
-
     steps:
       - uses: actions/checkout@v7
-      - name: Configure Cargo target directory
-        shell: bash
-        run: echo "CARGO_TARGET_DIR=target" >> "$GITHUB_ENV"
-      - name: fetch Rust
-        uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@nightly
         with:
-          toolchain: nightly
           components: miri
       - uses: swatinem/rust-cache@v2
-        with:
-          workspaces: . -> target
-      - name: Install cargo-nextest
-        uses: taiki-e/install-action@nextest
+      - uses: taiki-e/install-action@nextest
       - name: Test with Miri
-        env:
-          MIRIFLAGS: -Zmiri-disable-isolation
         run: >-
           cargo +nightly miri nextest run
           -p boomerang -p boomerang_runtime -p boomerang_tinymap

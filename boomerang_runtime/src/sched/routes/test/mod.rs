@@ -259,7 +259,7 @@ fn source_publication(case: SourceCase) {
     let mut destination =
         IngressBacking::<u32, 8, 8, 1>::new(checked(&inputs), profile().epoch).unwrap();
     if matches!(case, SourceCase::Saturated | SourceCase::Closed) {
-        use crate::execution::driver::{Bindings, Driver, NoClock};
+        use crate::execution::driver::{Bindings, Driver, ExecutionPolicy, NoClock};
         use crate::execution::invocation::CallbackOutcome;
         use crate::sched::lifecycle::DriverRelease;
         use crate::sched::{effects::EffectPolicy, machine::Terminal};

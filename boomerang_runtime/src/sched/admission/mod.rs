@@ -202,6 +202,22 @@ pub trait AdmissionGate {
     }
 }
 
+/// Borrow fixed admission storage for the duration of a generated run.
+impl<G: AdmissionGate> AdmissionGate for &mut G {
+    fn matches_schedule(&mut self, image: &LocalScheduleView<'_>, epoch: ExecutionEpoch) -> bool {
+        (**self).matches_schedule(image, epoch)
+    }
+    fn exclusive_empty_revision(&self) -> Option<u64> {
+        (**self).exclusive_empty_revision()
+    }
+    fn with<R>(&mut self, operation: impl FnOnce(&mut AdmissionState<'_>) -> R) -> R {
+        (**self).with(operation)
+    }
+    fn with_acceptance<R>(&mut self, operation: impl FnOnce(&mut AdmissionState<'_>) -> R) -> R {
+        (**self).with_acceptance(operation)
+    }
+}
+
 /// The shared native-input protocol available on every admission gate.
 ///
 /// Producers reserve capacity before sampling a capture timestamp.

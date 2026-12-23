@@ -23,6 +23,8 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             self.publish_materialized(slot, CommandEffect::SetPort(port), None, 1, typed)?;
             return Ok(false);
         }
+        #[cfg(feature = "diagnostics")]
+        self.record_output(slot, port);
         Ok(self.propagate_local_output(port, extra))
     }
 
@@ -75,6 +77,8 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         if was_empty {
             self.storage.mark_current_port(port);
         }
+        #[cfg(feature = "diagnostics")]
+        self.record_output(slot, port);
         if publication.destroyed_value() {
             if let Some(error) = failure() {
                 self.fail(error);
@@ -194,6 +198,8 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     ) -> Result<(), ExecutionError> {
         if let CommandEffect::SetPort(port) = effect {
             if self.install_retained_port(port, remaining, typed)? {
+                #[cfg(feature = "diagnostics")]
+                self.record_output(slot, port);
                 self.begin_port_propagation(port);
                 return Ok(());
             }
@@ -295,6 +301,14 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                 };
                 let uses_slot = !self.discards_scheduled(tag);
                 self.enqueue(action, tag, payload)?;
+                #[cfg(feature = "diagnostics")]
+                self.record(crate::diagnostics::Event::Admission {
+                    origin: "logical",
+                    target: EventTarget::Action(action),
+                    tag,
+                    sequence: uses_slot.then_some(self.sequence),
+                    outcome: if uses_slot { "accepted" } else { "discarded" },
+                });
                 #[cfg(feature = "telemetry")]
                 if let Some(state) = &self.observer.0 {
                     state.add_scheduled_actions(1);
@@ -310,6 +324,8 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                     return Err(ExecutionError::Invocation);
                 }
                 self.publish_delayed(slot, port, payload)?;
+                #[cfg(feature = "diagnostics")]
+                self.record_output(slot, port);
                 #[cfg(feature = "telemetry")]
                 if let Some(state) = &self.observer.0 {
                     state.increment_set_ports();
@@ -382,6 +398,14 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                         suspended,
                     })
                     .map_err(|_| ExecutionError::Capacity { resource: "events" })?;
+                #[cfg(feature = "diagnostics")]
+                self.record(crate::diagnostics::Event::Admission {
+                    origin: "delay",
+                    target: EventTarget::LocalPort(input),
+                    tag,
+                    sequence: Some(sequence),
+                    outcome: "accepted",
+                });
                 self.use_result_capacity(slot, true);
             }
         }

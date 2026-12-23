@@ -32,6 +32,15 @@ use boomerang_runtime_types::image::RouteDirection;
 #[cfg(test)]
 mod test;
 
+/// Relate the destination key to the producer that supplied its value.
+#[cfg(feature = "diagnostics")]
+fn origin(target: AdmissionTarget) -> &'static str {
+    match target {
+        AdmissionTarget::Action(_) => "physical",
+        AdmissionTarget::Route(_) => "route",
+    }
+}
+
 /// Next bounded operation between canonical work and externally admitted work.
 enum Continuation {
     /// Transfer one accepted input or establish the revision for ordinary work.
@@ -228,6 +237,8 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         payload: PayloadHandle,
     ) -> Result<(), ExecutionError> {
         let mut payload = Some(payload);
+        #[cfg(feature = "diagnostics")]
+        let mut decision = None;
         let result = gate.with(|state| {
             let (target, tag) = state.claimed(claim)?;
             if !state.matches(self.image(), self.profile().epoch)
@@ -242,6 +253,25 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
                 AdmissionTarget::Action(action) => self.enqueue(action, tag, payload.take()),
                 AdmissionTarget::Route(route) => self.enqueue_route(route, tag, payload.take()),
             };
+            #[cfg(feature = "diagnostics")]
+            {
+                let accepted = result.is_ok()
+                    && !match target {
+                        AdmissionTarget::Action(_) => self.discards_scheduled(tag),
+                        AdmissionTarget::Route(_) => self.discards_ingress(tag),
+                    };
+                decision = Some(crate::diagnostics::Event::Admission {
+                    target: target.event(),
+                    tag,
+                    origin: origin(target),
+                    sequence: accepted.then_some(self.sequence),
+                    outcome: match result {
+                        Err(e) => crate::diagnostics::failure(e),
+                        Ok(()) if accepted => "accepted",
+                        _ => "discarded",
+                    },
+                });
+            }
             if let Err(error) = result {
                 self.fail(error);
             } else if !self.discards_ingress(tag) {
@@ -250,6 +280,10 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             state.retire(claim)?;
             result
         });
+        #[cfg(feature = "diagnostics")]
+        if let Some(event) = decision {
+            self.record(event);
+        }
         if payload.is_some() {
             self.release = payload;
         }
@@ -495,7 +529,13 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         output: &mut StepOutput<E::Permits>,
         initial_floor: &mut bool,
     ) -> Result<bool, ExecutionError> {
-        gate.with(|state| {
+        #[cfg(feature = "diagnostics")]
+        let mut direct = None;
+        #[cfg(feature = "diagnostics")]
+        {
+            self.diagnostic_gate = diagnostics::Reporting::Gated;
+        }
+        let result = gate.with(|state| {
             if !self.boundary.is_current(state) {
                 self.boundary.restart_ingress();
                 return Ok(false);
@@ -550,6 +590,16 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             }) {
                 let sequence = self.next_sequence()?;
                 let (claim, target, tag, payload) = state.take(slot)?.unwrap();
+                #[cfg(feature = "diagnostics")]
+                {
+                    direct = Some(crate::diagnostics::Event::Admission {
+                        origin: origin(target),
+                        target: target.event(),
+                        tag,
+                        sequence: Some(sequence),
+                        outcome: "accepted",
+                    });
+                }
                 self.enter_tag(tag);
                 self.deliver_event(Event {
                     tag,
@@ -603,7 +653,19 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             // Finish the boundary here instead of transporting another optional transition tuple.
             // This changes only machine-owned continuation state under the existing gate operation.
             Ok(self.boundary.finish_work(ready, output, revisit))
-        })
+        });
+        #[cfg(feature = "diagnostics")]
+        {
+            if let Some(event) = direct {
+                self.record(event);
+            }
+            if let diagnostics::Reporting::Pending(event) =
+                core::mem::take(&mut self.diagnostic_gate)
+            {
+                self.record_selection(event);
+            }
+        }
+        result
     }
 
     /// Advances one revision-validated progress scan. Publishes available finality bounds before returning the retained wait.

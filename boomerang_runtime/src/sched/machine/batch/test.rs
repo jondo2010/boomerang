@@ -98,6 +98,56 @@ fn returned(invocation: Invocation<()>, effect: DirectOutcome) -> Returned<()> {
     }
 }
 
+#[cfg(feature = "diagnostics")]
+#[test]
+fn callback_records_match_dispatch_when_workers_return_in_reverse_order() {
+    use crate::diagnostics::{Diagnostics, Event};
+    use core::cell::Cell;
+    use std::vec::Vec;
+    std::thread_local! { static LOG:Cell<Vec<(&'static str,u64,ReactionIndex)>>=const{Cell::new(Vec::new())}; }
+    fixture(
+        |image| {
+            let mut machine = machine(image);
+            machine.diagnostics = Diagnostics::new(1, |_, _, _, event| {
+                if let Event::Invocation {
+                    phase,
+                    sequence,
+                    reaction,
+                    ..
+                } = event
+                {
+                    LOG.with(|log| {
+                        let mut rows = log.take();
+                        rows.push((phase, sequence, reaction));
+                        log.set(rows);
+                    });
+                }
+            });
+            let first = dispatch(&mut machine);
+            let second = dispatch(&mut machine);
+            let a = machine.trace_ticket(&first);
+            let b = machine.trace_ticket(&second);
+            b.record("return");
+            machine
+                .record_return(returned(second, DirectOutcome::None))
+                .unwrap();
+            a.record("return");
+            machine
+                .record_return(returned(first, DirectOutcome::None))
+                .unwrap();
+            let log = LOG.with(Cell::take);
+            assert_eq!(log.len(), 4);
+            assert_ne!(log[0].1, log[1].1);
+            for (issued, returned) in log[..2].iter().zip(log[2..].iter().rev()) {
+                assert_eq!(issued.0, "dispatch");
+                assert_eq!(*returned, ("return", issued.1, issued.2));
+            }
+        },
+        false,
+        false,
+    );
+}
+
 #[test]
 fn independent_returns_wait_for_dispatch_order_and_hold_progress() {
     fixture(
@@ -243,7 +293,7 @@ fn rejected_identity_returns_ticket_and_failure_keeps_peer_commitment() {
 #[test]
 fn sequential_batch_driver_preserves_non_send_state_and_dispatch_order() {
     use crate::execution::{
-        driver::{BatchDriver, Bindings as DriverBindings, DriverStep, NoClock},
+        driver::{BatchDriver, Bindings as DriverBindings, DriverStep, ExecutionPolicy, NoClock},
         failure::DeterministicSignal,
         invocation::CallbackOutcome,
     };
@@ -464,7 +514,9 @@ fn abort_preempts_ordinary_parallel_import() {
 /// Exercises the driver return boundary with and without a callback failure.
 fn parallel_return_case(failing: bool) {
     use crate::execution::{
-        driver::{BatchCallbackOutcome, BatchDriver, Bindings as DriverBindings, NoClock},
+        driver::{
+            BatchCallbackOutcome, BatchDriver, Bindings as DriverBindings, ExecutionPolicy, NoClock,
+        },
         failure::DeterministicSignal,
         invocation::CallbackOutcome,
     };

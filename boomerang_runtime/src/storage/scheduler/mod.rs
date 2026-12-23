@@ -712,6 +712,47 @@ pub trait SchedulerStorage {
     fn reactor_values(&self) -> TinyMapRef<'_, ReactorIndex, ReactorState>;
 }
 
+/// Keep fixed tables in the caller's stack frame when a generated runner constructs its application.
+impl<S: SchedulerStorage> SchedulerStorage for &mut S {
+    type Events = S::Events;
+    type Commands = S::Commands;
+    const SINGLE_LANE: bool = S::SINGLE_LANE;
+    const RANKED_READY: bool = S::RANKED_READY;
+    fn ranked_ready_matches(&self, schedule: &LocalScheduleView<'_>) -> bool {
+        (**self).ranked_ready_matches(schedule)
+    }
+    fn insert_ranked_ready(&mut self, reaction: ReactionIndex) {
+        (**self).insert_ranked_ready(reaction)
+    }
+    fn pop_ranked_ready(&mut self) -> Option<ReactionIndex> {
+        (**self).pop_ranked_ready()
+    }
+    fn mark_current_port(&mut self, port: PortIndex) {
+        (**self).mark_current_port(port)
+    }
+    fn next_cleanup_port(&mut self, scan: &mut tinymap::Keys<PortIndex>) -> Option<PortIndex> {
+        (**self).next_cleanup_port(scan)
+    }
+    fn shape(&self) -> StorageShape {
+        (**self).shape()
+    }
+    fn parts(&mut self) -> StorageParts<'_, Self::Events, Self::Commands> {
+        (**self).parts()
+    }
+    fn invocation_values(&self) -> TinyMapRef<'_, BatchSlot, InvocationSlot> {
+        (**self).invocation_values()
+    }
+    fn action_values(&self) -> TinyMapRef<'_, ActionIndex, ActionState> {
+        (**self).action_values()
+    }
+    fn port_values(&self) -> TinyMapRef<'_, PortIndex, PortState> {
+        (**self).port_values()
+    }
+    fn reactor_values(&self) -> TinyMapRef<'_, ReactorIndex, ReactorState> {
+        (**self).reactor_values()
+    }
+}
+
 /// Canonical scheduler storage with fixed inline capacity for each resource family.
 ///
 /// `D` independently bounds every complete reactor, action, port, mode, scope, and reaction domain.

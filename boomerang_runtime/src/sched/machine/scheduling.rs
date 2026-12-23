@@ -202,6 +202,12 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     /// Applies one chosen event through the same action and reaction delivery path.
     #[inline(never)]
     pub(super) fn deliver_event(&mut self, event: Event) {
+        #[cfg(feature = "diagnostics")]
+        self.record_selection(crate::diagnostics::Event::Delivery {
+            target: event.target,
+            sequence: event.sequence,
+            tag: event.tag,
+        });
         #[cfg(feature = "telemetry")]
         if let Some(state) = &self.observer.0 {
             state.increment_processed_events();

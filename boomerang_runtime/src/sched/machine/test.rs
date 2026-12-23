@@ -1172,3 +1172,37 @@ fn completed_stop_assignment_retains_its_candidate_tag() {
     assert_eq!(machine.lifecycle.stop, Some(tag));
     gate.with(|state| assert!(*state.closed));
 }
+
+/// An immediate retry and permission to sleep can have the same prerequisites.
+#[cfg(feature = "diagnostics")]
+#[test]
+fn wake_registration_changes_are_visible_with_unchanged_prerequisites() {
+    use crate::{
+        diagnostics::{Diagnostics, Event},
+        execution::{driver::DriverStep, failure::WaitRegistration},
+    };
+    use core::cell::Cell;
+    std::thread_local! {static REPORTS:Cell<u32>=const{Cell::new(0)};}
+    let prepared = Prepared::new(local(), profile(), &Bindings, false).unwrap();
+    let storage = InlineSchedulerStorage::<8, 8>::new(prepared.image()).unwrap();
+    let mut machine = Machine::new(prepared, storage, NoDeferred).unwrap();
+    machine.diagnostics = Diagnostics::new(1, |_, _, _, event| {
+        if matches!(event, Event::Wait(..)) {
+            REPORTS.with(|count| count.set(count.get() + 1));
+        }
+    });
+    for registration in [
+        WaitRegistration::Ready,
+        WaitRegistration::Armed,
+        WaitRegistration::Armed,
+    ] {
+        machine.record_step(&Ok(DriverStep::Pending {
+            wait: WaitSet {
+                input: true,
+                ..Default::default()
+            },
+            registration,
+        }));
+    }
+    assert_eq!(REPORTS.with(Cell::get), 2);
+}

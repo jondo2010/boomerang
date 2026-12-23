@@ -7,6 +7,7 @@
 
 #[cfg(any(test, feature = "telemetry"))]
 extern crate std;
+pub mod diagnostics;
 pub mod error;
 pub mod storage;
 pub mod time;

@@ -2,7 +2,7 @@
 //!
 //! Each Enclave owns one [`Machine`]. A deployment coordinator selects stop decisions that apply to every participating Enclave.
 //! This module lets that coordinator obtain local stop requests, inspect local work, and install the selected stop tag.
-//! [`crate::execution::application::ApplicationInstance`] forwards these operations without exposing mutable machine access.
+//! [`crate::execution::application::DefinedInstance`] forwards these operations without exposing mutable machine access.
 //!
 //! `delegate_lifecycle` makes the coordinator responsible for graceful-stop and automatic idle-stop selection.
 //! The machine retains callback-authored stop requests until the coordinator takes them through `take_authored_stop`.

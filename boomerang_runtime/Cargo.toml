@@ -7,6 +7,9 @@ license.workspace = true
 
 [features]
 default = []
+## Report scheduler decisions to an optional platform sink.
+diagnostics = []
+
 ## Allow the native adapter to grow admission storage.
 hosted-storage = []
 ## Collect scheduler observations for the host.

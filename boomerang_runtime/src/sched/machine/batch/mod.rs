@@ -379,6 +379,13 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         if !S::RANKED_READY && batch.width > 1 {
             batch.frontier.get_or_insert((tag, level));
         }
+        #[cfg(feature = "diagnostics")]
+        self.record_selection(crate::diagnostics::Event::Invocation {
+            sequence,
+            reaction,
+            tag,
+            phase: "dispatch",
+        });
         Ok(slot)
     }
 

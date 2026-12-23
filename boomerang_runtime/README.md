@@ -123,13 +123,27 @@ The `Permits = P` constraint connects the machine's effect policy to the driver'
 It reads inputs through machine views and uses the binding's own concrete reactor state.
 Compiled images still supply the reactor topology and scheduling declarations.
 
-## Application resources
+## Application ownership
 
-[`ApplicationInstance`](execution::application::ApplicationInstance) owns concrete scheduler storage, bindings, clock, and failure signal.
-A generated definition supplies storage types and callback bindings.
-Normal constructors accept no resource-limit record.
-Capacities come from compilation options and fixed storage types.
-Runtime construction validates the execution profile and concrete storage before state factories run.
+The binding strategy determines where the schedule and reactor factories come from.
+The runner determines who advances the application.
+
+| Interface | Binding strategy | Control |
+| --- | --- | --- |
+| Live application | The host compiles or reuses a schedule and binds reactor factories at runtime. | The hosted runner services native inputs and advances the application. |
+| Generated application | The build emits typed bindings and storage constructors. | The caller advances the application or selects a platform runner. |
+| Generated runner | The build emits a closed application with a configuration type. | The generated `run(config)` function creates the application and drives it to termination. |
+
+A closed application receives its configuration before startup. It needs no external input service during execution.
+Scalar and batch describe the number of callbacks the execution policy can dispatch in one turn.
+
+[`ApplicationResources`](execution::application::ApplicationResources) holds the validated machine and admission gate.
+The runtime checks their identity again before it invokes the binding factory.
+[`ApplicationInstance`](execution::application::ApplicationInstance) owns the machine, gate, bindings, failure signal and execution policy.
+Its schedule can borrow host data or reference static tables.
+A turn returns pending work to the runner. Only the runner waits for native time or external input.
+
+## Generated resource reports
 
 Host tooling owns resource budgets and reports.
 `Compilation::with_resource_manifest("crate::Application")` selects target layout metadata.

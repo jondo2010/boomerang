@@ -54,6 +54,16 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             self.use_result_capacity(slot, false);
         }
         self.boundary.retain_publication(ticket);
+        #[cfg(feature = "diagnostics")]
+        if let Some(source) = self.current {
+            self.record_selection(crate::diagnostics::Event::Route {
+                sequence: ticket.sequence(),
+                route,
+                port,
+                source,
+                destination: tag,
+            });
+        }
         Ok(Some(Handoff::Publish(ticket)))
     }
 

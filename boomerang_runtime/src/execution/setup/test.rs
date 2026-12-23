@@ -1,0 +1,161 @@
+//! Declaration rejection tests before machine construction or application initialization.
+//!
+//! These cases vary checked images, available binding kinds, physical-mapping declarations, and selected effect capabilities.
+//! Storage checks distinguish exact complete domains from minimum bounded resource capacity.
+use super::*;
+use crate::test_support::images::*;
+use tinymap::TinyMapRef;
+/// Verifies that setup rejects missing callbacks and physical mapping.
+#[test]
+fn setup_rejects_missing_callbacks_and_physical_mapping() {
+    /// Test binding registry that reports every required callback as absent.
+    struct Missing;
+    impl BindingRegistry for Missing {
+        /// Reports that no callback exists at the requested binding slot.
+        fn kind(&self, _: BindingSlotIndex) -> Option<BindingKind> {
+            None
+        }
+    }
+    assert!(
+        matches!(Prepared::new(local(),profile(),&Missing,false),Err(SetupError::Binding{slot}) if slot==BindingSlotIndex::new(0))
+    );
+    let policies = [ReactionPolicyImage {
+        deadline: Some(StartDeadlineImage {
+            relative_nanos: 2,
+            on_miss: DeadlineMissImage::Skip,
+        }),
+        ..POLICY
+    }];
+    let checked = || {
+        LocalScheduleView::new(
+            EnclaveImageView::new(IMAGE.clone()).unwrap(),
+            LocalScheduleImage {
+                reactions: TinyMapRef::from_slice(&policies),
+                ..LOCAL
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        Prepared::new(checked(), profile(), &Bindings, false),
+        Err(SetupError::Timing)
+    ));
+    let p = ExecutionProfile {
+        physical_mapping: true,
+        ..profile()
+    };
+    assert!(Prepared::new(checked(), p, &Bindings, false).is_ok());
+}
+/// Verifies that prohibited late and deferred policies fail before initialization.
+#[test]
+fn prohibited_late_and_deferred_policies_fail_before_initialization() {
+    let policies = [ReactionPolicyImage {
+        deadline: Some(StartDeadlineImage {
+            relative_nanos: 0,
+            on_miss: DeadlineMissImage::ExecuteLate,
+        }),
+        ..POLICY
+    }];
+    let checked = || {
+        LocalScheduleView::new(
+            EnclaveImageView::new(IMAGE.clone()).unwrap(),
+            LocalScheduleImage {
+                reactions: TinyMapRef::from_slice(&policies),
+                ..LOCAL
+            },
+        )
+        .unwrap()
+    };
+    assert!(matches!(
+        Prepared::new(
+            checked(),
+            ExecutionProfile {
+                physical_mapping: true,
+                ..profile()
+            },
+            &Bindings,
+            false
+        ),
+        Err(SetupError::Policy { .. })
+    ));
+    let policies = [ReactionPolicyImage {
+        deferred_operations: 1,
+        ..POLICY
+    }];
+    let checked = LocalScheduleView::new(
+        EnclaveImageView::new(IMAGE.clone()).unwrap(),
+        LocalScheduleImage {
+            reactions: TinyMapRef::from_slice(&policies),
+            capacities: LocalCapacityImage {
+                deferred_operations: 1,
+                acknowledgments: 1,
+                ..CAPACITIES
+            },
+            ..LOCAL
+        },
+    )
+    .unwrap();
+    assert!(matches!(
+        Prepared::new(checked, profile(), &Bindings, false),
+        Err(SetupError::Unsupported { .. })
+    ));
+}
+
+/// Verifies that storage domains require exact shape.
+#[test]
+fn storage_domains_require_exact_shape() {
+    let prepared = Prepared::new(local(), profile(), &Bindings, false).unwrap();
+    let shape = crate::storage::StorageShape {
+        reactors: 1,
+        actions: 1,
+        modes: 0,
+        scopes: 1,
+        reactions: 1,
+        events: 8,
+        commands: 4,
+        admissions: 2,
+        active_invocations: 1,
+    };
+    assert!(prepared.check_storage(shape).is_ok());
+    assert!(matches!(
+        prepared.check_storage(crate::storage::StorageShape {
+            reactors: 2,
+            ..shape
+        }),
+        Err(SetupError::Capacity {
+            resource: "reactors"
+        })
+    ));
+    assert!(matches!(
+        prepared.check_storage(crate::storage::StorageShape {
+            commands: 0,
+            ..shape
+        }),
+        Err(SetupError::Capacity {
+            resource: "commands"
+        })
+    ));
+}
+
+/// Verifies that deferred submissions require a declared external effect.
+#[test]
+fn deferred_submissions_require_a_declared_external_effect() {
+    let base = local();
+    let policies = [ReactionPolicyImage {
+        deferred_operations: 1,
+        ..POLICY
+    }];
+    let local_image = LocalScheduleImage {
+        reactions: tinymap::TinyMapRef::from_slice(&policies),
+        capacities: LocalCapacityImage {
+            deferred_operations: 1,
+            acknowledgments: 1,
+            ..CAPACITIES
+        },
+        ..*base.local()
+    };
+    let view = LocalScheduleView::new(base.enclave().reborrow(), local_image).unwrap();
+    assert!(
+        matches!(Prepared::new(view,ExecutionProfile{physical_mapping:true,..profile()},&Bindings,true),Err(SetupError::Policy{reaction}) if reaction==ReactionIndex::new(0))
+    );
+}

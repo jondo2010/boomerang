@@ -58,6 +58,9 @@ use core::time::Duration;
 use tinymap::Keys;
 
 mod batch;
+#[cfg(feature = "diagnostics")]
+mod diagnostics;
+
 pub use batch::InvocationSlot;
 use batch::ResultCapacity;
 pub(crate) use batch::ResultPlan;
@@ -81,7 +84,7 @@ mod test;
 ///
 /// The driver combines machine prerequisites with any retained ticket's physical release threshold.
 /// Callers recheck these facts under their wake-registration protocol instead of treating a pending result as terminal completion.
-#[derive(Clone, Copy, Default, Debug)]
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
 pub struct WaitSet {
     /// Compiler-projected inbound route evidence remains incomplete.
     pub routes: bool,
@@ -327,6 +330,17 @@ enum Phase<'i> {
 /// [`Self::advance`] returns ownership handoffs instead of invoking application code under mutation.
 /// An integrator pairs this machine with a matching admission gate and returns each issued ticket through completion or cancellation.
 pub struct Machine<'i, S: SchedulerStorage, E: EffectPolicy> {
+    /// Platform sink for this execution.
+    pub(crate) diagnostics: crate::diagnostics::Diagnostics,
+    /// A serialized work unit can select one dispatch, delivery or route ticket.
+    #[cfg(feature = "diagnostics")]
+    diagnostic_gate: diagnostics::Reporting,
+    /// Last reported prerequisite set.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) diagnostic_wait: Option<(WaitSet, crate::execution::failure::WaitRegistration)>,
+    /// A terminal result can be polled repeatedly.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) diagnostic_done: bool,
     /// Optional scheduler accounting.
     pub(crate) observer: crate::telemetry::Observer,
     /// Admission, proof, and publication protocol retained across bounded turns.
@@ -460,6 +474,13 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             }
         }
         Ok(Self {
+            diagnostics: Default::default(),
+            #[cfg(feature = "diagnostics")]
+            diagnostic_gate: Default::default(),
+            #[cfg(feature = "diagnostics")]
+            diagnostic_wait: None,
+            #[cfg(feature = "diagnostics")]
+            diagnostic_done: false,
             observer: Default::default(),
             boundary: Boundary::new(),
             lifecycle: Lifecycle::new(release_required),
@@ -541,6 +562,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         ) {
             return Err(self.failure.unwrap_or(ExecutionError::Invocation));
         }
+        #[cfg(feature = "diagnostics")]
+        self.record(crate::diagnostics::Event::Lifecycle(match request {
+            StopRequest::Graceful { .. } => "stop_requested",
+            StopRequest::Abort => "abort_requested",
+        }));
         self.lifecycle.pending = Some(
             self.lifecycle
                 .pending
@@ -872,7 +898,46 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             .get(port)
             .and_then(|s| s.value.as_ref())
     }
-    /// Returns the immutable checked scheduling inputs.
+    /// Capture an immutable identity for native input and worker events.
+    #[inline]
+    pub(crate) fn diagnostic_scope(&self) -> crate::diagnostics::Scope<'i> {
+        self.diagnostics.scope(
+            self.image().enclave().enclave_id().as_str(),
+            self.profile().epoch,
+        )
+    }
+
+    /// Copy the dispatch identity before a worker takes the ticket.
+    #[inline]
+    pub fn trace_ticket(
+        &self,
+        ticket: &Invocation<E::Permits>,
+    ) -> crate::diagnostics::Callback<'i> {
+        #[cfg(not(feature = "diagnostics"))]
+        let _ = ticket;
+        crate::diagnostics::Callback {
+            scope: self.diagnostic_scope(),
+            #[cfg(feature = "diagnostics")]
+            invocation: Some((ticket.sequence, ticket.reaction(), ticket.tag())),
+        }
+    }
+
+    /// Use the selected method when a deadline replaces the original reaction.
+    #[cfg(feature = "diagnostics")]
+    pub(crate) fn callback_trace(
+        &self,
+        slot: BatchSlot,
+        reaction: ReactionIndex,
+        tag: Tag,
+    ) -> crate::diagnostics::Callback<'i> {
+        crate::diagnostics::Callback {
+            scope: self.diagnostic_scope(),
+            invocation: self.storage.invocation_values()[slot]
+                .active
+                .map(|row| (row.sequence, reaction, tag)),
+        }
+    }
+    /// Return the validated local schedule.
     pub fn image(&self) -> &LocalScheduleView<'i> {
         self.prepared.image()
     }

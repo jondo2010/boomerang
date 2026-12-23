@@ -1,5 +1,7 @@
 use super::*;
-use boomerang_runtime::{ObservationSnapshot, SchedulerLifecycle, SchedulerPhase};
+use boomerang_runtime_types::observation::{
+    ObservationSnapshot, SchedulerLifecycle, SchedulerPhase,
+};
 
 fn scheduler_record<'a>() -> TelemetryRecord<'a> {
     TelemetryRecord {

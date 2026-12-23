@@ -2,14 +2,13 @@
 
 Internal, allocation-free telemetry record types and a caller-buffered canonical
 Postcard codec. Producers and consumers form a closed system deployed atomically
-from the same build. Scheduler records carry `boomerang_runtime::ObservationSnapshot`
+from the same build. Scheduler records carry `boomerang_runtime_types::observation::ObservationSnapshot`
 directly, including its typed lifecycle and phase. Runtime payload coupling is
 intentional; snapshot changes evolve with the deployment, without a shadow schema
 or compatibility mapping. The record version identifies the envelope and does not
 promise compatibility across independently deployed runtime versions.
 
-The crate uses `no_std` and has no default features, but its required runtime
-dependency currently needs `std`. Encoding itself uses no allocation. The crate
+The crate uses `no_std` and has no default features. Encoding uses no allocation. The crate
 owns no runtime observation state, transport, socket, executor, clock, tracing,
 replay, or application-value interface.
 

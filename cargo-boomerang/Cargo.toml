@@ -1,6 +1,6 @@
 [package]
 name = "cargo-boomerang"
-description = "Telemetry monitor for Boomerang applications"
+description = "Resource inspection and telemetry tools for Boomerang applications"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,16 +8,22 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
-monitor = ["dep:boomerang_monitor", "dep:humantime", "dep:serde_json"]
+## Add the monitor command for live telemetry.
+monitor = ["dep:boomerang_monitor", "dep:humantime"]
 
 [dependencies]
+document-features.workspace = true
 anyhow.workspace = true
 clap = { version = "4.2", features = ["derive"] }
 boomerang_monitor = { workspace = true, optional = true }
 humantime = { workspace = true, optional = true }
-serde_json = { workspace = true, optional = true }
+serde_json.workspace = true
+serde = { workspace = true, features = ["derive"] }
+cargo_metadata = "0.23.1"
+object = { version = "0.40.0", default-features = false, features = ["read", "std"] }
 
 [dev-dependencies]
+tempfile.workspace = true
 boomerang_telemetry.workspace = true
 
 [[bin]]

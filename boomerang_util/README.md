@@ -1,7 +1,7 @@
 # Boomerang Utilities
 
 [![crates.io](https://img.shields.io/crates/v/boomerang_util.svg)](https://crates.io/crates/boomerang_util)
-[![MIT/Apache 2.0](https://img.shields.io/badge/license-MIT%2FApache-blue.svg)](./LICENSE)
+[![MIT/Apache 2.0](https://img.shields.io/badge/license-MIT%2FApache-blue.svg)](../README.md#license)
 [![Downloads](https://img.shields.io/crates/d/boomerang_util.svg)](https://crates.io/crates/boomerang_util)
 [![CI](https://github.com/jondo2010/boomerang/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/jondo2010/boomerang/actions/workflows/ci.yml)
 [![docs](https://docs.rs/boomerang_util/badge.svg)](https://docs.rs/boomerang_util)
@@ -11,3 +11,113 @@ Optional application utilities for hosted telemetry, tracing, and local reactor 
 All features are disabled by default.
 
 Read the crate rustdoc for feature selection and application setup.
+
+## Hosted runner
+
+Enable `boomerang_util/runner` in a native application. This feature enables hosted execution and tracing.
+The [examples](../boomerang/examples) use this dependency only for development.
+
+```rust,no_run
+use boomerang::ConfiguredGraph;
+use boomerang::runtime::Run;
+use boomerang_util::runner::Runner;
+use std::time::Duration;
+
+fn execute(graph: ConfiguredGraph) -> anyhow::Result<Run> {
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(10))
+        .run(graph)
+}
+```
+
+Use `Runner::default()` for native tests and `Runner::logical()` for logical tests.
+Neither constructor reads process arguments or environment variables.
+Call `run_compiled` if an external producer needs the application to compile before the producer starts.
+
+The CLI uses native pacing by default.
+
+- `--fast-forward` advances logical time without waiting for the clock. Physical inputs and direct effects require native pacing.
+- `--timeout 250ms` overrides the application timeout. The scheduler includes work at the timeout tag.
+- `--trace` streams reaction bindings, dispatches, entries and returns. Select scheduler decisions with `--trace=boomerang::runtime=debug`.
+- `--bounded-trace[=RECORDS]` requires the `bounded-tracing` feature. It retains 64 records by default. Select a positive capacity before execution.
+- `--print-debug-info` summarizes the execution policy, timers, reaction ranks and connections. Each section shows up to six entries.
+- `--reaction-graph` writes PlantUML to `target/boomerang/diagrams/<application>.puml` under the current directory.
+  Supply a file with `--reaction-graph model.puml`. The environment setting `BOOM_REACTION_GRAPH=true` selects the default file.
+
+
+## Shared diagnostics
+
+The live runner and [Snake](../examples/snake) use `RunnerOptions` for diagnostics.
+The live runner also controls pacing, timeout and graph inspection.
+Generated deployments retain their own execution policy.
+
+- Enable `hosted-tracing` for streaming CLI options without the live builder.
+- Add `bounded-tracing` for capture at shutdown.
+- Add `hosted-telemetry` for UDP configuration and publication.
+
+Call `RunnerOptions::from_cli()` before terminal setup.
+Call `start()` for tracing alone.
+Use `start_with_telemetry()` to supply the artifact identity and scheduler sources.
+Attach each observation handle to its scheduler in source order.
+Keep the returned `RunnerDiagnostics` guard until all workers stop.
+
+## Monitor scheduler telemetry
+
+Enable `runner` and `hosted-telemetry` in `boomerang_util`. The examples enable both features.
+Start the monitor in one terminal.
+
+```sh
+cargo run -p cargo-boomerang --features monitor -- boomerang monitor --listen 127.0.0.1:9000
+```
+
+Run the application in a second terminal. Use a new 32-digit hexadecimal ID for each run.
+
+```sh
+cargo run -p boomerang --example hello -- \
+  --telemetry-endpoint 127.0.0.1:9000 \
+  --telemetry-run-id 0123456789abcdef0123456789abcdef
+```
+
+CLI values override the corresponding environment variables.
+
+| Option | Environment variable | Requirement |
+|---|---|---|
+| `--telemetry-endpoint` | `BOOMERANG_TELEMETRY_ENDPOINT` | Set a UDP destination to enable telemetry. |
+| `--telemetry-run-id` | `BOOMERANG_TELEMETRY_RUN_ID` | Supply the run ID when you set an endpoint. |
+| `--telemetry-period-ms` | `BOOMERANG_TELEMETRY_PERIOD_MS` | Use a positive interval. The default is 100 ms. |
+
+The runner reports one standalone scheduler. It hashes the executable and application ID to identify the artifact.
+The exporter attempts a final snapshot at shutdown. UDP delivery is best effort.
+Keep native pacing to see progress during execution. Fast-forward runs can finish before the first periodic sample.
+If the graph already has an observer, omit the endpoint. The runner rejects a second observer.
+
+## Trace execution
+
+Choose one trace mode. With neither flag, the runner leaves the tracing subscriber unchanged.
+Streaming accepts an EnvFilter. Its output queue drops lines under load.
+Bounded capture selects the runtime, reaction and coordination targets independently of `RUST_LOG`.
+It needs exclusive access to the global subscriber. Start a fresh process for each CLI capture.
+
+The bounded subscriber reserves storage before execution. By default it supports eight concurrent producers.
+The runner writes retained records to stderr as JSON Lines after the workers stop.
+The last line reports loss and saturation. A saturated count gives a lower bound.
+A full ring overwrites the oldest record. Contention or unavailable producer slots can also cause loss.
+Abrupt process termination bypasses export. Keep other stderr output separate when a tool parses the records.
+
+Use the run ID, Enclave name and epoch to identify one machine.
+Match callback entries and returns by dispatch sequence. Match admission and delivery by event sequence.
+A pending event lists prerequisites. A wake can cancel the wait before the thread sleeps.
+The transport uses its own coordination identity, member, wire route and tag.
+The encoder and input binding map wire routes to local routes. Never infer distributed order from file order.
+Missing records can prevent a unique match.
+
+### Generated applications
+
+Enable `boomerang_hosted/bounded-tracing` for native capture. Install the subscriber before you construct the application.
+Retain the guard until all workers stop. The native adapter also supports streaming with `boomerang_hosted/diagnostics`.
+
+- Pass `boomerang_hosted::diagnostics()` as the last argument to `Application::with_platform_and_diagnostics` for caller-driven execution.
+- Use `generated::run_with_diagnostics(config, boomerang_hosted::diagnostics())` for a closed application.
+- Hosted deployments select the sink when you construct the runner. All Enclaves in that deployment share a run ID.
+
+The existing portable constructors use a disabled sink. The default runtime build omits diagnostic storage.

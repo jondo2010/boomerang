@@ -31,3 +31,28 @@ fn help_directs_applications_to_ordinary_cargo() {
     assert!(stdout.contains("ordinary Cargo commands"), "{stdout}");
     assert!(stdout.contains("monitor"), "{stdout}");
 }
+
+#[test]
+fn resource_help_exposes_cargo_selection_and_existing_artifact_inspection() {
+    let output = Command::new(env!("CARGO_BIN_EXE_cargo-boomerang"))
+        .args(["boomerang", "resources", "--help"])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let help = String::from_utf8_lossy(&output.stdout);
+    for option in [
+        "--manifest-path",
+        "--package",
+        "--bin",
+        "--target",
+        "--profile",
+        "--features",
+        "--artifact",
+    ] {
+        assert!(help.contains(option), "missing {option}: {help}");
+    }
+}

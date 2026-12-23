@@ -1,234 +1,120 @@
-//! Utility methods for building and running reactors from the command line or tests.
-//!
-//! ## Example:
-//!
-//! ```rust,ignore
-//! fn main() {
-//!     let _ =
-//!         boomerang_util::runner::build_and_run_reactor::<MyReactor>("my_reactor_instance", ()).unwrap();
-//! }
-//! ```
+//! Run a live application with CLI options or explicit settings for a test.
 
-use anyhow::Context;
+mod summary;
+#[cfg(feature = "hosted-telemetry")]
+mod telemetry;
+use crate::RunnerOptions;
+use anyhow::{Context, Result};
 use boomerang::{
-    builder::{Assembly, Reactor},
-    runtime,
+    runtime::{Pacing, Run},
+    CompiledApplication, ConfiguredGraph, RunOptions,
 };
 use clap::Parser;
-use std::path::PathBuf;
+use std::{path::PathBuf, time::Duration};
 
-#[derive(clap::Parser)]
-struct Args {
-    #[arg(
-        long,
-        env = "BOOM_REACTION_GRAPH",
-        value_parser = clap::builder::BoolishValueParser::new()
-    )]
-    reaction_graph: bool,
+/// Compile and run a Boomerang application.
+#[derive(Default, Parser)]
+pub struct Runner {
+    /// Diagnostics for this run.
+    #[command(flatten)]
+    diagnostics: RunnerOptions,
 
+    /// Write a PlantUML diagram. Supply a path to override the default output file.
+    #[arg(long, num_args = 0..=1, value_name = "FILE")]
+    reaction_graph: Option<Option<PathBuf>>,
+
+    /// Summarize pacing, timers, reaction ranks and connections.
     #[arg(long)]
     print_debug_info: bool,
 
+    /// Advance logical time without waiting for the clock.
     #[arg(long, short)]
     fast_forward: bool,
 
-    /// The filename to serialize recorded actions into
-    #[cfg(feature = "replay")]
-    #[arg(long, value_hint = clap::ValueHint::FilePath)]
-    record_filename: Option<std::path::PathBuf>,
-
-    /// The list of fully-qualified actions to record, e.g., "snake::keyboard::key_press"
-    #[cfg(feature = "replay")]
-    #[arg(long)]
-    record_actions: Vec<String>,
-
-    /// The filename to replay serialized data from
-    #[cfg(feature = "replay")]
-    #[arg(long, value_hint = clap::ValueHint::FilePath, conflicts_with = "record_filename")]
-    replay_filename: Option<std::path::PathBuf>,
+    /// Override the inclusive execution timeout, for example 250ms or 2s.
+    #[arg(long, value_parser = humantime::parse_duration)]
+    timeout: Option<Duration>,
 }
 
-fn sanitize_diagram_stem(name: &str) -> String {
-    let mut sanitized = String::with_capacity(name.len());
-    for ch in name.chars() {
-        if ch.is_ascii_alphanumeric() || ch == '-' || ch == '_' {
-            sanitized.push(ch);
-        } else {
-            sanitized.push('_');
+impl Runner {
+    /// Parse command-line options before constructing the application.
+    pub fn from_cli() -> Self {
+        let mut runner = Self::parse();
+        if runner.reaction_graph.is_none()
+            && std::env::var("BOOM_REACTION_GRAPH")
+                .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+        {
+            runner.reaction_graph = Some(None);
+        }
+        runner
+    }
+
+    /// Use logical time without parsing command-line arguments or environment variables.
+    pub fn logical() -> Self {
+        Self {
+            fast_forward: true,
+            ..Self::default()
         }
     }
-    if sanitized.is_empty() {
-        "reactor".to_string()
-    } else {
-        sanitized
-    }
-}
 
-fn diagram_output_path(name: &str, extension: &str) -> anyhow::Result<PathBuf> {
-    let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let workspace_root = manifest_dir
-        .parent()
-        .unwrap_or(manifest_dir.as_path())
-        .to_path_buf();
-    let mut path = workspace_root;
-    path.push("target");
-    path.push("boomerang");
-    path.push("diagrams");
-    std::fs::create_dir_all(&path).context("Failed to create diagram output directory")?;
-    path.push(format!("{}.{}", sanitize_diagram_stem(name), extension));
-    Ok(path)
-}
-
-/// Builds and runs a capability-aware reactor with pre-start typed initialization.
-/// All declared input capabilities are validated before application initialization.
-pub fn build_and_test_reactor_initialized<S: runtime::ReactorData, R: Reactor<S>>(
-    reactor: R,
-    name: &str,
-    config: runtime::Config,
-) -> anyhow::Result<(R::Ports, Vec<runtime::Env>)> {
-    let mut assembly = Assembly::new();
-    let ports = reactor.build_initialized(
-        name,
-        None,
-        None,
-        None,
-        boomerang::builder::ReactorPlacement::Local,
-        &mut assembly,
-    )?;
-    assembly.validate_reactions()?;
-    let runtime_assembly = assembly.into_runtime_assembly(&config)?;
-    let envs = runtime::execute_enclaves(runtime_assembly.into_enclaves(), config)?;
-    Ok((ports, envs.into_iter().map(|(_, env)| env).collect()))
-}
-
-pub fn build_and_test_reactor<S: runtime::ReactorData, R: Reactor<S>>(
-    reactor: R,
-    name: &str,
-    state: S,
-    config: runtime::Config,
-) -> anyhow::Result<(R::Ports, Vec<runtime::Env>)> {
-    let mut assembly = Assembly::new();
-    let reactor = reactor
-        .build(name, state, None, None, None, false, &mut assembly)
-        .context("Error building top-level reactor!")?;
-
-    assembly.validate_reactions()?;
-
-    let args = Args::parse_from(["boomerang-test"]);
-    if args.reaction_graph {
-        let gv = assembly.create_plantuml_graph()?;
-        let path = diagram_output_path(name, "puml")?;
-        let mut f = std::fs::File::create(&path)?;
-        std::io::Write::write_all(&mut f, gv.as_bytes())?;
-        tracing::info!("Wrote plantuml graph to {}", path.display());
+    /// Set the application timeout unless the caller already supplied an override.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.timeout.get_or_insert(timeout);
+        self
     }
 
-    let runtime_assembly = assembly
-        .into_runtime_assembly(&config)
-        .context("Error lowering assembly!")?;
+    /// Compile the graph once and execute it with the selected options.
+    pub fn run(self, graph: ConfiguredGraph) -> Result<Run> {
+        self.run_compiled(graph.compile()?)
+    }
 
-    let envs_out = runtime::execute_enclaves(runtime_assembly.into_enclaves(), config)?;
-    let envs_out = envs_out.into_iter().map(|(_, env)| env).collect();
-    Ok((reactor, envs_out))
-}
-
-/// Utility method to build and run a given top-level `Reactor`.
-///
-/// This method is intended to be used from the `main` function of a binary.
-///
-/// # Arguments
-///
-/// * `name` - The name of the top-level reactor instance
-/// * `state` - The initial state of the top-level reactor; this must match the state type the reactor expects.
-///
-/// Common arguments are parsed from the command line and passed to the scheduler:
-/// * `--reaction-graph`: Generate a PlantUML graph of the reactor hierarchy
-/// * `--print-debug-info`: Print debug information about the assembly and triggers
-/// * `--fast-forward`: Run the scheduler in fast-forward mode
-/// * `--record-filename`: The filename to serialize recorded actions into
-/// * `--record-actions`: The list of fully-qualified actions to record, e.g., "snake::keyboard::key_press"
-pub fn build_and_run_reactor<S, R>(reactor: R, name: &str, state: S) -> anyhow::Result<R::Ports>
-where
-    S: runtime::ReactorData,
-    R: Reactor<S>,
-{
-    // build the reactor
-    let mut assembly = Assembly::new();
-    let reactor = reactor
-        .build(name, state, None, None, None, false, &mut assembly)
-        .context("Error building top-level reactor!")?;
-
-    let args = Args::parse();
-
-    #[cfg(feature = "replay")]
-    let recording_handle = match &args.record_filename {
-        Some(filename) => {
-            tracing::info!("Recording actions to {filename:?}");
-
-            let opts = runtime::replay::foxglove::McapWriteOptions::new()
-                .library(String::from("boomerang-") + env!("CARGO_PKG_VERSION"));
-            runtime::replay::foxglove::McapWriter::with_options(opts)
-                .create_new_buffered_file(filename)
-                .map(Some)?
+    /// Run an application that compiled before its external producers started.
+    pub fn run_compiled(self, compiled: CompiledApplication) -> Result<Run> {
+        let topology = compiled.topology();
+        if let Some(file) = self.reaction_graph {
+            let path =
+                file.unwrap_or_else(|| diagram_output_path(topology.application_id().as_str()));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("Cannot create {}", parent.display()))?;
+            }
+            std::fs::write(&path, topology.create_plantuml_graph())
+                .with_context(|| format!("Cannot write {}", path.display()))?;
+            eprintln!("Wrote {}", path.display());
         }
-        None => None,
-    };
-
-    if args.reaction_graph {
-        let gv = assembly.create_plantuml_graph()?;
-        let path = diagram_output_path(name, "puml")?;
-        let mut f = std::fs::File::create(&path)?;
-        std::io::Write::write_all(&mut f, gv.as_bytes())?;
-        tracing::info!("Wrote plantuml graph to {}", path.display());
-    }
-
-    if args.print_debug_info {
-        println!("{assembly:#?}");
-    }
-
-    let config = runtime::Config {
-        fast_forward: args.fast_forward,
-        ..Default::default()
-    };
-
-    let runtime_assembly = assembly
-        .into_runtime_assembly(&config)
-        .context("Error lowering assembly!")?;
-
-    #[cfg(feature = "replay")]
-    let mut runtime_assembly = runtime_assembly;
-
-    if args.print_debug_info {
-        println!("{:#?}", runtime_assembly.enclaves());
-    }
-
-    #[cfg(feature = "replay")]
-    let replay_handle = match args.replay_filename {
-        Some(filename) => {
-            tracing::info!("Reading replay from {}", filename.display());
-            let replayers = std::mem::take(&mut runtime_assembly.replayers);
-            Some(runtime::replay::create_replayer(
-                filename,
-                replayers,
-                runtime_assembly.enclaves(),
-            )?)
+        let options = RunOptions {
+            pacing: if self.fast_forward {
+                Pacing::Logical
+            } else {
+                Pacing::Native
+            },
+            timeout: self.timeout,
+            ..Default::default()
+        };
+        if self.print_debug_info {
+            print!("{}", summary::Summary(&compiled, &options));
         }
-        None => None,
-    };
-
-    let execution_result = runtime::execute_enclaves(runtime_assembly.into_enclaves(), config);
-
-    #[cfg(feature = "replay")]
-    if let Some(handle) = replay_handle {
-        handle.join()?;
+        #[cfg(feature = "hosted-telemetry")]
+        let (compiled, _diagnostics) = telemetry::attach(self.diagnostics, compiled)?;
+        #[cfg(not(feature = "hosted-telemetry"))]
+        let _diagnostics = self.diagnostics.start()?;
+        compiled.run(options)
     }
+}
 
-    let _envs_out = execution_result?;
+/// Keep the default diagram under the caller's working directory.
+fn diagram_output_path(name: &str) -> PathBuf {
+    let stem: String = name
+        .chars()
+        .map(|ch| match ch {
+            'a'..='z' | 'A'..='Z' | '0'..='9' | '-' | '_' => ch,
+            _ => '_',
+        })
+        .collect();
+    PathBuf::from("target/boomerang/diagrams").join(format!("{stem}.puml"))
+}
 
-    #[cfg(feature = "replay")]
-    if let Some(handle) = recording_handle {
-        handle.close()?;
-    }
-
-    Ok(reactor)
+/// Run a configured graph with command-line options and native pacing by default.
+pub fn run(graph: ConfiguredGraph) -> Result<Run> {
+    Runner::from_cli().run(graph)
 }

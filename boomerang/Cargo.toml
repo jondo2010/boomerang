@@ -24,7 +24,7 @@ portable = ["dep:boomerang_runtime", "dep:tinymap"]
 telemetry = ["boomerang_runtime/telemetry"]
 
 ## Emit live reaction names, instance indices and logical tags through tracing.
-hosted-tracing = ["hosted", "dep:tracing"]
+hosted-tracing = ["hosted", "dep:tracing","boomerang_hosted/diagnostics"]
 
 ## Compile and run reactors through the native executor.
 hosted = ["boomerang_runtime/telemetry","builder", "dep:boomerang_hosted", "boomerang_hosted/parallel", "dep:boomerang_runtime"]
@@ -45,7 +45,7 @@ boomerang_macros = { workspace = true }
 boomerang_builder = { workspace = true, optional = true }
 
 [dev-dependencies]
-boomerang_util = { workspace = true, features = ["runner"] }
+boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry", "bounded-tracing"] }
 boomerang = { path = ".", features = ["hosted"] }
 anyhow.workspace = true
 boomerang_runtime = { path = "../boomerang_runtime", default-features = false }

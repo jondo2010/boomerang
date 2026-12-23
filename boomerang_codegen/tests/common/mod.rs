@@ -1,17 +1,31 @@
 use boomerang_builder::compiler::*;
 use boomerang_codegen::*;
 
-boomerang::component_metadata! {
-    pub mod controller {
-        #[reactor(contract = "example.controller", contract_version = 1,
-            bounds(queue_capacity = 16, payload_bytes = 1024, state_bytes = 512, scratch_bytes = 256))]
-        pub fn Controller(#[state(default = 0)] count: u32) -> impl Reactor {
-            reaction! { tick(startup) { state.count += 1; } }
+pub mod explicit;
+pub mod controller {
+    use super::explicit::*;
+    pub fn definition() -> Definition {
+        Definition {
+            root: "Controller",
+            contract: "example.controller",
+            bounds: [16, 1024, 512, 256],
+            ports: &[],
+            actions: vec![],
+            modes: &[],
+            bodies: vec![body("tick", "startup")],
+        }
+    }
+    // The registration helper accepts a module with this public metadata entry point.
+    pub mod __boomerang {
+        pub mod metadata {
+            pub fn descriptor() -> boomerang_builder::ComponentDescriptor {
+                super::super::definition().descriptor()
+            }
         }
     }
 }
 pub fn topology() -> ApplicationTopology {
-    let mut topology = TopologyBuilder::new("app").unwrap();
+    let mut topology = TopologyDraft::new("app").unwrap();
     let enclave = topology.enclave("first").unwrap();
     topology
         .component("first", controller::definition(), &enclave)
@@ -32,7 +46,7 @@ pub fn configuration() -> DeploymentConfiguration {
             FederateId::new("local").unwrap(),
             TargetTriple::new("x86_64-unknown-linux-gnu").unwrap(),
             RuntimeBackendId::new("reference").unwrap(),
-            boomerang_runtime::image::RecoveryPolicy::FailStop,
+            boomerang_runtime_types::image::RecoveryPolicy::FailStop,
         )],
         coordination: CoordinationSelection::Local,
         boundaries: vec![],

@@ -1,0 +1,78 @@
+[package]
+name = "generated-runtime"
+version = "0.0.0"
+edition = "2021"
+publish = false
+default-run = "generated-runtime"
+
+[features]
+default = []
+## Enable the callback invocation benchmark.
+invocation-bench = []
+## Exercise parallel callback batches.
+batch-case = ["boomerang_hosted/parallel"]
+## Inspect storage layouts in the generated artifact.
+layout-probe = ["resource-manifest"]
+## Increase the reactor state layout to test its budget.
+oversized-state = ["layout-probe"]
+## Increase the payload layout to test its budget.
+oversized-payload = ["layout-probe"]
+## Increase the clock layout to test its budget.
+oversized-clock = ["layout-probe"]
+## Increase the signal layout to test its budget.
+oversized-signal = ["layout-probe"]
+## Include a resource record for artifact inspection.
+resource-manifest = []
+## Exercise a reset transition.
+reset-case = []
+## Exercise timer delivery.
+timer-case = []
+## Exercise payload release.
+release-case = []
+## Exercise mode transitions.
+modal-case = []
+## Exercise a history transition.
+history-case = []
+## Exercise deadline handling.
+deadline-case = []
+## Omit a required export to test the compiler diagnostic.
+missing-export = []
+## Supply an incompatible callback type.
+wrong-type = []
+## Supply a different descriptor fingerprint.
+fingerprint-mismatch = []
+## Supply an incompatible callback ABI.
+abi-mismatch = []
+## Link the native adapter for the generated fixture.
+hosted = ["dep:boomerang_hosted"]
+## Run the generated application on the host.
+hosted-case = ["hosted"]
+
+[dependencies]
+document-features = "0.2"
+boomerang_hosted = { path = "../../../../boomerang_hosted", optional = true }
+boomerang_runtime = { path = "../../../../boomerang_runtime", default-features = false }
+boomerang_runtime_types = { path = "../../../../boomerang_runtime_types", default-features = false }
+tinymap = { package = "boomerang_tinymap", path = "../../../../boomerang_tinymap", default-features = false }
+
+[dev-dependencies]
+criterion = "0.5"
+
+[build-dependencies]
+boomerang = { path = "../../../../boomerang" }
+boomerang_builder = { path = "../../../../boomerang_builder" }
+boomerang_codegen = { path = "../../..", features = ["cargo-build"] }
+boomerang_runtime_types = { path = "../../../../boomerang_runtime_types" }
+
+[workspace]
+resolver = "2"
+
+[[bench]]
+name = "generated_invocation"
+harness = false
+required-features = ["invocation-bench"]
+
+[[bin]]
+name = "layout-probe"
+path = "tests/support/layout_probe.rs"
+required-features = ["layout-probe"]

@@ -3,7 +3,7 @@ use boomerang_builder::{
     ReactorSlot, ReactorSlotId, COMPONENT_DESCRIPTOR_MACRO_ABI,
 };
 use boomerang_codegen::*;
-use boomerang_runtime::image::{
+use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, CodecPolicy, RecoveryPolicy, SecurityPolicy, TimingPolicy,
     TransportPolicy,
 };
@@ -13,7 +13,8 @@ pub fn inputs(version: u64, delay: u64, codec: &str, reverse: bool) -> Deploymen
     let state_bytes = 64;
     let queue_capacity = 8;
     let implementation = "impl-a";
-    let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
+    let mut draft = TopologyDraft::new("app").unwrap();
+    let topology = draft.records();
     let mut bindings = Vec::new();
     let mut catalog = ImplementationCatalog::new();
     let mut placements = Vec::new();
@@ -33,7 +34,7 @@ pub fn inputs(version: u64, delay: u64, codec: &str, reverse: bool) -> Deploymen
             .unwrap();
         topology.add_placement_group(group.clone(), None).unwrap();
         topology
-            .add_reactor(Reactor::new(
+            .add_reactor(Reactor::placed(
                 root.clone(),
                 id.clone(),
                 None,
@@ -112,11 +113,11 @@ pub fn inputs(version: u64, delay: u64, codec: &str, reverse: bool) -> Deploymen
             PortId::new("b/port").unwrap(),
             ConnectionSemantics::Logical {
                 after: (delay != 0)
-                    .then_some(boomerang_runtime::Duration::nanoseconds_i128(delay.into())),
+                    .then(|| std::time::Duration::from_nanos(delay).try_into().unwrap()),
             },
         )
         .unwrap();
-    let topology = topology.finish().unwrap();
+    let topology = draft.finish().unwrap();
     DeploymentInputs {
         topology,
         catalog,

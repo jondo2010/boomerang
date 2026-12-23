@@ -4,7 +4,7 @@ use boomerang_builder::compiler::*;
 use boomerang_codegen::{coordination::*, *};
 
 fn inputs() -> DeploymentInputs {
-    fixture::inputs(1, 0, "serde-json", false)
+    fixture::inputs(1, 0, "postcard", false)
 }
 
 use fixture::selected;
@@ -49,10 +49,10 @@ fn independent_members_and_coordinator_share_definitions() {
         );
         let remote = if member == "a" { "impl_b" } else { "impl_a" };
         assert!(!local.source.contains(&format!("crate::{remote}")));
-        assert!(local.source.contains("boomerang_central_rti"));
+        assert!(local.source.contains("boomerang_federated"));
         assert_eq!(
             local.source,
-            selected(fixture::inputs(1, 0, "serde-json", true), member)
+            selected(fixture::inputs(1, 0, "postcard", true), member)
                 .compile()
                 .unwrap()
                 .source
@@ -62,21 +62,19 @@ fn independent_members_and_coordinator_share_definitions() {
 
 #[test]
 fn coordination_is_canonical_and_tracks_contract_delay_and_codec() {
-    let image = inputs().lower().unwrap();
+    let image = fixture::inputs(1, 0, "serde-json", false).lower().unwrap();
     let identity = coordination_fingerprint(&image).unwrap();
     assert_eq!(
         identity.to_hex().as_str(),
-        "a87f8224897d1828de6c0c772c590a23655480c547570c887f9bbb91a72eacef"
+        "ab9881627556e8e104a7ae2819c61e6032f2951ff6c8d89d2d130c88d42fa9f7"
     );
     let mapping = mapping_fingerprint(&image).unwrap();
-    let reordered = fixture::inputs(1, 0, "serde-json", true)
+    let canonical = fixture::inputs(1, 0, "serde-json", true).lower().unwrap();
+    let reordered = fixture::inputs(1, 0, "postcard", true)
         .compile_coordination()
         .unwrap();
-    assert_eq!(
-        identity,
-        coordination_fingerprint(&reordered.image).unwrap()
-    );
-    assert_eq!(mapping, mapping_fingerprint(&reordered.image).unwrap());
+    assert_eq!(identity, coordination_fingerprint(&canonical).unwrap());
+    assert_eq!(mapping, mapping_fingerprint(&canonical).unwrap());
     assert_eq!(
         inputs().compile_coordination().unwrap().source,
         reordered.source
@@ -113,7 +111,7 @@ fn coordinator_rejects_local_deployment_and_members_retain_target_checks() {
         member,
         TargetTriple::new("aarch64-unknown-linux-gnu").unwrap(),
         RuntimeBackendId::new("std").unwrap(),
-        boomerang_runtime::image::RecoveryPolicy::FailStop,
+        boomerang_runtime_types::image::RecoveryPolicy::FailStop,
     );
     assert_eq!(
         selected(wrong, "a").compile().unwrap_err().diagnostic.code,
@@ -143,7 +141,7 @@ fn coordinator_rejects_unsupported_codec() {
 #[test]
 fn coordinator_rejects_unsupported_transport() {
     assert_unsupported(
-        fixture::with_capabilities("serde-json", "unsupported-transport"),
+        fixture::with_capabilities("postcard", "unsupported-transport"),
         true,
     );
 }
@@ -159,7 +157,25 @@ fn member_rejects_unsupported_codec() {
 #[test]
 fn member_rejects_unsupported_transport() {
     assert_unsupported(
-        fixture::with_capabilities("serde-json", "unsupported-transport"),
+        fixture::with_capabilities("postcard", "unsupported-transport"),
         false,
     );
+}
+
+/// A legacy JSON route cannot advertise the portable Postcard contract.
+#[test]
+fn portable_members_and_rti_reject_incompatible_payload_codecs() {
+    let options = PortableOptions::default();
+    let inputs = || fixture::inputs(1, 0, "serde-json", false);
+    let member = selected(inputs(), "a")
+        .compile_portable(options.clone())
+        .err()
+        .unwrap();
+    let rti = inputs()
+        .compile_portable_coordination(&options)
+        .unwrap_err();
+    for error in [member, rti] {
+        assert_eq!(error.diagnostic.stage, Stage::Render);
+        assert!(error.to_string().contains("a-to-b"));
+    }
 }

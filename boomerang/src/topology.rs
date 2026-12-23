@@ -1,0 +1,396 @@
+//! Project typed handles from the same interface used by the compiler.
+//!
+//! Use [`TopologyBuilder::component`] to add each root and obtain its typed port handles.
+//! Pass those handles to [`TopologyBuilder::connect`] before calling [`TopologyBuilder::finish`].
+//! The resulting [`ConfiguredGraph`] supports placement and target compilation.
+//!
+//! For live execution, enable `hosted` and attach inputs before the graph moves into compilation.
+//! For a generated application, use [`TopologyBuilder::with_bounds`] to collect metadata without live factories.
+
+use crate::{builder::compiler::*, Bank, Input, Output};
+
+/// Connection handles for a configured declaration.
+pub type ComponentHandle<I> = Instance<
+    <<<I as crate::Describe>::Declaration as crate::Reactor>::Interface as InterfacePorts>::Ports,
+>;
+
+/// A declared public interface and its typed connection handles.
+pub trait InterfacePorts {
+    /// Handle bundle with one field per public port.
+    type Ports;
+    /// Check payload types against the configured graph.
+    fn ports(ports: &ComponentPorts) -> Result<Self::Ports, DeclarationError>;
+}
+impl InterfacePorts for () {
+    type Ports = ();
+    fn ports(_: &ComponentPorts) -> Result<(), DeclarationError> {
+        Ok(())
+    }
+}
+
+/// Project a port, a nested interface or an indexed collection without inspecting Rust type names.
+pub trait PortField {
+    /// Typed handle or handle collection that represents this public field.
+    type Handle;
+    /// Resolve `name` against the compiled port directory and check the expected field type.
+    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError>;
+
+    /// Resolve a nested field relative to the enclosing interface path.
+    #[doc(hidden)]
+    fn bind_field(
+        ports: &ComponentPorts,
+        prefix: &str,
+        field: &str,
+    ) -> Result<Self::Handle, DeclarationError> {
+        if prefix.is_empty() {
+            Self::bind(ports, field)
+        } else {
+            Self::bind(ports, &format!("{prefix}.{field}"))
+        }
+    }
+}
+impl<T: 'static> PortField for Input<T> {
+    type Handle = TopologyInput<T>;
+    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
+        ports.input(name)
+    }
+}
+impl<T: 'static> PortField for Output<T> {
+    type Handle = TopologyOutput<T>;
+    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
+        ports.output(name)
+    }
+}
+impl<T: PortField> PortField for Bank<T> {
+    type Handle = Vec<T::Handle>;
+    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
+        (0..ports.width(name))
+            .map(|i| T::bind(ports, &format!("{name}[{i}]")))
+            .collect()
+    }
+}
+impl<T: PortField, const N: usize> PortField for [T; N] {
+    type Handle = [T::Handle; N];
+    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
+        Bank::<T>::bind(ports, name)?
+            .try_into()
+            .map_err(|_| DeclarationError::Port(name.into()))
+    }
+}
+
+use crate::builder::authoring::{AuthoredApplication, RootConfig, TargetBinding};
+use crate::{builder::DescriptorBounds, Describe, Reactor};
+use anyhow::{Context, Result};
+use std::collections::BTreeMap;
+
+/// Assemble typed components before choosing a deployment or execution policy.
+pub struct TopologyBuilder {
+    /// Accumulates instance declarations and connections before validation.
+    topology: TopologyDraft,
+    /// Target initializer metadata by instance identity.
+    pub(crate) bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
+    /// Provides public ports by full instance path.
+    pub(crate) instances_by_path: BTreeMap<String, Instance<ComponentPorts>>,
+    /// Collects hosted factories and input endpoints.
+    #[cfg(feature = "hosted")]
+    pub(crate) live: crate::hosted::LiveBindings,
+    /// Optional storage limits for reactor declarations.
+    bounds: Option<DescriptorBounds>,
+}
+
+impl TopologyBuilder {
+    /// Start a topology. Without hosted execution, reactor storage bounds remain unspecified.
+    /// Build scripts can declare target storage bounds with [Self::with_bounds].
+    pub fn new(name: &str) -> Result<Self> {
+        Ok(Self {
+            topology: TopologyDraft::new(name)?,
+            bindings: BTreeMap::new(),
+            instances_by_path: BTreeMap::new(),
+            #[cfg(feature = "hosted")]
+            live: Default::default(),
+            bounds: None,
+        })
+    }
+
+    /// Collect target metadata without constructing or retaining live state factories.
+    pub fn with_bounds(name: &str, bounds: DescriptorBounds) -> Result<Self> {
+        let mut app = Self::new(name)?;
+        app.bounds = Some(bounds);
+        Ok(app)
+    }
+
+    /// Declare one component and its configured children.
+    pub fn component<I: Component>(
+        &mut self,
+        name: &str,
+        config: I::Config,
+    ) -> Result<Instance<I::Ports>> {
+        anyhow::ensure!(
+            !name.contains('/'),
+            "declare nested instances with Child::new"
+        );
+        I::install(self, name, config)
+    }
+
+    /// Collect one component tree with explicit target bounds.
+    /// This operation retains metadata only, even when hosted execution is available.
+    pub fn component_with_bounds<I: Describe>(
+        &mut self,
+        name: &str,
+        config: <I::Declaration as Reactor>::Config,
+        bounds: DescriptorBounds,
+    ) -> Result<ComponentHandle<I>>
+    where
+        <I::Declaration as Reactor>::Interface: InterfacePorts,
+        <I::Declaration as Reactor>::Config: 'static,
+    {
+        anyhow::ensure!(
+            !name.contains('/'),
+            "declare nested instances with Child::new"
+        );
+        crate::metadata::install_metadata::<I>(self, name, &config, bounds)
+    }
+
+    /// Recreate a nonliteral root configuration from the same function on both platforms.
+    pub fn component_with<I: Component>(
+        &mut self,
+        name: &str,
+        factory: ConfigFactory<I::Config>,
+    ) -> Result<Instance<I::Ports>> {
+        let instance = self.component::<I>(name, (factory.make)())?;
+        if let Some(binding) = self.bindings.get_mut(instance.id()) {
+            binding.config = RootConfig::Factory(factory.path);
+        }
+        Ok(instance)
+    }
+
+    /// Registers the component tree and indexes its public ports by path.
+    pub(crate) fn install_tree<'a, I: Describe>(
+        &mut self,
+        root: &str,
+        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
+    ) -> Result<ComponentHandle<I>>
+    where
+        <I::Declaration as Reactor>::Interface: InterfacePorts,
+    {
+        let (selected, instances) = self.topology.component_tree(
+            root,
+            components,
+            <I::Declaration as Reactor>::Interface::ports,
+        )?;
+        self.instances_by_path.extend(instances);
+        Ok(selected)
+    }
+
+    /// Install a compiler declaration directly and return its typed ports.
+    #[doc(hidden)]
+    pub fn declare<D: ComponentDefinition>(
+        &mut self,
+        name: &str,
+        definition: D,
+    ) -> DeclarationResult<D::Ports> {
+        Ok(self.topology.instance(name, definition)?)
+    }
+
+    /// Get the public ports of an assembled instance by its slash-separated path.
+    pub fn ports(&self, path: &str) -> Result<&ComponentPorts> {
+        self.instances_by_path
+            .get(path)
+            .map(|i| &i.ports)
+            .with_context(|| format!("unknown instance {path}"))
+    }
+
+    /// Connect two ports at the same logical tag.
+    pub fn connect<T>(
+        &mut self,
+        output: &TopologyOutput<T>,
+        input: &TopologyInput<T>,
+    ) -> Result<()> {
+        Ok(self.topology.connect(output, input)?)
+    }
+    /// Connect typed ports after a logical delay. Zero keeps both ports at the same tag.
+    /// The delay must fit in u64 nanoseconds. Local and routed edges apply it once.
+    pub fn connect_after<T>(
+        &mut self,
+        output: &TopologyOutput<T>,
+        input: &TopologyInput<T>,
+        delay: std::time::Duration,
+    ) -> Result<()> {
+        Ok(self.topology.connect_after(output, input, delay)?)
+    }
+
+    /// Preserve explicit physical or logical timing from a deployment contract.
+    pub fn connect_with_semantics<T>(
+        &mut self,
+        output: &TopologyOutput<T>,
+        input: &TopologyInput<T>,
+        semantics: ConnectionSemantics,
+    ) -> Result<()> {
+        Ok(self
+            .topology
+            .connect_with_semantics(output, input, semantics)?)
+    }
+
+    /// Forward a parent input to a direct child's input.
+    pub fn forward_input<T>(
+        &mut self,
+        parent: &TopologyInput<T>,
+        child: &TopologyInput<T>,
+    ) -> Result<()> {
+        Ok(self.topology.forward_input(parent, child)?)
+    }
+
+    /// Forward a direct child's output to a parent output.
+    pub fn forward_output<T>(
+        &mut self,
+        child: &TopologyOutput<T>,
+        parent: &TopologyOutput<T>,
+    ) -> Result<()> {
+        Ok(self.topology.forward_output(child, parent)?)
+    }
+
+    /// Validate and freeze all declarations.
+    pub fn finish(self) -> Result<ConfiguredGraph> {
+        let (graph, catalog, selections) = self.topology.finish_configured()?;
+        Ok(ConfiguredGraph {
+            bindings: self.bindings,
+            graph,
+            catalog,
+            selections,
+            #[cfg(feature = "hosted")]
+            inputs: self.live.inputs,
+            #[cfg(feature = "hosted")]
+            exports: self.live.exports,
+        })
+    }
+}
+
+/// Result of installing a component with a known port bundle.
+#[doc(hidden)]
+pub type DeclarationResult<P> = Result<Instance<P>>;
+
+/// A component declaration accepted by the topology builder.
+pub trait Component {
+    /// Configuration consumed during declaration.
+    type Config;
+    /// Typed connection handles.
+    type Ports;
+    /// Add this configured component to the builder under the supplied name.
+    #[doc(hidden)]
+    fn install(
+        app: &mut TopologyBuilder,
+        name: &str,
+        config: Self::Config,
+    ) -> Result<Instance<Self::Ports>>;
+}
+
+impl<I: Describe> Component for I
+where
+    <I::Declaration as Reactor>::Interface: InterfacePorts,
+    <I::Declaration as Reactor>::Config: 'static,
+{
+    type Config = <I::Declaration as Reactor>::Config;
+    type Ports = <<I::Declaration as Reactor>::Interface as InterfacePorts>::Ports;
+    fn install(
+        app: &mut TopologyBuilder,
+        name: &str,
+        config: Self::Config,
+    ) -> Result<Instance<Self::Ports>> {
+        if let Some(bounds) = app.bounds {
+            return crate::metadata::install_metadata::<I>(app, name, &config, bounds);
+        }
+        #[cfg(feature = "hosted")]
+        {
+            app.install_live::<I>(name, config)
+        }
+        #[cfg(not(feature = "hosted"))]
+        {
+            crate::metadata::install_metadata::<I>(app, name, &config, DescriptorBounds::default())
+        }
+    }
+}
+
+/// A validated logical topology with optional host factories.
+pub struct ConfiguredGraph {
+    /// Target initializer metadata by instance identity.
+    bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
+    /// Validated instances and connections for placement.
+    pub(crate) graph: ApplicationTopology,
+    /// Available implementations for deployment resolution.
+    pub(crate) catalog: ImplementationCatalog,
+    /// Implementation choices for individual instances.
+    pub(crate) selections: Vec<ImplementationBinding>,
+    /// Input endpoints and observation hooks for hosted execution.
+    #[cfg(feature = "hosted")]
+    pub(crate) inputs: crate::hosted::Inputs<crate::hosted::HostedValue>,
+    /// Deferred hosted factories by instance path.
+    #[cfg(feature = "hosted")]
+    pub(crate) exports: BTreeMap<String, crate::hosted::Export>,
+}
+
+impl ConfiguredGraph {
+    /// Borrow the stable graph for placement.
+    pub fn topology(&self) -> &ApplicationTopology {
+        &self.graph
+    }
+
+    /// Pass the frozen topology to the deployment compiler.
+    pub fn into_topology(self) -> ApplicationTopology {
+        self.graph
+    }
+
+    /// Compile a local program without consuming the graph or running a factory.
+    pub fn compile_for(&self, target: &str) -> Result<LocalProgram> {
+        self.compile_local(TargetTriple::new(target)?, &Default::default())
+    }
+
+    /// Resolves local placement and compiles the selected target program.
+    pub(crate) fn compile_local(
+        &self,
+        target: TargetTriple,
+        options: &local::PortableOptions,
+    ) -> Result<LocalProgram> {
+        let resolved = DeploymentResolution::local_borrowed(
+            &self.graph,
+            &self.catalog,
+            &self.selections,
+            target,
+        )?;
+        Ok(LocalProgram::compile(resolved, options)?)
+    }
+}
+
+impl From<ConfiguredGraph> for AuthoredApplication {
+    fn from(graph: ConfiguredGraph) -> Self {
+        Self {
+            topology: graph.graph,
+            catalog: graph.catalog,
+            selections: graph.selections,
+            bindings: graph.bindings,
+        }
+    }
+}
+
+/// A shared deterministic configuration function and its path in the target crate.
+pub struct ConfigFactory<C> {
+    /// Constructs the configuration on the build host.
+    make: fn() -> C,
+    /// Names the same function in generated target code.
+    path: &'static str,
+}
+
+impl<C> ConfigFactory<C> {
+    /// Pair a configuration factory with the path that generated code calls on the target.
+    #[doc(hidden)]
+    pub fn new(make: fn() -> C, path: &'static str) -> Self {
+        Self { make, path }
+    }
+}
+
+/// Supply a target-visible configuration function, for example `config_factory!(crate::settings::gain)`.
+#[macro_export]
+macro_rules! config_factory {
+    ($path:path) => {
+        $crate::topology::ConfigFactory::new($path, ::core::stringify!($path))
+    };
+}

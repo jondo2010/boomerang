@@ -15,35 +15,45 @@ default = ["builder"]
 
 ## Expose component metadata and dynamic reactor construction through `boomerang::builder`.
 ## Disable this feature for compiled payload dependencies to exclude the builder.
-builder = ["dep:boomerang_builder"]
+builder = ["dep:anyhow", "boomerang_builder/descriptor-fingerprint", "dep:boomerang_builder"]
 
-# Support for serialization
-serde = ["boomerang_runtime/serde"]
+## Bind compiler-sized scalar schedules without a host allocator.
+portable = ["dep:boomerang_runtime", "dep:tinymap"]
 
-## Execute reactions in parallel on a thread pool
-parallel = ["boomerang_runtime/parallel"]
+## Expose scheduler observations to portable test hosts.
+telemetry = ["boomerang_runtime/telemetry"]
 
+## Emit live reaction names, instance indices and logical tags through tracing.
+hosted-tracing = ["hosted", "dep:tracing"]
 
-## Support for recording and replaying
-replay = ["builder", "boomerang_runtime/replay", "boomerang_builder/replay"]
+## Compile and run reactors through the native executor.
+hosted = ["boomerang_runtime/telemetry","builder", "dep:boomerang_hosted", "boomerang_hosted/parallel", "dep:boomerang_runtime"]
 
 [dependencies]
+tracing = { workspace = true, optional = true }
+tinymap = { workspace = true, optional = true }
+anyhow = { workspace = true, optional = true }
+boomerang_hosted = { workspace = true, optional = true }
+boomerang_runtime = { workspace = true, optional = true }
+boomerang_runtime_types.workspace = true
 document-features = { workspace = true }
 thiserror.workspace = true
 
 # repo dependencies
-boomerang_runtime = { workspace = true }
 boomerang_macros = { workspace = true }
 
 boomerang_builder = { workspace = true, optional = true }
 
 [dev-dependencies]
+boomerang_util = { workspace = true, features = ["runner"] }
+boomerang = { path = ".", features = ["hosted"] }
+anyhow.workspace = true
+boomerang_runtime = { path = "../boomerang_runtime", default-features = false }
 criterion = "0.5"
 serde = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-tracy = { workspace = true }
 
-boomerang_util = { path = "../boomerang_util", features = ["runner", "replay", "test-tracing"] }
 
 # Deps for Snake example
 [target.'cfg(not(windows))'.dev-dependencies]
@@ -52,21 +62,13 @@ rand = { version = "0.9" }
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [[bench]]
+name = "benchmark"
+harness = false
+
+[[bench]]
 name = "ping_pong"
 harness = false
 
 [[bench]]
-name = "physical_actions"
-harness = false
-
-[[bench]]
 name = "port_bank"
-harness = false
-
-[[bench]]
-name = "modal_modes"
-harness = false
-
-[[bench]]
-name = "modal_scheduler_perf"
 harness = false

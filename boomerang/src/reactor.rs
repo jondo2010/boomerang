@@ -1,0 +1,413 @@
+//! Reactor contracts and typed callback frames.
+//!
+//! [`Reactor`] defines the public interface, private resources and configuration.
+//! [`Describe`] supplies the reaction signatures that the compiler checks against those resources.
+//! [`Initialize`] consumes the configuration to construct state after validation.
+//! Each call to [`ReactorImplementation::invoke`] borrows a [`Frame`] for that invocation only.
+
+use super::*;
+pub use boomerang_runtime_types::image::DeadlineMiss;
+/// Static diagnostic returned by reactor configuration, initialization or execution.
+pub type Error = &'static str;
+/// Result of a reaction that completes successfully or reports a reactor error.
+pub type ReactionResult = Result<(), Error>;
+
+/// Public shape and private resources for one configured instance.
+pub trait Reactor {
+    /// Public ports that a parent reactor or topology can connect.
+    type Interface: Resource + Default;
+    /// Private resources such as actions, timers, modes and child reactors.
+    type Resources: Resource;
+    /// Per-instance data used to configure the declaration and initialize its state.
+    type Config;
+    /// Build the private resource tree from a borrowed configuration.
+    /// The configuration remains available for state initialization.
+    fn configure(config: &Self::Config) -> Result<Self::Resources, Error>;
+    /// Build the public port layout. Override the default when the layout depends on the configuration.
+    fn interface(_: &Self::Config) -> Result<Self::Interface, Error> {
+        Ok(Default::default())
+    }
+}
+/// Construct instance state after the compiler validates the complete graph.
+pub trait Initialize: ReactorImplementation {
+    /// Declare optional host services for validation before component installation.
+    #[cfg(feature = "hosted")]
+    fn hosted_requirements(
+        _: &<Self::Declaration as Reactor>::Config,
+    ) -> Option<&crate::builder::InitializerCapabilities> {
+        None
+    }
+    /// Consume the instance configuration and construct its initial state.
+    /// Return an error to stop startup if the state cannot be initialized.
+    fn initialize(config: <Self::Declaration as Reactor>::Config) -> Result<Self, Error>;
+}
+/// Supply signatures without constructing executable state.
+pub trait Describe: Sized + 'static {
+    /// Reactor declaration that supplies the interface, resources and configuration for this implementation.
+    type Declaration: Reactor;
+    /// Public declaration identity shared by alternative state implementations.
+    fn declaration_name() -> &'static str {
+        core::any::type_name::<Self::Declaration>()
+    }
+    /// Source module and facade path for target construction when the implementation supplies an initializer.
+    #[doc(hidden)]
+    fn initializer_source() -> Option<(&'static str, &'static str)> {
+        None
+    }
+    /// Stable default for ordinary declarations. Portable deployments can supply explicit IDs.
+    fn implementation_name() -> &'static str {
+        core::any::type_name::<Self>()
+    }
+    /// Return the live factory registration when the implementation supports hosted execution.
+    #[doc(hidden)]
+    #[cfg(feature = "hosted")]
+    fn registration() -> Option<crate::Registration>
+    where
+        <Self::Declaration as Reactor>::Config: 'static,
+    {
+        None
+    }
+
+    /// Lend the implementation's reaction signatures to `emit` in dispatch order.
+    fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T;
+}
+/// Execute the reactions of a declaration against concrete instance state.
+/// The `reactions` attribute generates this implementation for annotated methods.
+pub trait ReactorImplementation: Describe {
+    /// Invoke by name for explicit callers and handwritten implementations.
+    fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> ReactionResult;
+
+    /// Hosted plans retain the implementation-local position in Describe::describe.
+    /// Handwritten implementations can keep their original name-based entry point.
+    #[doc(hidden)]
+    fn invoke_index(&mut self, index: usize, frame: &Frame<'_>) -> ReactionResult {
+        Self::describe(|rows| {
+            let row = rows.get(index).ok_or("unknown callback")?;
+            self.invoke(row.id, frame)
+        })
+    }
+}
+
+/// Static entry point for a reaction identified by its Rust method name.
+/// The key exists only in the type system. Target declaration order is irrelevant.
+#[doc(hidden)]
+pub trait InvokeReaction<Key>: ReactorImplementation {
+    /// Invoke the reaction selected by the generated method key.
+    fn invoke_reaction(&mut self, frame: &Frame<'_>) -> ReactionResult;
+}
+/// Access that one reaction parameter requests from its invocation frame.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// Borrow the current payload of a port or action.
+    Read,
+    /// Check whether a timer or action is present at this tag.
+    Presence,
+    /// The requested binding conflicts with the Rust parameter type.
+    Invalid,
+    /// Publish a value to an output or a direct child's input.
+    Write,
+    /// Request delivery of a value through an action.
+    Schedule,
+    /// Request graceful shutdown.
+    Stop,
+    /// Enter the target mode with reset semantics.
+    Reset,
+    /// Enter the target mode with history semantics.
+    History,
+    /// Read the invocation's logical tag.
+    Tag,
+    /// Read the physical clock sample.
+    Clock,
+    /// Read the current bank member index.
+    Bank,
+    /// Read the deadline information for this invocation.
+    Deadline,
+    /// Request a mode change before the binding selects reset or history semantics.
+    Transition,
+}
+/// Access requirements for one Rust parameter before resource resolution.
+#[derive(Clone, Copy, Debug)]
+pub struct Arg {
+    /// Whether this argument addresses an indexed collection.
+    pub bank: bool,
+    /// Whether an explicit read binding excludes this argument from trigger inference.
+    pub read_only: bool,
+    /// Operation that the parameter type and binding permit.
+    pub role: Role,
+    /// Local Rust type identity used to check the resource payload.
+    pub payload: TypeId,
+    /// Declared resource path. An empty path leaves selection to the resolver.
+    pub path: &'static str,
+    /// Whether the parameter explicitly triggers this reaction.
+    pub trigger: bool,
+    /// Whether the parameter requires a present value at callback entry.
+    pub required: bool,
+}
+/// Description of a reaction before the builder resolves its resource paths.
+pub struct Signature<'a> {
+    /// Declared priority for ordering reactions.
+    pub priority: i32,
+    /// Whether the reaction reports the outcome of an external operation.
+    pub effect: bool,
+    /// Named deadline resource and the selected response to a late start.
+    pub deadline: Option<(&'static str, DeadlineMiss<&'static str>)>,
+    /// Name of the mode that enables this reaction, or an empty string if unrestricted.
+    pub mode: &'static str,
+    /// Whether the method takes a mutable reference to reactor state.
+    pub mutable: bool,
+
+    /// Identifier used to dispatch this method within its implementation.
+    pub id: &'static str,
+    /// Explicit triggers, including lifecycle events and named resources.
+    pub triggers: &'a [&'static str],
+    /// Parameter descriptions in method signature order.
+    pub args: &'a [Arg],
+}
+/// Map a Rust parameter to its access requirements and borrowed value.
+pub trait Param<'a>: Sized {
+    /// Marker that the authoring macros use to check access at compile time.
+    type Access;
+    /// Rust payload type, or `()` for a capability without a payload.
+    type Value: 'static;
+    /// Describe the access requirements at the supplied path before resolution.
+    fn arg(path: &'static str, trigger: bool) -> Arg;
+    /// Borrow the argument at `index` from the validated frame for this invocation.
+    fn get(f: &'a Frame<'a>, index: usize) -> Result<Self, Error>;
+}
+/// One member of an indexed callback argument.
+pub struct Member<'a> {
+    /// Resolved path of the individual member.
+    pub path: &'a str,
+    /// Payload at the current tag, or `None` when absent.
+    pub value: Option<&'a dyn Any>,
+}
+/// One callback argument after the adapter resolves its path and access rules.
+pub struct Slot<'a> {
+    /// Members of an indexed argument. Scalar arguments use an empty slice.
+    pub members: &'a [Member<'a>],
+    /// Access permitted through this slot.
+    pub role: Role,
+    /// Resource path supplied by the adapter.
+    pub path: &'a str,
+    /// Current scalar value, if the slot supplies one.
+    pub value: Option<&'a dyn Any>,
+}
+/// Receive commands and direct effect reports from a reaction.
+/// A rejected scheduling request must leave the original value in its publication slot.
+pub trait Sink {
+    /// Schedule a value at `path` with an additional delay in nanoseconds.
+    fn schedule(&self, path: &str, delay: u64, value: &mut dyn Publication) -> ReactionResult {
+        self.command(Role::Schedule, path, delay, value.option())
+    }
+    /// Submit a control or scheduling command. The default adapter rejects unsupported commands.
+    fn command(&self, _: Role, _: &str, _: u64, _: &mut dyn Any) -> ReactionResult {
+        Err("unsupported command")
+    }
+    /// Record an external outcome independently of the reaction's command result.
+    fn effect(&self, _: DirectOutcome) -> ReactionResult {
+        Err("unsupported effect")
+    }
+
+    /// Submit an output value to the port at `path`.
+    fn publish(&self, path: &str, value: &mut dyn Publication) -> ReactionResult;
+}
+/// Inputs, capabilities and command destination for one callback.
+/// The frame retains the first command failure until the adapter finishes the callback.
+pub struct Frame<'a> {
+    /// Arguments in callback signature order.
+    pub(crate) slots: &'a [Slot<'a>],
+    /// Logical tag and optional execution capabilities.
+    pub(crate) info: Info,
+    /// Retains command errors until the callback finishes.
+    pub(crate) failure: core::cell::Cell<Option<Error>>,
+    /// Routes commands and direct effects to the execution adapter.
+    pub(crate) sink: &'a dyn Sink,
+}
+impl Frame<'_> {
+    /// Saves the first command failure and returns the current result.
+    pub fn retain(&self, result: ReactionResult) -> ReactionResult {
+        if self.failure.get().is_none() {
+            self.failure.set(result.err())
+        }
+        result
+    }
+    /// Gives the first command failure priority over the callback result.
+    pub fn finish(&self, result: ReactionResult) -> ReactionResult {
+        self.failure.get().map_or(result, Err)
+    }
+
+    /// Check every positional capability before the adapter borrows any value.
+    #[inline(always)]
+    pub fn validate(&self, expected: &[Arg]) -> ReactionResult {
+        if self.slots.len() != expected.len() {
+            return Err("incorrect callback argument count");
+        }
+        for (arg, slot) in expected.iter().zip(self.slots) {
+            if arg.role == Role::Invalid
+                || arg.role != slot.role
+                || (!arg.path.is_empty() && arg.path != slot.path)
+            {
+                return Err("incorrect callback argument role or path");
+            }
+        }
+        Ok(())
+    }
+    /// Report the actual external outcome and retain any reporting error.
+    pub fn effect(&self, outcome: DirectOutcome) -> ReactionResult {
+        self.retain(self.sink.effect(outcome))
+    }
+}
+impl<'a, T: 'static> Param<'a> for &'a T {
+    type Access = check::Read;
+    type Value = T;
+    fn arg(path: &'static str, trigger: bool) -> Arg {
+        Arg {
+            bank: false,
+            read_only: false,
+            path,
+            trigger,
+            required: true,
+            role: Role::Read,
+            payload: TypeId::of::<T>(),
+        }
+    }
+    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+        f.slots[i]
+            .value
+            .and_then(|v| v.downcast_ref())
+            .ok_or("invalid input")
+    }
+}
+/// Permission to publish a value of type `T` to one port during this invocation.
+pub struct Out<'a, T> {
+    /// Borrows the current invocation and its command sink.
+    frame: &'a Frame<'a>,
+    /// Selects the slot that supplies the output path.
+    i: usize,
+    /// Constrains values to the declared output type.
+    marker: PhantomData<T>,
+}
+impl<T: crate::payload::Transfer> Out<'_, T> {
+    /// Move the value into a publication request at the current logical tag.
+    /// The frame retains a publication failure even if the callback ignores the result.
+    #[inline(always)]
+    pub fn set(&mut self, value: T) -> ReactionResult {
+        self.frame.retain(
+            self.frame
+                .sink
+                .publish(self.frame.slots[self.i].path, &mut Some(value)),
+        )
+    }
+}
+impl<'a, T: 'static> Param<'a> for Out<'a, T> {
+    type Access = check::Write;
+    type Value = T;
+    fn arg(path: &'static str, trigger: bool) -> Arg {
+        Arg {
+            bank: false,
+            read_only: false,
+            path,
+            trigger,
+            required: false,
+            role: Role::Write,
+            payload: TypeId::of::<T>(),
+        }
+    }
+    fn get(frame: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+        Ok(Self {
+            frame,
+            i,
+            marker: PhantomData,
+        })
+    }
+}
+/// Convert a reaction's return type into the result expected by the execution adapter.
+pub trait ReactionReturn {
+    /// Treat `()` as success and preserve an explicit reaction result.
+    fn outcome(self) -> ReactionResult;
+}
+impl ReactionReturn for () {
+    fn outcome(self) -> ReactionResult {
+        Ok(())
+    }
+}
+impl ReactionReturn for ReactionResult {
+    fn outcome(self) -> ReactionResult {
+        self
+    }
+}
+/// Resource selection requested by a reaction parameter annotation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Binding {
+    /// Infer access from the Rust type and declared resources.
+    Infer,
+    /// Select a read or presence check as a trigger.
+    Trigger,
+    /// Read a value without making it an inferred trigger.
+    Read,
+    /// Bind the argument to a writable port.
+    Write,
+    /// Bind the argument to an action that accepts scheduling requests.
+    Schedule,
+    /// Bind a transition that resets the target mode.
+    Reset,
+    /// Bind a transition that resumes the target mode's history.
+    History,
+}
+impl Arg {
+    /// Apply the annotation to the inferred role. Mark incompatible combinations as [`Role::Invalid`].
+    pub fn bind(mut self, annotation: Binding) -> Self {
+        use Binding::*;
+        self.read_only = annotation == Read;
+        self.role = match (annotation, self.role) {
+            (Infer, r) => r,
+            (Trigger | Read, r @ (Role::Read | Role::Presence)) => r,
+            (Write, Role::Write) => Role::Write,
+            (Schedule, Role::Schedule) => Role::Schedule,
+            (Reset, Role::Transition) => Role::Reset,
+            (History, Role::Transition) => Role::History,
+            _ => Role::Invalid,
+        };
+        self
+    }
+}
+
+#[cfg(any(feature = "builder", feature = "portable"))]
+impl Role {
+    /// Own ports and direct child ports grant opposite access.
+    pub(crate) fn allows(self, kind: Kind, child: bool) -> bool {
+        if child {
+            let role = self;
+            return matches!(
+                (kind, role),
+                (Kind::Output, Role::Read) | (Kind::Input, Role::Write)
+            );
+        }
+        let role = self;
+        matches!(
+            (kind, role),
+            (
+                Kind::Timer { .. } | Kind::Once(_) | Kind::Logical(_) | Kind::Physical(_),
+                Role::Presence
+            ) | (Kind::Input, Role::Read)
+                | (Kind::Output, Role::Write)
+                | (
+                    Kind::Logical(_) | Kind::Physical(_),
+                    Role::Read | Role::Schedule
+                )
+        )
+    }
+}
+#[cfg(any(feature = "builder", feature = "portable"))]
+impl Signature<'_> {
+    /// Selects the sole read or presence argument unless it requires read-only access.
+    pub(crate) fn inferred_trigger(&self) -> Option<usize> {
+        let mut reads = self
+            .args
+            .iter()
+            .enumerate()
+            .filter(|(_, arg)| matches!(arg.role, Role::Read | Role::Presence));
+        let (index, arg) = reads.next()?;
+        (!arg.read_only && reads.next().is_none()).then_some(index)
+    }
+}

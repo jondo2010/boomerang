@@ -1,16 +1,14 @@
-# Boomerang Internal Developer Documentation
+# Developer documentation
 
-This directory is for internal design and architecture notes for people working
-on Boomerang itself. End-user guides belong in the mdBook under `book/src`.
+Start with the [architecture](architecture.md) to follow a connection from its Rust declaration to execution.
+Use the [central RTI protocol](federated-protocol.md) when you change the codec, transport or grant algorithm.
 
-Current notes:
+For application development, start with the [book](../book/src/SUMMARY.md) or the [runnable examples](../boomerang/examples/README.md).
+Run `mdbook serve book` from the repository root to read the book with its Rust listings.
 
-- [Graph partitioning, federation, and replay architecture](./architecture.md)
-- [Static Federate Deployment Architecture](./deployment-architecture.md)
-- [Scheduler internals and partition coordination](./scheduler-internals.md)
-- [Federated runtime internals](./federated-runtime.md)
-- [Static federated protocol](./federated-protocol.md)
+## Planned work
 
-Keep these documents focused on repository structure, crate ownership,
-invariants, and maintenance guidance. Public APIs and user workflows should be
-documented in the book instead.
+- [Optional host services and recovery fixtures](scheduler-s6-recovery.md)
+- [Open federation work](federated-deployment-roadmap.md)
+
+These plans describe capabilities outside the current execution contract.

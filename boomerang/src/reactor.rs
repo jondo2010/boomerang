@@ -290,6 +290,11 @@ pub struct Out<'a, T> {
 impl<T: crate::payload::Transfer> Out<'_, T> {
     /// Move the value into a publication request at the current logical tag.
     /// The frame retains a publication failure even if the callback ignores the result.
+    ///
+    /// Live execution and generated single-Enclave execution use one command slot per accepted write.
+    /// Generated routed execution keeps only the last write to each output in the reaction.
+    /// That write retains its position relative to other commands.
+    /// For consistent capacity use across deployments, call `set` once per output per reaction.
     #[inline(always)]
     pub fn set(&mut self, value: T) -> ReactionResult {
         self.frame.retain(

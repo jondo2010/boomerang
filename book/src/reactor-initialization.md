@@ -1,136 +1,169 @@
 # Reactor initialization
 
-Use a state initializer to construct reactor state before logical execution.
-An initializer can receive action handles, a source handle, or manual clock
-control. These resources are called capabilities. Initialization does not
-require an input source or a manual clock.
+Suppose two counters share the same Rust type. One starts at 41 and the other starts at 0.
+Each needs its own initial value before either counter processes an event.
 
-## Declare an initializer context
+Use a configuration value for each instance.
+Use `#[init]` to turn that value into state.
+Use `#[reaction(startup)]` for work that belongs to logical time.
 
-Use `state` to select the state type and `state_init` to select its constructor.
-Add `init_context` to declare the argument passed to that constructor:
+## Give each instance its own state
 
-```rust,no_run
+This complete example uses the `hosted` feature of `boomerang` and the `anyhow` crate.
+Both counters increment once at startup.
+
+To try it in a separate Cargo project, create a binary crate next to your `boomerang` checkout.
+Add these entries under `[dependencies]` in its `Cargo.toml`.
+
+```toml
+boomerang = { path = "../boomerang/boomerang", features = ["hosted"] }
+anyhow = "1"
+```
+
+Replace `src/main.rs` with the following program. Run `cargo run` in the new crate.
+A successful run exits without printing a message.
+
+```rust,ignore
 use boomerang::prelude::*;
 
-#[derive(Debug)]
-pub struct KeyboardState;
+#[derive(Reactor)]
+#[reactor(config = u32)]
+struct Counter(u32);
 
-impl KeyboardState {
-    fn new(init: KeyboardInit) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
-        // Give init.send and init.key_press to your input worker.
-        let _ = init;
-        Ok(Self)
+#[reactions]
+impl Counter {
+    #[init]
+    fn new(initial: u32) -> Self {
+        Self(initial)
+    }
+
+    #[reaction(startup)]
+    fn increment(&mut self) {
+        self.0 += 1;
     }
 }
 
-#[reactor(
-    state = KeyboardState,
-    state_init = KeyboardState::new,
-    init_context(name = KeyboardInit, actions = [key_press])
-)]
-pub fn Keyboard(#[physical_action] key_press: u32) -> impl Reactor {
-    reaction! { receive(key_press) {
-        let _ = ctx.get_action_value(&mut key_press);
-    } }
+fn main() -> anyhow::Result<()> {
+    let mut app = TopologyBuilder::new("counters")?;
+    app.component::<Counter>("first", 41)?;
+    app.component::<Counter>("second", 0)?;
+
+    let run = app.finish()?.run_logical(None)?;
+    assert_eq!(run.state::<Counter>("first").unwrap().0, 42);
+    assert_eq!(run.state::<Counter>("second").unwrap().0, 1);
+    Ok(())
 }
 ```
 
-The macro generates the `KeyboardInit` structure. Its `send` field has type
-`SendContext`. Its `key_press` field has type `AsyncActionRef<u32>`.
-The example declares the context; it does not start a worker.
-See [External inputs](./external-inputs.md) for sending and retry instructions.
+The two calls to `component` register distinct instances.
+The builder uses each name as the instance path.
+The same path selects the state in the completed run.
 
-`init_context` requires both `state` and `state_init`.
-Use these constructor signatures:
+Follow the value 41 through the program.
 
-| Declaration | Constructor signature |
-| --- | --- |
-| `state_init = path` without `init_context` | `fn() -> State` |
-| `state_init = path` with `init_context` | `fn(GeneratedContext) -> Result<State, E>` |
+1. The builder uses the configuration to determine the interface and private resources.
+   A custom `Reactor::configure` borrows the configuration.
+2. The live executor validates the application before it calls the initializers.
+   The initializer takes ownership of 41 and returns `Counter(41)`.
+3. After all initializers succeed, the scheduler dispatches startup reactions.
+   The first counter changes its value to 42.
+4. No events remain. The run ends and returns the state of both instances.
 
-`E` must convert to `Box<dyn std::error::Error + Send + Sync>`.
-The context is passed by value. Its handles can be moved into application workers.
+An initializer runs outside logical time.
+A startup reaction can read a tag, write a port or schedule an action.
+For example, put the first publication of a sensor value in a startup reaction.
 
-For a generic reactor, the generated context has the same generic parameters
-and bounds. For example, a reactor `Sensor<T, const N: usize>` with a context
-named `SensorInit` passes `SensorInit<T, N>` to its initializer.
+## Report a failure before startup
 
-## Select context fields
+Try passing `u32::MAX` to the first counter.
+The startup increment then exceeds the range of `u32`.
+Replace `new` with this fallible initializer to reject that configuration before either reaction runs.
 
-`name` sets the Rust name of the generated structure. The other options select
-its fields:
+```rust,ignore
+#[init(fallible)]
+fn new(initial: u32) -> Result<Self, Error> {
+    if initial == u32::MAX {
+        return Err("counter needs room for the startup increment");
+    }
+    Ok(Self(initial))
+}
+```
 
-| Option | Generated fields |
-| --- | --- |
-| Always present | `send: SendContext` |
-| `actions = [sample]`, without `source` | `sample: AsyncActionRef<T>`, where `T` is the action payload type |
-| `source = "plant"` | `source: InputSourceHandle` |
-| `actions = [sample]`, with `source` | `sample: SourceAction<T>` |
-| `clock_control = true` | `clock: ManualClock` |
+The prelude defines `Error` as `&'static str`.
+The live run returns an error through `run_logical`.
+The `?` operator in `main` propagates that error before the assertions.
 
-Each action name must identify a physical action in this reactor declaration.
-Do not repeat action names. The names `source`, `clock`, `send`, and `__boomerang_marker` are reserved
-for generated fields, even when the corresponding option is absent.
+Keep resources that need cleanup in the state that owns them.
+If a later initializer fails, Rust drops the states that the executor already constructed.
+A worker guard can use `Drop` to cancel the worker and wait for it to exit.
+An initializer must return before the scheduler can dispatch reactions.
+Waiting for a reaction inside the initializer prevents startup.
 
-A source declaration applies to all listed actions. One context cannot mix
-ordinary action handles and source action handles. Use separate components
-when their initializers need different input contracts.
-A source requires at least one declared action in compiled deployment metadata.
+## Supply a physical input during initialization
 
-Omit `source` for ordinary sending. Omit `clock_control` when the component
-does not advance physical time. A component can control a manual clock without
-a source, or use source admission with the host monotonic clock.
+A driver can already have a sample when the application starts.
+The live runner accepts one required sample through `ConfiguredGraph::initial_input`.
+Run the example from the workspace root with native pacing.
 
-## Select an execution path
+```sh
+cargo run -p boomerang --example input_initialization
+```
 
-Ordinary action initialization works with the live builder, the live runner,
-and local Cargo-native applications. It requires neither hosted runtime feature.
-Source admission and manual clock control require compiled local hosted
-Federate execution. Enable `hosted-source-input` or `hosted-manual-clock` on
-the runtime dependency of each payload package that uses the corresponding API.
-These hosted APIs are unsupported on constrained targets such as Pico.
+The example prints `Initial samples: [42]`.
+The sample passes through a physical action with a minimum delay of one millisecond.
+The delay argument uses nanoseconds.
 
-Generated payload bindings call declared context initializers during runtime initialization. With the live
-builder, use `Reactor::build_initialized`. With the live runner, use
-`boomerang_util::runner::build_and_test_reactor_initialized`.
-Methods that accept supplied state do not call the context initializer.
+```rust,ignore
+{{#include ../../boomerang/examples/input_initialization.rs:12:35}}
+```
 
-For direct compiled-runtime bindings, use the `boomerang_runtime::initialization`
-module. Use `initialization::StateCapabilities`
-to declare resources and `initialization::StateInitContext` to obtain their
-handles. Capability lookup returns `initialization::InitializationError` when a
-requested resource is unavailable or does not match its declaration.
-Input submission errors remain separate and use `input::InputError`.
+The configuration type `Setup` gives the initializer two ways to obtain state.
+The following excerpt comes from `boomerang/examples/input_initialization.rs`.
+The `supplied` flag selects between existing state and a fresh sample.
 
-## Initialize before logical startup
+```rust,ignore
+{{#include ../../boomerang/examples/input_initialization.rs:69:83}}
+```
 
-The runtime validates all selected capability declarations and payload types
-before it calls any context initializer. This check includes components without
-reactions. The clock origin and action endpoints are ready when the initializer
-runs. For source input, the source state and coordinator are also ready.
+The example passes `false` for `supplied`.
+The configuration carries the sender into the initializer.
+The graph binds the receiver to the action named `sample` on the instance named `main`.
+The sender and the physical action both carry `u32`.
+The example uses an atomic counter and a timestamp to check when the initializer runs.
 
-Initialization does not consume a logical tag. You can therefore submit an
-observation acquired at epoch coordinate zero. Required source progress still
-limits when startup reactions can execute.
+```rust,ignore
+{{#include ../../boomerang/examples/input_initialization.rs:37:66}}
+```
 
-Return from the initializer without waiting for logical execution. You can
-submit a bounded source batch or start a worker. For ordinary sends during
-initialization, use `prepare_action` and nonblocking `try_send`.
-Alternatively, send from a worker without waiting for that worker to finish.
-A blocking send can prevent scheduler startup if the mailbox becomes full.
+The initializer uses `try_send` on a channel with capacity one.
+The executor checks the receiver after all initializers succeed.
+If no sample is available, the run fails before startup.
+The executor admits the sample before the first reaction.
+The minimum delay places delivery after startup, so `receive` sees `started == true`.
 
-## Manage application workers
+The `Supplied` branch still calls `new`.
+That branch returns the existing state with its value of 7.
+It skips the input binding because it needs no sample.
 
-Keep a guard for each worker in component state. Make the guard cancel and join
-its worker when the guard is dropped. If construction fails or panics, cancel any
-workers whose guards have not transferred to the returned state.
+For a stream of later samples, see [External inputs](./external-inputs.md).
 
-After the runtime takes ownership of state, runtime failure closes the input
-and clock capabilities and scheduler channels before it drops worker guards.
-Run completion also closes retained capabilities.
+## Recreate configuration in a generated application
 
-See [External inputs](./external-inputs.md) for source declarations and
-[Physical clocks](./hosted-physical-clocks.md) for manual clock selection.
-For direct runtime bindings, see the
-[initialization API](https://docs.rs/boomerang_runtime/latest/boomerang_runtime/initialization/index.html).
+A build script needs the resource layout, even when only the target can open a device.
+Keep layout decisions in `configure`. Open the device in the target initializer.
+
+For a root configuration that requires a constructor, pass a named factory to `component_with`.
+For example, a module named `edges` can expose a source and a function that returns its configuration.
+
+```rust,ignore
+let source = app.component_with::<edges::Source>(
+    "source",
+    config_factory!(crate::edges::burst),
+)?;
+```
+
+The build script calls `burst` to describe the source.
+The generated application calls the factory again on the target.
+Both calls must describe the same interface and resources.
+Keep the factory deterministic. Avoid opening devices or starting threads in the factory.
+The [federation chapter](./static-federation.md) shows how to share component declarations across builds.

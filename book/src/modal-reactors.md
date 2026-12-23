@@ -1,163 +1,143 @@
-# Modal Reactors
+# Modal reactors
 
-Modal reactors let one reactor contain several named modes where only one sibling mode is active at a logical instant. A mode is useful when a reactor has distinct phases, such as idle and active, and each phase owns different reactions, timers, actions, child reactors, or delayed connections.
+A controller can respond to the same pulse in two different ways.
+The first pulse starts work. The second pulse stops it.
+A *mode* selects the reactions that can run at a given logical tag.
+A group of sibling modes has one active member at a time.
 
-The main user-visible effect is that work declared inside an inactive mode does not run. Mode-local logical time is suspended while a mode is inactive, so timers, logical actions, and delayed connections inside that mode do not age until the mode becomes active again.
+## Route two pulses
 
-## Basic Syntax
+Run the two-mode example from the workspace root.
 
-Declare modes inside a `#[reactor]` function with `mode!` blocks. Exactly one sibling mode is marked `initial`.
-
-```rust,ignore
-use boomerang::prelude::*;
-
-#[reactor]
-fn Controller(
-    #[state] ticks: u32,
-    #[input] cmd: Command,
-    #[output] status: Status,
-) -> impl Reactor {
-    mode! { initial idle {
-        reaction! {
-            (startup) {
-                state.ticks = 0;
-            }
-        }
-
-        reaction! {
-            (cmd) -> active, status {
-                if cmd.as_ref() == Some(&Command::Start) {
-                    active.set(ctx);
-                }
-                *status = Some(Status::Idle);
-            }
-        }
-    } }
-
-    mode! { active {
-        let work = ctx.add_logical_action::<()>("work", Some(Duration::milliseconds(50)))?;
-        let tick = ctx.add_timer(
-            "tick",
-            TimerSpec::default().with_period(Duration::milliseconds(10)),
-        )?;
-
-        reaction! {
-            (tick) -> work {
-                state.ticks += 1;
-                ctx.schedule_action(&mut work, (), None);
-            }
-        }
-
-        reaction! {
-            (cmd) -> history(idle), status {
-                if cmd.as_ref() == Some(&Command::Pause) {
-                    idle.set(ctx);
-                }
-                *status = Some(Status::Active);
-            }
-        }
-    } }
-}
+```sh
+cargo run -p boomerang --example modal_basic -- --fast-forward
 ```
 
-The names listed after `->` in a reaction are effects. A mode effect is a typed transition handle, not a string. Calling `active.set(ctx)` requests the transition. Declaring `-> active` by itself does not change the mode.
+The program records mode A at 1 ns and mode B at 2 ns.
+Both reactions have the same trigger. Why does each reaction run only once?
 
-## Reset And History
-
-The default transition kind is reset. These spellings are equivalent:
-
-```rust,ignore
-reaction! {
-    (cmd) -> active {
-        active.set(ctx);
-    }
-}
-
-reaction! {
-    (cmd) -> reset(active) {
-        active.set(ctx);
-    }
-}
-```
-
-A reset transition enters the target mode with fresh local timing state. Pending mode-local logical actions, timers, and delayed connection deliveries in the target mode are discarded and restarted according to their declarations. Child reactors inside the reset mode return to their own initial modes. Rust state is not reset automatically; use a reset reaction when state must be restored.
-
-A history transition preserves the target mode's local timing state:
+Start with the declarations from `boomerang/examples/modal_basic.rs`.
 
 ```rust,ignore
-reaction! {
-    (cmd) -> history(active) {
-        active.set(ctx);
-    }
-}
+{{#include ../../boomerang/examples/modal_basic.rs:2:33}}
 ```
 
-If a mode-local action had 2 ms remaining when the mode became inactive, it still has 2 ms
-remaining when the mode is re-entered by history. History also preserves logical microstep ordering
-for pending work at the activation tag, so multiple zero-delay local actions resume in the same order
-they would have had if the mode had stayed active.
+`Modes<State>` declares a group of mutually exclusive modes.
+The default variant selects A at startup.
+`Mode::name` gives each variant a stable name in the declaration.
+The action `pulse` belongs to the reactor as a whole.
+It remains available in both modes.
 
-## Lifecycle Reactions
-
-Modes can contain startup, reset, and shutdown reactions.
+The startup reaction schedules two pulses.
+Each call to `after` measures a delay in nanoseconds from the current tag.
+Both calls use the same starting point.
 
 ```rust,ignore
-mode! { active {
-    reaction! {
-        (startup) {
-            state.entered_active = true;
-        }
-    }
-
-    reaction! {
-        (reset) {
-            state.reset_for_active();
-        }
-    }
-
-    reaction! {
-        (shutdown) {
-            state.active_was_seen = true;
-        }
-    }
-} }
+{{#include ../../boomerang/examples/modal_basic.rs:35:77}}
 ```
 
-A mode-local `(startup)` reaction runs once, when that mode scope first becomes active. If the mode is initial, startup runs at program startup. If the mode is reached later by a transition, startup runs at the next microstep after the transition.
+The `#[mode]` attribute restricts each pulse reaction to its mode.
+The `#[reset(State::B)]` parameter gives `mode_a` permission to enter B.
+The call to `next.request()` requests that transition.
+Omit the call to leave the mode unchanged.
 
-A `(reset)` reaction runs when its mode is entered by reset. Initial modes do not run reset reactions merely because the program started.
+A tag has a logical time and a microstep.
+A transition request at `(t, m)` leaves the current mode active through that tag.
+Immediate entry work in the target mode can run at `(t, m + 1)`.
+A change of mode does not deliver the same pulse again.
 
-A mode-local `(shutdown)` reaction runs at program shutdown if its mode scope has been active at least once, even if it is inactive when shutdown happens. Shutdown reactions in unreachable modes do not run.
+| Tag | Active mode | What happens |
+| --- | --- | --- |
+| (0 ns, 0) | A | Startup schedules both pulses. |
+| (1 ns, 0) | A | The first pulse records A and requests B. |
+| (2 ns, 0) | B | The second pulse records B. The reaction requests A and shutdown. |
 
-## Local-Time Components
+Try removing `next.request()` from `mode_a`. Return `Ok(())` instead.
+Both pulses now select A. The trace contains two entries for A.
+The application stops when it runs out of work.
 
-The following declarations are mode-local when written inside a `mode!` block:
+## Pause a timer or restart it
 
-- reactions;
-- timers;
-- logical actions;
-- child reactors;
-- delayed connections created by connecting ports with an `after` delay.
+Suppose a controller leaves a mode while a timer still has four nanoseconds to run.
+A *history* transition preserves that remaining delay.
+A *reset* transition restarts the timer with its declared delay.
 
-Root-scope components, declared outside all modes, keep the usual global behavior and are always active.
+The example in `boomerang/examples/modal_timers.rs` starts in `Active`.
+The attribute on `tick` puts the timer inside that mode.
+The unscoped action `pulse` can still trigger a return from `Inactive`.
 
-Mode-local ports are not allowed. Ports are the stable interface of a reactor, so declare input and output ports at the reactor level and use them from mode-local reactions as needed.
+```rust,ignore
+{{#include ../../boomerang/examples/modal_timers.rs:22:38}}
+```
 
-Directly nested `mode!` blocks are not allowed. To model nested modal behavior, instantiate a child reactor inside a mode and give that child reactor its own modes.
+The timer starts at 0 ns with a delay of 5 ns.
+The first pulse leaves `Active` at 1 ns.
+The second pulse arrives at 2 ns.
+These reactions choose how to return.
 
-Dependency cycles are checked against these static scopes. Reactions in sibling modes of the same
-reactor are mutually exclusive, and this remains true for child reactors declared inside those
-sibling modes. A dependency path that would be cyclic only by combining reactions from mutually
-exclusive modes is allowed because those reactions cannot run together at one logical instant.
+```rust,ignore
+{{#include ../../boomerang/examples/modal_timers.rs:80:97}}
+```
 
-## Transition Timing
+Both reactions listen for the second pulse.
+The configuration selects which one calls `request()`.
 
-When a reaction requests a transition at tag `(t, m)`, the current mode remains active for the rest of that tag. Work in the target mode can first run at a later tag. Immediate mode-local work, such as a reset reaction, startup reaction, or zero-offset timer, runs at `(t, m + 1)`.
+| Entry into `Active` at 2 ns | Delay after entry | Timer fires at |
+| --- | --- | --- |
+| `#[history(State::Active)]` | 5 ns minus 1 ns already elapsed | 6 ns |
+| `#[reset(State::Active)]` | Full 5 ns | 7 ns |
 
-If multiple reactions request transitions for the same reactor at the same tag, deterministic reaction order decides the result and the last executed request wins. If one reaction sets two transition handles for the same reactor, the last `.set(ctx)` call in that reaction wins.
+Run the history case.
 
-## Physical Actions
+```sh
+cargo run -p boomerang --example modal_timers -- --fast-forward
+```
 
-Physical actions are accepted inside modes, but they are not suspended as local-time events. Physical actions are scheduled from wall-clock time. If the physical event is processed while its mode is active, its reactions can run. If the mode is inactive at that event tag, those reactions do not run, and history re-entry does not replay the physical event.
+Change `Entry::History` to `Entry::Reset` in `main`.
+Run the command again to compare the timer tags.
 
-Use logical actions, timers, or delayed connections when a mode-local event should pause while inactive and resume on history entry.
+The same distinction applies to pending logical actions and delayed logical connections inside a mode.
+History preserves their remaining delays and microstep order.
+Reset discards pending logical work in the target subtree.
+It also restores the initial mode selections of child reactors in that subtree.
+
+A physical action follows physical time even while its mode is inactive.
+If its event arrives at an inactive tag, the scoped reaction does not run.
+History does not replay that event.
+Use a logical action when work must pause with the mode.
+
+## Reset state explicitly
+
+A reset transition changes the schedule. The reactor keeps its Rust state.
+Use a reset reaction to restore selected fields.
+
+```rust,ignore
+{{#include ../../boomerang/examples/modal_reset_reactions.rs:66:73}}
+```
+
+The example initializes `value` to 42.
+On entry into `Active`, this reaction clears `value` and increments `count`.
+Only the fields that the reaction assigns change on reset.
+
+```sh
+cargo run -p boomerang --example modal_reset_reactions -- --fast-forward
+```
+
+Look for `Reset count: 1, value: 0` at shutdown.
+
+## Choose a lifecycle reaction
+
+A child reactor inside a mode has state even if its mode never becomes active.
+[Initialization](./reactor-initialization.md) constructs that state before logical execution.
+Mode activation determines which lifecycle reactions run.
+
+| Trigger in a mode | When it runs |
+| --- | --- |
+| `#[reaction(startup)]` | Once, when the mode first becomes active. |
+| `#[reaction(reset)]` | On each explicit reset entry, including a first entry by reset. Initial selection alone does not trigger it. |
+| `#[reaction(shutdown)]` | At graceful shutdown if the mode was active at least once, even if it is now inactive. |
+
+Run `cargo run -p boomerang --example modal_startup_shutdown -- --fast-forward`.
+The controller enters `Active` twice.
+Its startup reaction runs once.
+The `Unreachable` mode receives neither startup nor shutdown.

@@ -1,47 +1,104 @@
-# Static Federation
+# Move a receiver to another process
 
-Federates are an unconditional part of Boomerang's compiled deployment model,
-including a local deployment with one Federate. There is no `federated` feature
-to enable. A Federate groups one or more Enclaves under a stable deployment
-identity; Federates, Enclaves, processes, and hosts remain separate concepts.
+In [your first application](quickstart.md), one scheduler ran both reactors.
+Now give each reactor a scheduler. Then move the receiver to a second process.
+Keep the reactor declarations and the connection unchanged.
 
-Use ordinary Cargo packages for the Federates and central RTI. Each application
-owns its manifest, build script, and runtime entry point. The build script calls
-`boomerang_codegen` for image definitions and typed payload bindings.
-
-The RTI coordinates logical tags and forwards encoded payloads over the hosted
-transport. Generated images carry the shared coordination identity used to
-validate membership before execution. Applications or external process tools
-own startup, readiness checks, shutdown, and child reaping.
-
-The compiler remains authoritative for membership, route analysis, and timing
-constraints. Runtime preflight resolves stable identities to typed dense keys;
-normal coordination and payload exchange use those keys. Transport or decoding
-failure terminates execution rather than authorizing a logical tag.
-
-The local projection does not need the central RTI dependency. Ordinary local
-`Assembly` examples remain supported during migration, but Assembly no longer
-constructs federations or exposes `execute_federation_*` runners. Public
-compiled authoring improvements and a high-level hosted runner are tracked in
-[#234](https://github.com/jondo2010/boomerang/issues/234) and
-[#235](https://github.com/jondo2010/boomerang/issues/235); example migration is
-tracked in [#138](https://github.com/jondo2010/boomerang/issues/138).
-
-Compiled contracts live in the crates that implement them:
+## Run two schedulers on one host
 
 ```sh
-cargo test -p boomerang_runtime --test compiled_execution --offline
-cargo test -p boomerang_central_rti --test compiled_execution --offline
-bash boomerang_codegen/tests/run-applications.sh
+cargo run -q -p deployment --bin local
 ```
 
-The RTI crate also provides an in-memory transport for testing and reference
-use. It is isolated from the generated deployment transport and is not the
-intended production hot path.
+The five deliveries still span one second. The program now prints a report for each **Enclave**.
+An Enclave groups the reactors that share one scheduler.
 
-For simulator-driven local execution, see [Physical Clocks](./hosted-physical-clocks.md)
-for deployment configuration and driver setup.
+```text
+explicit/host/sink: Graceful (5 committed effects)
+explicit/host/source: Graceful (0 committed effects)
+```
 
-For timestamped sources, see [External inputs](./external-inputs.md).
-Source policies, clock selection, and initializer capability declarations affect
-generated artifact fingerprints. Fresh execution epochs do not affect them.
+The source writes a port five times. Why does its report show zero committed effects?
+A port publication stays inside the application.
+The sink writes to the terminal, so it reports five [external effects](output-outcomes.md).
+
+Both Enclaves belong to one **Federate** named `host`.
+A Federate is a participant in the deployment.
+In this example, one process runs the participant with a worker for each Enclave.
+The workers exchange values in memory.
+
+## Change the placement
+
+Open `examples/deployment/build.rs`.
+The build script calls the same `topology::assemble` function as the live example.
+It supplies explicit storage bounds to `TopologyBuilder::with_bounds`.
+After it finishes the graph, it uses the component handles to select each destination.
+
+```rust,ignore
+{{#include ../../examples/deployment/build.rs:30:48}}
+```
+
+Read the two calls to `place` side by side.
+The first call passes `host` twice. The second passes `producer` and `consumer`.
+Both configurations keep the source and sink in separate Enclaves.
+Only the second requires the value to cross a Federate boundary.
+
+The next lines compile both configurations from one application.
+
+```rust,ignore
+{{#include ../../examples/deployment/build.rs:50:57}}
+```
+
+The name `deployment` tells generated code where to find the component types.
+The build script writes Rust files to Cargo's `OUT_DIR`.
+The local binary includes `local.rs`. The member binary includes the producer and consumer definitions.
+A separate executable includes the coordination tables for the central runtime infrastructure (RTI).
+
+## Inspect the generated members
+
+Run the binaries without network addresses to inspect the compiled placement.
+
+```sh
+cargo run -q -p deployment --bin federated -- producer
+cargo run -q -p deployment --bin federated -- consumer
+cargo run -q -p deployment --bin rti
+```
+
+Look for `explicit/producer/source` and `explicit/consumer/sink`.
+The RTI reports `members=2 routes=1`.
+The coordination and mapping fingerprints must agree across all three reports.
+If they differ, rebuild all participants from the same graph and placement.
+A fingerprint checks compatibility. It does not authenticate a peer.
+
+## Run the federation
+
+Use a trusted loopback network for this example. The example has no transport security.
+
+```sh
+./examples/deployment/run-federated.sh
+```
+
+The script starts the RTI on an available port.
+It waits for the listening address before it starts the two members.
+Each member uses `FederateRunner` to connect to that address.
+Membership is static. An extra member cannot join a running application.
+
+Follow the second value through the route.
+
+1. The source publishes 2 at `250 ms:0`.
+2. The producer sends the encoded value and its tag to the RTI.
+3. The RTI forwards the payload to the consumer over TCP.
+4. The consumer waits for authority to execute the tag.
+5. The sink prints `sink received 2 at 250 ms:0`.
+
+The RTI uses the declared delays and member progress to determine safe execution limits.
+A quiet socket alone gives no guarantee that an earlier event cannot arrive.
+A transport failure fails the run.
+
+The sink requests shutdown after value five.
+The participants agree on an exclusive stop tag.
+Each member checks that the RTI acknowledged shutdown.
+Look for two graceful reports and `RTI stopped`.
+
+Compare the five delivery lines with the live run.
+The logical tags match even if network traffic changes the elapsed time.

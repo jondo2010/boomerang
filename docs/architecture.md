@@ -1,294 +1,215 @@
-# Graph Partitioning, Federation, and Replay Architecture
+# Boomerang architecture
 
-This document defines the target architecture for composing, partitioning, and
-executing Boomerang reactor graphs. It is normative design guidance, not a
-complete description of the current implementation or a migration plan. Current compiled
-execution and protocol details are documented in [runtime internals](./federated-runtime.md)
-and the [compiled central protocol](./federated-protocol.md).
+A **reactor** owns application state. A **reaction** describes when a method can run and which resources it can use.
+An **Enclave** groups reactor instances under one scheduler. A **Federate** groups Enclaves under one local coordinator.
+A deployment assigns the application to one or more Federates.
 
-The [Static Federate Deployment Architecture](./deployment-architecture.md) specializes this
-logical model into build-time implementation binding, compiled scheduler images, one binary per
-Federate, heterogeneous target builds, coordination backends, and deployment artifacts.
+The compiler decides which work depends on other work. The scheduler decides which work can run now.
+A platform adapter supplies clocks, waiting, and execution resources.
 
-## Goals
+## Follow one connection
 
-Users should describe application behavior once as a reactor graph and then
-choose how that graph is deployed. The same graph must support:
+The [deployment example](../examples/deployment/README.md) uses the same [reactors](../examples/deployment/src/components.rs)
+and [topology](../examples/deployment/topology.rs) in three placements.
+The topology connects two typed handles.
 
-- execution as one local enclave;
-- execution as multiple local enclaves;
-- execution as multiple Federates over a selected transport, with in-memory reference testing;
-- execution on one CI host using the production partitioning; and
-- partial replay, including replacement of a federate or enclave with recorded
-  boundary data.
-- deployment through platform adapters on hosted embedded systems and,
-  eventually, constrained `no_std` targets.
-
-Changing deployment must not change the graph's deterministic logical
-behavior. Given the same initial state and logical inputs, each supported
-deployment should produce the same observable logical trace.
-
-## Architectural Model
-
-Graph composition, deployment, and execution policy are separate inputs to
-lowering:
-
-```mermaid
-flowchart TD
-    Graph["GraphBlueprint<br/>reactors, actions, ports, modes, connections, enclaves, placement groups"]
-    Deployment["DeploymentPlan<br/>placement group → federate → process or host"]
-    Execution["ExecutionPlan<br/>live or replayed partitions, transport, recording policy"]
-    Lowering["boomerang_builder lowering"]
-    Runtime["RuntimePlan<br/>enclaves, scheduler inputs, boundary endpoints, coordinators"]
-
-    Graph --> Lowering
-    Deployment --> Lowering
-    Execution --> Lowering
-    Lowering --> Runtime
+```rust
+topology.connect(&source.ports.output, &sink.ports.input)?;
 ```
 
-`GraphBlueprint` is a logical description. It includes source-declared Enclave
-boundaries and placement groups, but does not embed Federate, process, host, or
-transport choices. It can be instantiated more than once with fresh runtime
-state so that different deployments can execute the same graph definition.
+A timer releases `Source` every 250 ms, starting at zero. `Source` publishes the numbers 1 through 5.
+The immediate connection preserves the logical tag. `Sink` receives 2 at offset 250 ms and microstep 0 in each placement.
 
-`DeploymentPlan` maps source-declared placement groups to Federates; it does not
-create or split Enclaves. One Federate may own one or more Enclaves and may then
-be assigned to a process or host.
+| Run from the workspace root | Placement | Delivery |
+| --- | --- | --- |
+| `cargo run -p boomerang --example deployment` | One live Enclave | A local port publication makes the consumer ready. |
+| `cargo run -p deployment --bin local` | Two Enclaves in one process | A local route transfers a lease on the value to the destination. |
+| `./examples/deployment/run-federated.sh` | Two Federates and a central runtime infrastructure (RTI) process | The sender encodes the value and destination tag for an ordered TCP connection. |
 
-`ExecutionPlan` selects how the deployment is exercised. It can choose live or
-replayed execution per partition, select a network transport or in-memory reference
-test transport, and enable recording or validation at selected boundaries.
+Compare values and full logical tags when you change placement. Worker order and wall-clock arrival times can differ.
+For applications with physical inputs, a comparison also requires equivalent input values and assigned tags.
 
-`RuntimePlan` is the fully lowered, executable result. It contains runtime
-keys and objects, but no unresolved assembly identities or placement policy.
+## From declarations to executable tables
 
-## Stable Logical Identity
+1. **Declare the reactor.** The [facade](../boomerang/src/lib.rs) supplies the traits and typed capabilities.
+   The [macros](../boomerang_macros/src) derive metadata and adapters for the selected methods.
+   The interface declares public ports. Resources describe private actions, timers, and children.
+   The configuration supplies construction data. The initializer creates the state for one run.
+2. **Assemble the topology.** [`TopologyBuilder`](../boomerang/src/topology.rs) registers components and checks their connections.
+   `finish()` consumes the builder and returns a `ConfiguredGraph`. Configuration can describe children without constructing their runtime state.
+3. **Select placement.** Live execution uses one local Enclave. A [deployment build script](../examples/deployment/build.rs)
+   can use [`DeploymentBuilder`](../boomerang_builder/src/compiler/placement_builder.rs) to assign component handles to Enclaves and Federates.
+   The same reactor implementation can serve several placements.
+4. **Resolve and lower.** The [compiler](../boomerang_builder/src/compiler/mod.rs) resolves implementations and checks the selected topology.
+   It computes reaction precedence, route dependencies, delays, and storage requirements before execution.
+   Lowering produces immutable tables called *images*. A distributed build also projects coordination tables for its backend.
+5. **Bind the application.** Live execution binds the tables to native factories and callbacks.
+   [Code generation](../boomerang_codegen/src/render/portable) emits Rust tables, concrete storage types, and target bindings.
+   Each instance has separate state, even when several instances share the same implementation.
 
-Every addressable graph object must have a stable logical identity before
-partitioning. Reactor, action, port, connection, and boundary endpoint
-identities should derive from canonical graph paths or another persistent
-graph identifier, not runtime allocation order.
+Use stable paths and schema keys across build, configuration, and process boundaries.
+For example, `source` identifies an instance in the example topology.
+Within one image, a typed index such as `ReactionIndex` addresses a dense table.
+Recompilation can change these indices. Never persist them as component identities.
+[`boomerang_runtime_types`](../boomerang_runtime_types/src/image/mod.rs) defines the image contract and checked views for both compiler and runtime.
 
-Runtime keys such as enclave and action keys are lowering artifacts. They may
-change when a graph is repartitioned and therefore must not be used as durable
-recording identities, deployment selectors, or compatibility keys.
+### Build and target dependencies
 
-A recording should identify the graph and endpoint independently of its
-deployment. At minimum, recorded boundary events carry:
+The [Snake manifest](../examples/snake/Cargo.toml) separates the build host from the target.
+Cargo build dependencies expose metadata to the build script. Normal dependencies expose executable callbacks to the target.
+Use Cargo resolver 2 or later to keep their features separate.
+For a portable target, disable the default features of `boomerang` and enable `portable`.
+Keep the builder and code generator in the build dependencies.
+The [Cargo adapter](../boomerang_codegen/src/cargo_build.rs) tracks inputs and writes generated Rust into `OUT_DIR`.
 
-- a stable logical endpoint identity;
-- the complete logical tag, including offset and microstep;
-- payload schema and encoding information;
-- deterministic ordering information for events sharing a tag; and
-- a graph or interface fingerprint suitable for compatibility checks.
+For custom payloads, give [`PortPayload::KEY`](../boomerang/src/schema.rs) the same value on both sides.
+Change the key when the payload contract becomes incompatible.
+Explicit descriptor bindings check the descriptor fingerprint and callback ABI during target compilation.
+At startup, distributed peers check their shared coordination identity before they exchange route indices.
+None of these checks authenticates a peer.
 
-## Partitioning and Boundary Lowering
+## Who drives execution?
 
-Partitioning is an assembly transformation over the complete logical graph. It
-must not require application code to call different reactor-construction APIs
-for local and federated deployments.
+The following choices determine who constructs the bindings and who advances the scheduler.
+Placement is a separate decision. A generated deployment can contain several independently driven Enclaves.
 
-For every connection, lowering selects a delivery mechanism based on the
-deployment and execution plans:
+| Path | Setup | Execution owner |
+| --- | --- | --- |
+| [Live hosted](../boomerang/examples/deployment.rs) | `ConfiguredGraph::compile(self)` consumes the graph in the application process. | `CompiledApplication::run` drives the native scheduler and returns a `Run` with final reactor states. |
+| [Caller-driven generated](../boomerang_codegen/tests/fixtures/runtime/tests/public_application.rs) | The build emits a definition. The caller supplies the profile, clock, signal, and state factories to `Application::with_platform`. | The caller or platform adapter calls `step()` and handles waits. |
+| [Closed generated](../tests/authoring/generated/src/main.rs) | The [build script](../tests/authoring/generated/build.rs) emits a self-contained local schedule with fixed storage. | `generated::run(generated::config())` drives logical execution to termination. |
 
-| Boundary | Lowered delivery |
+A [live compiled application](../boomerang/src/hosted/application.rs) pairs a reusable schedule with the configuration for its first run.
+`into_parts()` separates them. Supply a fresh configuration for each subsequent run.
+The schedule checks the topology, implementation selections, and concrete types before initialization.
+
+The [application layer](../boomerang_runtime/src/execution/application/mod.rs) shares startup and execution across all three paths.
+
+- `ApplicationDefinition` selects the static image, storage, admission gate, and binding types for generated applications.
+  The [live adapter](../boomerang_hosted/src/local.rs) supplies these resources directly from the borrowed schedule and native storage.
+- `ApplicationResources` prepares the machine and gate before state initialization.
+  Setup checks the schedule, binding kinds, execution profile, and storage. A failed preflight prevents reactor initialization.
+- `ApplicationInstance` retains the machine, bindings, execution policy, and platform services between turns.
+  `Application` exposes control operations such as `step` and `stop`.
+  The `Enclave` trait adds the operations that a coordinator needs for tag retirement and shutdown.
+
+## One scheduler turn
+
+One [machine](../boomerang_runtime/src/sched/machine/mod.rs) owns the mutable scheduling state of each Enclave.
+This state includes queued events, current-tag presence, ready reactions, active modes, outstanding invocations, and progress.
+Bindings own concrete reactor states and payloads. The scheduler uses checked handles to refer to values.
+
+A [driver](../boomerang_runtime/src/execution/driver/mod.rs) requests a bounded amount of scheduler work per turn.
+A turn can end before a tag completes. The work quota limits scheduler operations. It does not limit callback duration.
+
+1. The machine delivers events at the current tag. It checks active scopes, compiled dependencies, and applicable route authority.
+2. The machine uses precedence and priority to select an eligible reaction. It issues an invocation ticket.
+   The ticket reserves its reactor until the machine accounts for the result.
+3. The driver checks [physical release and start deadlines](../boomerang_runtime/src/execution/timing/mod.rs).
+   A wait retains the ticket. A start at the deadline is on time. A miss can select a handler in place of the body.
+4. The binding invokes the callback outside scheduler mutation and admission locks.
+   [Runtime command storage](../boomerang_runtime/src/execution/context/mod.rs) holds port writes, action requests, mode changes, and stop requests.
+5. The machine validates the returned commands before it applies them. Publication can make more reactions ready.
+   The driver releases payloads when the machine transfers their handles back to the binding.
+
+The batch driver can issue independent invocations at the same dependency level.
+Each lane has a private command journal. The machine applies reports in ticket order, even if callbacks finish in another order.
+The scheduler cannot reverse changes that a callback already made to an external device.
+
+### Time and presence
+
+A [tag](../boomerang_runtime_types/src/time.rs) orders events by elapsed offset and then by microstep.
+At tag `(250 ms, 3)`, the following operations have different results.
+
+| Operation | Destination tag |
 | --- | --- |
-| Within one enclave | Direct runtime connection |
-| Between local enclaves | Runtime asynchronous endpoint |
-| Between federates | Serialized federated endpoint |
-| From a replayed partition | Trace-backed endpoint |
+| Publish through an immediate connection | `(250 ms, 3)` |
+| Schedule a logical action with zero total delay | `(250 ms, 4)` |
+| Apply a positive delay of 5 ms | `(255 ms, 0)` |
 
-These mechanisms implement one logical delivery contract. The contract
-preserves endpoint identity, payload value, logical delay, full tag, and
-same-tag ordering. Transport and serialization are implementation details and
-must not introduce observable logical behavior.
+A port value is present for its tag. A later microstep is a different tag.
+A periodic timer computes its next release from the previous timer tag. A slow callback does not shift the timer schedule.
 
-The assembly layer owns all graph analysis and lowering. It validates partition
-boundaries, derives stable endpoint identities, and emits immutable compiled images
-and typed boundary metadata. Backend projections contain precomputed coordination
-tables. Target startup binds payload symbols and adapters without repeating graph
-analysis or constructing legacy bridge reactions.
+[Modal scopes](../boomerang_runtime/src/sched/modes/mod.rs) control reaction eligibility.
+History preserves the remaining delay and microsteps of dormant logical work.
+Reset cancels retained work in the affected subtree and restores the declared initial modes and restart work.
 
-## Deterministic Equivalence
+### Waiting, admission, and completion
 
-Determinism is defined over the observable logical trace, normalized to stable
-logical identities. A trace includes logical tags, endpoint or action
-identities, and values relevant to the application's observable behavior.
+`DriverStep::Continue` requests another turn. `Pending` identifies missing prerequisites and reports the wake registration result.
+Recheck the prerequisites immediately for `WaitRegistration::Ready`. An armed registration permits a platform wait.
+A wake requests another check. It grants no authority to execute a tag.
 
-Equivalent deployments must preserve:
+An empty queue cannot prove completion. For example, a native producer can reserve capacity before it samples a physical input.
+The [admission gate](../boomerang_runtime/src/sched/admission/mod.rs) records that reservation before the timestamp exists.
+The producer must publish the input or cancel the reservation.
+The gate serializes these changes with publication of [computational finality](../boomerang_runtime/src/sched/progress/mod.rs).
+A changed admission revision invalidates a progress scan that used the previous revision.
 
-- logical tag and microstep progression;
-- connection delays and action scheduling semantics;
-- deterministic ordering of events at the same tag;
-- mode transitions and shutdown behavior; and
-- the absence or presence semantics required by the supported topology.
+Computational finality means that no remaining work can affect the selected scope through a given bound.
+The compiler supplies the affected-reactor sets. A completion query reads existing evidence without closing input admission.
+Completion also requires resolution of applicable [external effects](../boomerang_runtime/src/sched/effects/mod.rs).
+For example, publishing a port value does not prove that a device accepted a command.
+A binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
 
-Wall-clock timing, thread scheduling, transport latency, and runtime key values
-are not part of logical equivalence. Physical inputs must be recorded,
-virtualized, or otherwise controlled before deterministic comparison is
-meaningful.
+## Cosimulation architecture
 
-A single-enclave execution is the semantic reference path. Production
-partitioning with in-memory transport should exercise the distributed control
-path on one host. Comparing their normalized traces provides a deployment
-equivalence test.
+A simulator chooses when to exchange data with the application.
+The runtime separates three decisions at each exchange.
 
-## Replay and Partition Substitution
+| Question | Authority |
+| --- | --- |
+| What time has the platform reached? | The [clock](../boomerang_runtime/src/execution/timing/mod.rs) supplies a monotonic sample for the current execution epoch. |
+| Which work can run? | The scheduler checks dependencies, input admission and applicable coordination grants. The driver checks physical release before callback entry. |
+| Which outputs are complete? | [`Machine::completion`](../boomerang_runtime/src/sched/machine/mod.rs) checks computational finality and unresolved effects for a reactor or Enclave. |
 
-Deterministic replay has two complementary recording layers. Physical-boundary
-recording captures nondeterministic inputs entering the graph. Deployment-
-boundary recording captures tagged traffic between enclaves or federates so an
-entire partition can be substituted in CI.
+A caller-driven generated application accepts a platform clock and wake signal through `Application::with_platform`.
+Each [`Application::step()`](../boomerang_runtime/src/execution/application/mod.rs) advances one bounded turn.
+A pending result tells the caller what to wait for. A clock advance can wake the driver without granting execution authority.
 
-Replay is an execution overlay, not a different reactor graph. The preferred
-unit of subsystem substitution is a deployment boundary such as an enclave or
-federate. Replacing a partition with replay performs three operations:
+For example, suppose a simulator advances from 10 ms to 20 ms.
+A timer at 12 ms and an action at 15 ms retain their original tags and deadline rules.
+To read the output through 20 ms, the simulator needs evidence for [`ProgressBound::ThroughTime`](../boomerang_runtime/src/time/mod.rs).
+A proof through the tag `(20 ms, 0)` leaves later microsteps at 20 ms unresolved.
+Reading the clock or observing a pending turn cannot establish completion.
 
-1. Do not execute the replaced partition's live reactors.
-2. Inject its recorded outbound boundary events at their original full logical
-   tags.
-3. Optionally compare live inbound boundary events with the recording's
-   expected inputs and fail on divergence.
+The live hosted runner and `DeploymentRunner` currently use `NativeClock`.
+The [S6 plan](scheduler-s6-recovery.md) adds external clock control, timestamped input batches with source progress, and an application interface for passive completion queries.
+Each service is independently selectable in that design.
 
-Boundary replay avoids coupling recordings to the internal runtime layout of
-the replaced partition. Internal action replay may still be supported, but it
-uses the same stable logical identities and resolves them to runtime keys only
-after lowering.
+## Coordination and termination
 
-Static replay is open-loop. In a bidirectional or feedback topology, recorded
-outputs are valid only while the live side supplies inputs compatible with the
-recorded execution. CI configurations should validate those inputs. If the
-replacement must respond to novel live inputs, it is a behavioral model rather
-than a recording.
+The [local coordinator](../boomerang_runtime/src/execution/deployment/mod.rs) owns membership, startup barriers, stop decisions, and the first failure within a Federate.
+The [hosted deployment runner](../boomerang_hosted/src/deployment/runner.rs) prepares a worker for each local Enclave.
+It validates routes and prepares resources before factories run. All factories finish before workers execute reactions.
+The runner checks worker joins separately from scheduler cleanup.
+[Snake](../examples/snake/src/main.rs) uses this arrangement for its keyboard and game.
 
-Replay must preserve microsteps and ordering. Reconstructing all recorded
-events at microstep zero is not deterministic replay.
+A local route keeps a publication outstanding until the destination accepts responsibility.
+A [lease](../boomerang_runtime/src/storage/lease/mod.rs) lets several consumers read one immutable payload.
+The final release makes the storage available for reuse. Local delivery needs no wire codec.
 
-## Execution Backends
+For multiple Federates, the [hosted member](../boomerang_hosted/src/federated/mod.rs) reports its next candidate to the central RTI.
+The [RTI](../boomerang_central_rti/src/compiled/state/mod.rs) uses compiled dependencies and in-transit tags to grant safe progress.
+The sender applies the route delay once. The receiver admits preceding payloads before exposing a later grant.
+A member cannot infer global termination from local idle state.
+See the [central protocol](federated-protocol.md) for timing, trust assumptions, and transport limits.
 
-The architecture supports several backends without changing the graph:
+A [graceful stop](../boomerang_runtime/src/sched/lifecycle/mod.rs) closes fresh admission and drains eligible work.
+An application timeout includes ordinary work at its boundary. A coordinated stop uses an exclusive boundary for ordinary work.
+The machine schedules eligible shutdown reactions and releases resources.
+Abort cancels queued work without shutdown callbacks. Failure retains the first cause.
+Neither result guarantees rollback of external commitments.
 
-- **Single enclave:** lowest-overhead semantic reference execution.
-- **Local partitioned:** multiple scheduler enclaves in one process.
-- **Federated reference testing:** compiled topology and RTI behavior over in-memory
-  channels for deterministic tests.
-- **Federated transport:** the same lowered federation over TCP or another
-  reliable ordered transport.
-- **Hybrid replay:** any supported deployment with selected partitions
-  replaced by trace-backed boundary endpoints.
+## Storage and diagnostics
 
-Backends consume a common lowered plan. They do not repeat graph analysis or
-assembly lowering.
+The default [portable runtime](../boomerang_runtime/README.md) uses `no_std` and requires no allocator.
+Generated storage has fixed capacities. Count simultaneously retained payloads, queued events, and commands per invocation when you size it.
+A full event queue can fail execution even when the payload pool has free space.
+Live execution can grow host storage subject to configured limits. Use `RunOptions::storage` to set ceilings.
+The [Pico example](../examples/pico/README.md) shows the [Embassy adapter](../boomerang_embassy/src/lib.rs) and linked memory checks.
 
-## Crate Boundaries
-
-`boomerang_builder::compiler` owns the canonical logical graph, stable identities,
-resolved deployment, validation, global analysis, compiled images, and selected
-coordination projections. Its graph model is protocol-neutral.
-
-`boomerang_runtime` owns compiled image views, scheduler behavior, storage,
-typed boundary adapters, replay admission, and protocol-neutral Federate
-coordination. It does not depend on RTI wire types or distributed transport.
-
-`boomerang_federated` contains only pure `WireTag` and `WireDelay` primitives.
-`boomerang_central_rti` owns the compiled central state machine, client, checked
-tag conversions, and hosted and reference transports. It consumes `RtiImage`
-and runtime coordination interfaces without depending on the host compiler.
-
-Application build scripts call `boomerang_codegen` to generate backend-specific
-Rust definitions. Application manifests declare their package dependencies. The top-level `boomerang` facade re-exports application
-and runtime interfaces; it does not select a central backend implicitly.
-
-```mermaid
-flowchart LR
-    Facade["boomerang"] --> Builder["boomerang_builder"]
-    Facade --> Runtime["boomerang_runtime"]
-    Builder --> Runtime
-    Generated["Generated central deployment"] --> Central["boomerang_central_rti"]
-    Generated --> Runtime
-    Central --> Runtime
-    Central --> Wire["boomerang_federated: wire primitives"]
-```
-
-Ordinary local `Assembly::into_runtime_assembly` remains during caller migration.
-Its live local Enclave construction is separate from compiled deployment execution;
-it no longer constructs federations. Public application authoring and hosted
-compiled runner follow-ups are tracked in
-[#234](https://github.com/jondo2010/boomerang/issues/234) and
-[#235](https://github.com/jondo2010/boomerang/issues/235).
-
-## Feature Model
-
-Federate identity and compiled Federate structure are unconditional, including
-for a wholly local application. A multi-Federate deployment selects a
-coordination backend; a one-Federate deployment selects none.
-
-Compiled Federate, boundary, and backend interfaces are always available. The
-central backend is opt-in through an explicit package dependency and a selected
-coordination projection. Application manifests declare the required dependencies.
-There is no user-facing `federated` feature.
-
-Replay is orthogonal to Federate placement. Concrete recording and replay
-containers may remain optional hosted capabilities.
-
-The default local execution path must not acquire Tokio, network transport, or
-RTI dependencies.
-
-## Embedded and Mixed-Criticality Direction
-
-The whole workspace does not need to become `no_std`. Graph construction,
-validation, visualization, and deployment tooling can remain host-side. A
-constrained target should receive a statically lowered plan and execute it with
-a portable runtime core.
-
-```mermaid
-flowchart LR
-    Graph["Reactor graph"]
-    AssemblyLayer["Host-side assembly and validation"]
-    Plan["Static lowered runtime plan"]
-    Core["Portable no_std runtime core"]
-    Hosted["std platform adapter<br/>embedded Linux or QNX"]
-    Rtos["RTOS / bare-metal adapter<br/>for example Zephyr"]
-
-    Graph --> AssemblyLayer --> Plan --> Core
-    Core --> Hosted
-    Core --> Rtos
-```
-
-The portable core owns logical time, event ordering, reactions, and scheduler
-semantics. Platform adapters provide clocks, synchronization, execution,
-allocation, storage, and transport. Hosted targets may construct plans at
-startup; constrained targets may require generated static tables and bounded
-or static allocation.
-
-Mixed-criticality and safety-critical deployment are long-term goals, not
-current guarantees. A credible safety story requires explicit resource and
-timing budgets, criticality-aware scheduling, isolation and fault-containment
-semantics, bounded platform assumptions, qualification strategy, and
-reviewable evidence. Public documentation must distinguish those goals from
-currently implemented deterministic semantics.
-
-## Architectural Invariants
-
-- Application graph construction is independent of deployment.
-- Partitioning occurs after the complete logical graph is known.
-- Enclave, federate, process, and host mappings remain distinct.
-- Assembly output is protocol-neutral.
-- Runtime scheduling remains protocol- and transport-neutral.
-- Portable scheduler semantics do not depend on a hosted operating system.
-- Protocol crates do not own assembly lowering or scheduler execution.
-- Durable identities and recordings do not contain runtime allocation keys.
-- Every boundary backend preserves the same logical delivery contract.
-- Replay preserves complete logical tags and deterministic event order.
-- Unsupported distributed semantics are rejected during lowering rather than
-  approximated at runtime.
-
-## Scope
-
-This architecture does not require every topology to be supported immediately.
-Constructive zero-delay distributed cycles, physical-time equivalence, dynamic
-federate membership, and behavioral simulation of a replaced partition may
-require additional semantics. The architecture requires such cases to be
-represented explicitly and rejected when unsupported; it does not permit a
-backend to silently weaken deterministic behavior.
+[Diagnostics](../boomerang_util/README.md) expose two different views of execution.
+Trace records describe individual decisions. Bounded capture can overwrite older records.
+Telemetry samples scheduler counters and lifecycle state. A hosted exporter sends snapshots to the [monitor](../boomerang_monitor/src/receiver.rs) over UDP.
+Neither stream guarantees complete delivery. Use application values and logical tags to check behavior.

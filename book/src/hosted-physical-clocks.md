@@ -1,115 +1,110 @@
 # Physical clocks
 
-Boomerang uses the host monotonic clock by default. Select a manual clock when
-an application or simulator controls physical time. All Enclaves in a compiled
-Federate share the selected clock and execution epoch.
+A timer fires at a logical offset of 100 ms. The operating system starts the reaction at 103 ms.
+Which time does the reaction see?
 
-Clock selection and input delivery are separate. Ordinary asynchronous events
-and timestamped source observations can use either clock.
-See [External inputs](./external-inputs.md) to choose an input contract.
+A `Tag` parameter still reports 100 ms.
+The tag identifies the model event. The host clock determines when the reaction can start.
+This distinction lets you test model timing without assertions about the speed of the host.
 
-## Select and advance a manual clock
+## Read a logical tag
 
-For manual time, add this table to the Federate configuration:
+A tag consists of an offset from logical startup and a microstep.
+At equal offsets, the scheduler processes smaller microsteps first.
+A positive delay advances the offset and resets the microstep to zero.
+A zero delay advances the microstep at the same offset.
 
-```toml
-[deployments.production.federates.host.physical-clock]
-domain = 7
+```rust,ignore
+use boomerang::prelude::Tag;
+use std::time::Duration;
+
+let tag = Tag::new(Duration::from_millis(100), 2);
+let same_time = tag.checked_delay(Duration::ZERO).unwrap();
+assert_eq!(same_time, Tag::new(Duration::from_millis(100), 3));
+
+let later = tag.checked_delay(Duration::from_millis(50)).unwrap();
+assert_eq!(later, Tag::new(Duration::from_millis(150), 0));
 ```
 
-A component that requests `clock_control = true` needs this clock selection.
-For a component that only controls the clock, declare
-`init_context(name = ClockInit, clock_control = true)`.
-No input configuration is needed for that component. Declare `state` and
-`state_init` as described in [Reactor initialization](./reactor-initialization.md).
-Only one component initializer can request clock control for a Federate.
+This calculation describes a scheduled action. A connected port can trigger a downstream reaction at the original tag.
 
-The initializer receives `clock: ManualClock` in its generated context.
-For example, a worker can advance time to 10 ms:
+## Choose a pacing policy
 
-```rust,no_run
-use boomerang_runtime::clock::{ManualClock, PhysicalClockError, PhysicalInstant};
-use core::time::Duration;
+The live runner uses native pacing by default.
+The host measures elapsed time from a monotonic origin for this execution.
+Changes to the system calendar clock do not change this elapsed time.
 
-fn advance(clock: &ManualClock) -> Result<(), PhysicalClockError> {
-    clock.advance_to(PhysicalInstant::from_duration(Duration::from_millis(10))?)
-}
+With native pacing, the scheduler waits if the next release lies in the future.
+If the host is late, the scheduler can run successive events without a pause.
+A delay between tags does not guarantee the same interval between device writes.
+
+For a purely logical model, use `--fast-forward` to skip the physical waits.
+Compare these two runs from the workspace root.
+
+```sh
+cargo run -p boomerang --example slowing_clock
+cargo run -p boomerang --example slowing_clock -- --fast-forward
 ```
 
-Call `advance_to` with a `PhysicalInstant` on the selected timeline.
-While the clock is active, an equal timestamp leaves time unchanged.
-A later timestamp advances time. A backward change fails the run.
-A forward jump preserves all intervening timer tags.
+Both runs print `Next logical offset: 1500000000 ns`.
+Only the first run waits for the host clock to reach each release.
+The live runner rejects fast-forward for physical actions and [direct device effects](./output-outcomes.md).
 
-`close` and `fail` terminate the clock and release waiting execution.
-`fast_forward` skips physical pacing, but clock readings still use the selected
-clock.
+## Calculate the next action tag
 
-For host monotonic time, omit `physical-clock` and `clock_control`.
-The toolchain rejects obsolete clock options `entry`, driver `binding`, and
-nested `inputs`.
+The `slowing_clock` example declares a logical action with a minimum delay of 100 ms.
+The delay arguments to `Logical::new`, `Physical::new` and `Schedule::after` use nanoseconds.
 
-## Read time and identify an execution
+```rust,ignore
+{{#include ../../boomerang/examples/slowing_clock.rs:11:23}}
+```
 
-`PhysicalInstant` stores unsigned nanoseconds from the execution's physical
-origin. The clock domain identifies the timeline. The execution epoch identifies
-one execution on that timeline. Compare timestamps only within the same clock
-domain and execution epoch.
+The startup reaction calls `a.now(())`. This request adds no extra delay.
+The minimum still applies. The tick reaction schedules the next event before it increases `interval`.
 
-Sources that use the host clock use domain zero and a fresh execution epoch.
-`source.clock()` provides these identities and time readings without manual
-clock control.
+```rust,ignore
+{{#include ../../boomerang/examples/slowing_clock.rs:41:53}}
+```
 
-The `boomerang_runtime::context` module exports `Context`, `SendContext`, and
-`CommonContext`. Use `Context` inside reactions. Use `SendContext` in workers
-and callbacks. Import `CommonContext` to use their shared methods.
+Both `interval` and `expected` start at `STEP`.
+Add the minimum and the extra delay to the current offset to predict the next offset.
 
-Both context types provide `try_get_physical_time()` through `CommonContext`.
-The other methods in this table belong to `Context`:
+| Current offset | Extra delay | Minimum delay | Next offset |
+| ---: | ---: | ---: | ---: |
+| 0 ms | 0 ms | 100 ms | 100 ms |
+| 100 ms | 100 ms | 100 ms | 300 ms |
+| 300 ms | 200 ms | 100 ms | 600 ms |
+| 600 ms | 300 ms | 100 ms | 1,000 ms |
+| 1,000 ms | 400 ms | 100 ms | 1,500 ms |
 
-| Method | Result |
-| --- | --- |
-| `try_get_physical_time()` | Current time from the selected clock. |
-| `get_start_time()` | Epoch coordinate zero. |
-| `try_get_logical_time()` | Current logical tag converted to physical coordinates, with range checking. |
-| `get_elapsed_logical_time()` | Elapsed logical time with the signed logical range. |
-| `get_tag()` | Current logical tag with the signed logical range. |
+The example sets a one-second timeout. The reaction at exactly one second still runs.
+It computes the next offset of 1,500 ms. The timeout prevents delivery at that offset.
 
-A context that uses the host clock without an initializer context returns
-`NotStarted` until scheduler startup establishes its origin. Start input producers from a startup
-reaction if they need that origin before sending.
+## Compare physical actions and external input
 
-## Coordinate clock time and source progress
+Run the physical version with reaction tracing.
 
-Clock advancement does not report source progress. A required source can hold
-back logical execution even when the clock has advanced. Publish observations
-before their corresponding progress. See
-[Report source progress](./external-inputs.md#report-source-progress).
+```sh
+cargo run -p boomerang --example slowing_clock_physical -- --trace
+```
 
-Use `std::time::Instant` for host watchdogs, connection timeouts, and shutdown
-bounds. These measurements continue independently of manual clock advancement.
+This example uses `Physical::new(STEP)`. It also changes the order of the arithmetic.
+The tick reaction increments `interval` **before** it calls `after`.
 
-## Supported deployments and features
+```rust,ignore
+{{#include ../../boomerang/examples/slowing_clock_physical.rs:49:57}}
+```
 
-Manual clock control requires compiled execution with one local hosted `std`
-Federate and one or more Enclaves. Distributed manual clock execution is unsupported.
+The first tick occurs at 100 ms. The next request adds 200 ms to the 100 ms minimum.
+Its target offset is 400 ms.
+The assertion checks the difference between logical offsets. It does not measure time between callback starts.
 
-Enable the required features on the `boomerang_runtime` dependency of each
-payload package that uses these APIs:
+The origin of a delay depends on who submitted the request.
 
-| Use | Cargo feature |
-| --- | --- |
-| Host monotonic time with ordinary sending | Neither hosted feature |
-| Source admission with host monotonic time | `hosted-source-input` |
-| Manual clock control without source admission | `hosted-manual-clock` |
-| Source admission with manual clock control | Both features |
+- A reaction that schedules this physical action uses its invocation tag as the origin.
+- An [external producer](./external-inputs.md) sends a value without a tag.
+  The scheduler samples the host clock during admission. It adds the action's minimum delay to the sample.
 
-Application manifests select each feature explicitly. `external-clock` is a compatibility alias that enables
-both features. Neither hosted feature is supported on constrained targets such
-as Pico.
-
-The live builder and runner use the host monotonic clock.
-See the [clock API](https://docs.rs/boomerang_runtime/latest/boomerang_runtime/clock/index.html)
-for type and method details. The
-[complete input example](./external-inputs.md#run-the-complete-example)
-combines a manual clock with a timestamped source.
+For example, a sample at 105 ms with a 10 ms minimum gives an initial offset of 115 ms.
+The scheduler advances this tag if necessary to preserve execution order.
+It cannot insert a new input into a tag that already finished.

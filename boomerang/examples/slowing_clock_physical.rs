@@ -1,8 +1,8 @@
-// In this example, events are scheduled with increasing additional delays of 0, 100, 300, 600 msec
-// on a physical action with a minimum delay of 100 msec.  The use of the physical action makes the
-// elapsed time jumps from 0 to approximately 100 msec, to approximatly 300 msec thereafter,
-// drifting away further with each new event. Modeled after the Lingua-Franca C version of this
-// test. @author Maiko Brants TU Dresden
+// The physical action adds a minimum delay of 100 ms to each request.
+// The first two ticks have logical offsets of 100 ms and 400 ms.
+// The host can execute a tick later than its logical release.
+// Adapted from the Lingua Franca C example.
+// Original author: Maiko Brants, TU Dresden.
 use boomerang::prelude::*;
 use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;

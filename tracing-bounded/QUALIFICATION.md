@@ -36,10 +36,10 @@ the package test dependency tree. Whole-workspace or consumer builds can unify
 additional features and need their own inspection, especially for `log` and
 `log-always`. This is not an MSRV or embedded-target claim.
 
-The migration rerun on the same host retained the four versions above and added
-`tracing-attributes 0.1.31` through workspace defaults. Package-scoped tests have
-neither `log` nor `log-always`; the broader workspace enables `log` via Foxglove
-and is not this Q1 qualification configuration.
+The qualification rerun on the same host retained the four versions above.
+Workspace defaults added `tracing-attributes 0.1.31`.
+The package tests excluded both `log` and `log-always`.
+Check the resolved features before applying these results to a workspace build.
 
 ## Reproduce the observations
 

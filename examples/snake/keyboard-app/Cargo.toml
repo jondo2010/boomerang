@@ -7,12 +7,15 @@ license.workspace = true
 publish = false
 
 [dependencies]
+boomerang = { path = "../../../boomerang", default-features = false, features = ["portable"] }
 boomerang_runtime.workspace = true
-tinymap.workspace = true
+boomerang_runtime_types.workspace = true
+boomerang_hosted.workspace = true
+tinymap = { workspace = true, features = ["alloc", "serde"] }
 snake-keyboard = { path = "../keyboard", default-features = false, features = ["payload"] }
 
 [build-dependencies]
+boomerang.workspace = true
 boomerang_builder.workspace = true
-boomerang_runtime.workspace = true
 boomerang_codegen = { workspace = true, features = ["cargo-build"] }
 snake-keyboard = { path = "../keyboard", default-features = false, features = ["metadata"] }

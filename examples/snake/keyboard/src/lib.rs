@@ -1,91 +1,107 @@
-//! Owning Cargo crate for the terminal keyboard and arrow display components.
+//! Terminal keyboard and arrow display components.
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
 
-boomerang::component! {
-pub mod keyboard {
+use boomerang::prelude::*;
 
+#[cfg(feature = "payload")]
+#[path = "keyboard/input.rs"]
 mod input;
+#[cfg(feature = "payload")]
+pub use input::KeyboardInput;
 
-use input::KeyboardInput;
-use boomerang::prelude::*;
-
-pub struct KeyboardState {
-    /// Raw terminal guard and polling worker, released during shutdown.
-    terminal: KeyboardInput,
+/// Keep the complete terminal event under one application-owned payload identity.
+#[derive(Clone, Copy)]
+pub struct Key(pub crossterm::event::KeyEvent);
+impl PortPayload for Key {
+    const KEY: SchemaKey = SchemaKey::new("snake/key-event/v1");
 }
 
-impl KeyboardState {
-    /// Starts terminal input after its typed action and selected clock are ready.
-    pub fn new(init: KeyboardInit) -> std::io::Result<Self> {
-        Ok(Self { terminal: KeyboardInput::start(init.send, init.key_press)? })
+/// Forward native key events after the terminal enters raw mode.
+pub mod keyboard {
+    use super::Key;
+    use boomerang::prelude::*;
+
+    #[derive(Default, Interface)]
+    pub struct Ports {
+        pub key: Output<Key>,
+        pub ready: Output<()>,
     }
-}
-
-#[reactor(
-    state = KeyboardState,
-    state_init = KeyboardState::new,
-    init_context(name = KeyboardInit, actions = [key_press]),
-    contract = "snake.keyboard",
-    contract_version = 1,
-    bounds(
-        queue_capacity = 1024,
-        payload_bytes = 32768,
-        state_bytes = 1024,
-        scratch_bytes = 1024
-    )
-)]
-pub fn Keyboard(
-    #[physical_action(min_delay = 10 msec)] key_press: crossterm::event::KeyEvent,
-    #[output] key: crossterm::event::KeyEvent,
-    #[output] ready: (),
-) -> impl Reactor {
-    reaction! {
-        Startup (startup) -> ready {
-            *ready = Some(());
+    #[derive(Resources)]
+    pub struct Events {
+        key_press: Physical<Key>,
+    }
+    impl Default for Events {
+        fn default() -> Self {
+            Self {
+                key_press: Physical::new(10_000_000),
+            }
         }
     }
-    reaction! {
-        KeyPress (key_press) -> key {
-            *key = ctx.get_action_value(&mut key_press).copied();
+
+    #[derive(Reactor)]
+    #[reactor(interface = Ports, resources = Events)]
+    pub struct Keyboard;
+
+    #[reactions]
+    impl Keyboard {
+        #[init]
+        fn new(_: ()) -> Self {
+            Self
+        }
+
+        #[reaction(startup)]
+        fn start(&self, #[write(ready)] mut ready: Out<()>) -> ReactionResult {
+            ready.set(())
+        }
+
+        #[reaction]
+        fn forward(
+            &self,
+            #[trigger(key_press)] value: &Key,
+            #[write(key)] mut key: Out<Key>,
+        ) -> ReactionResult {
+            key.set(*value)
         }
     }
-    reaction! {
-        Shutdown (shutdown) {
-            state.terminal.stop();
-        }
-    }
-}
-}
 }
 
-boomerang::component! {
+/// Print the most recent arrow.
 pub mod display {
-use boomerang::prelude::*;
-use crossterm::{
-    cursor::MoveLeft,
-    event::KeyCode,
-    execute,
-    terminal::{Clear, ClearType},
-};
-use std::io::Write;
+    use super::Key;
+    use boomerang::prelude::*;
+    use crossterm::{
+        cursor::MoveLeft,
+        event::KeyCode,
+        execute,
+        terminal::{Clear, ClearType},
+    };
+    use std::io::Write;
 
-#[reactor(
-    contract = "snake.keyboard-display",
-    contract_version = 1,
-    bounds(
-        queue_capacity = 16,
-        payload_bytes = 1024,
-        state_bytes = 0,
-        scratch_bytes = 1024
-    )
-)]
-pub fn ArrowDisplay(#[input] key: crossterm::event::KeyEvent) -> impl Reactor {
-    reaction! {
-        Display (key) {
-            let arrow = match key.as_ref().map(|event| event.code) {
-                Some(KeyCode::Left) => '←',
-                Some(KeyCode::Right) => '→',
-                Some(KeyCode::Up) => '↑',
-                Some(KeyCode::Down) => '↓',
+    #[derive(Default, Interface)]
+    pub struct Ports {
+        pub key: Input<Key>,
+    }
+
+    #[derive(Reactor)]
+    #[reactor(interface = Ports)]
+    pub struct ArrowDisplay;
+
+    #[reactions]
+    impl ArrowDisplay {
+        #[init]
+        fn new(_: ()) -> Self {
+            Self
+        }
+
+        #[reaction]
+        fn display(&self, key: &Key) {
+            let arrow = match key.0.code {
+                KeyCode::Left => '←',
+                KeyCode::Right => '→',
+                KeyCode::Up => '↑',
+                KeyCode::Down => '↓',
                 _ => return,
             };
             let mut stdout = std::io::stdout();
@@ -95,5 +111,21 @@ pub fn ArrowDisplay(#[input] key: crossterm::event::KeyEvent) -> impl Reactor {
         }
     }
 }
-}
+
+/// Reserve space for generated bounded queues on native worker stacks.
+#[cfg(feature = "payload")]
+pub struct SnakeLauncher;
+
+#[cfg(feature = "payload")]
+impl boomerang_hosted::WorkerLauncher for SnakeLauncher {
+    fn launch(
+        &self,
+        name: String,
+        worker: Box<dyn FnOnce() + Send>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>> {
+        std::thread::Builder::new()
+            .name(name)
+            .stack_size(16 * 1024 * 1024)
+            .spawn(worker)
+    }
 }

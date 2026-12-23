@@ -7,12 +7,15 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["dynamic"]
-dynamic = ["boomerang/builder"]
+default = ["payload"]
+## Expose component declarations to the host compiler.
 metadata = ["boomerang/builder"]
-payload = []
+## Compile the target payload implementation.
+payload = ["boomerang/portable", "dep:boomerang_hosted", "dep:tracing"]
 
 [dependencies]
+document-features.workspace = true
+boomerang_hosted = { workspace = true, optional = true }
+tracing = { workspace = true, optional = true }
 boomerang = { path = "../../../boomerang", default-features = false }
 crossterm = "0.29"
-tracing.workspace = true

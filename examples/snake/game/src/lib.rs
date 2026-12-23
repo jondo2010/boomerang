@@ -1,133 +1,153 @@
-//! Owning Cargo crate for the Snake game component.
+//! Snake game with a logical refresh clock and periodic food placement.
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
 
-boomerang::component! {
 pub mod game {
+    mod support;
+    use boomerang::prelude::*;
+    use crossterm::event::KeyCode;
+    use snake_keyboard::Key;
+    use std::time::Duration;
+    use support::*;
 
-mod support;
-
-use boomerang::prelude::*;
-use crossterm::event::KeyCode;
-use support::*;
-
-pub struct SnakeState {
-    /// Body positions and current head.
-    snake: CircularSnake,
-    /// Board cells for rendering and collision checks.
-    grid: SnakeGrid,
-    /// Speed level that increases after each food item.
-    tempo: u32,
-    /// Time reduction for each speed level.
-    tempo_step: Duration,
-    /// Latest requested direction from the keyboard.
-    pending_direction: Direction,
-    /// Current movement direction after reverse-turn checks.
-    snake_direction: Direction,
-    /// Number of food items on the board.
-    food_on_grid: u32,
-    /// Maximum number of food items on the board.
-    max_food_on_grid: u32,
-}
-
-impl Default for SnakeState {
-    fn default() -> Self {
-        let snake = CircularSnake::new(16);
-        let grid = SnakeGrid::new(16, &snake);
-        Self {
-            snake,
-            grid,
-            tempo: 1,
-            tempo_step: Duration::milliseconds(40),
-            pending_direction: Direction::Right,
-            snake_direction: Direction::Right,
-            food_on_grid: 0,
-            max_food_on_grid: 2,
-        }
+    #[derive(Default, Interface)]
+    pub struct Ports {
+        pub key: Input<Key>,
+        pub ready: Input<()>,
     }
-}
+    #[derive(Default, Resources)]
+    pub struct Events {
+        screen_refresh: Logical<()>,
+        manually_add_more_food: Logical<()>,
+        add_more_food: Logical<()>,
+    }
 
-#[reactor(
-    state = SnakeState, state_init = SnakeState::default,
-    contract = "snake.game", contract_version = 1,
-    bounds(queue_capacity = 1024, payload_bytes = 32768, state_bytes = 16384, scratch_bytes = 16384)
-)]
-pub fn Snake(
-    #[input] key: crossterm::event::KeyEvent,
-    #[input] ready: (),
-    #[logical_action] screen_refresh: (),
-    #[logical_action] manually_add_more_food: (),
-    #[logical_action] add_more_food: (),
-) -> impl Reactor {
-    reaction! {
-        Startup (ready) -> screen_refresh, add_more_food {
-            // The keyboard component emits ready only after enabling raw mode.
-            output::paint_on_raw_console(&state.grid);
-            ctx.schedule_action(&mut screen_refresh, (), Some(Duration::seconds(1)));
-            ctx.schedule_action(&mut add_more_food, (), None);
-        }
+    #[derive(Reactor)]
+    #[reactor(interface = Ports, resources = Events)]
+    pub struct SnakeState {
+        /// Body positions and current head.
+        snake: CircularSnake,
+        /// Board cells for rendering and collision checks.
+        grid: SnakeGrid,
+        /// Speed level that increases after each food item.
+        tempo: u32,
+        /// Time reduction for each speed level.
+        tempo_step: Duration,
+        /// Latest requested direction from the keyboard.
+        pending_direction: Direction,
+        /// Current movement direction after reverse-turn checks.
+        snake_direction: Direction,
+        /// Number of food items on the board.
+        food_on_grid: u32,
+        /// Maximum number of food items on the board.
+        max_food_on_grid: u32,
     }
-    reaction! {
-        ScreenRefresh (screen_refresh) {
-            let delay = Duration::milliseconds(400)
-                - (state.tempo_step * state.tempo).min(Duration::milliseconds(300));
-            ctx.schedule_action(&mut screen_refresh, (), Some(delay));
-        }
-    }
-    reaction! {
-        Move (screen_refresh) -> manually_add_more_food {
-            if state.pending_direction != state.snake_direction.opposite() {
-                state.snake_direction = state.pending_direction;
+
+    impl Default for SnakeState {
+        fn default() -> Self {
+            let snake = CircularSnake::new(16);
+            let grid = SnakeGrid::new(16, &snake);
+            Self {
+                snake,
+                grid,
+                tempo: 1,
+                tempo_step: Duration::from_millis(40),
+                pending_direction: Direction::Right,
+                snake_direction: Direction::Right,
+                food_on_grid: 0,
+                max_food_on_grid: 2,
             }
-            match state.snake.slither_forward(state.snake_direction, &mut state.grid) {
+        }
+    }
+
+    #[reactions]
+    impl SnakeState {
+        #[init]
+        fn new(_: ()) -> Self {
+            Self::default()
+        }
+
+        #[reaction(ready)]
+        fn start(
+            &self,
+            #[schedule(screen_refresh)] mut refresh: Schedule<()>,
+            #[schedule(add_more_food)] mut food: Schedule<()>,
+        ) -> ReactionResult {
+            output::paint_on_raw_console(&self.grid);
+            refresh.after(1_000_000_000, ())?;
+            food.now(())?;
+            Ok(())
+        }
+
+        #[reaction(screen_refresh)]
+        fn refresh(&self, #[schedule(screen_refresh)] mut next: Schedule<()>) -> ReactionResult {
+            let delay = Duration::from_millis(400)
+                - (self.tempo_step * self.tempo).min(Duration::from_millis(300));
+            next.after(delay.as_nanos() as u64, ())?;
+            Ok(())
+        }
+
+        #[reaction(screen_refresh)]
+        fn advance(
+            &mut self,
+            #[schedule(manually_add_more_food)] mut food: Schedule<()>,
+            stop: Stop,
+        ) {
+            if self.pending_direction != self.snake_direction.opposite() {
+                self.snake_direction = self.pending_direction;
+            }
+            match self
+                .snake
+                .slither_forward(self.snake_direction, &mut self.grid)
+            {
                 UpdateResult::GameOver => {
-                    ctx.schedule_shutdown(None);
+                    stop.request().unwrap();
                     return;
                 }
                 UpdateResult::FoodEaten => {
-                    state.food_on_grid -= 1;
-                    if state.food_on_grid == 0 {
-                        ctx.schedule_action(&mut manually_add_more_food, (), None);
+                    self.food_on_grid -= 1;
+                    if self.food_on_grid == 0 {
+                        food.now(()).unwrap();
                     }
-                    state.tempo += 1;
+                    self.tempo += 1;
                 }
                 UpdateResult::NothingInParticular => {}
             }
-            output::paint_on_raw_console(&state.grid);
+            output::paint_on_raw_console(&self.grid);
         }
-    }
-    reaction! {
-        Keyboard (key) {
-            state.pending_direction = match key.as_ref().map(|event| event.code) {
-                Some(KeyCode::Left) => Direction::Left,
-                Some(KeyCode::Right) => Direction::Right,
-                Some(KeyCode::Up) => Direction::Up,
-                Some(KeyCode::Down) => Direction::Down,
+
+        #[reaction]
+        fn keyboard(&mut self, #[trigger(key)] key: &Key) {
+            self.pending_direction = match key.0.code {
+                KeyCode::Left => Direction::Left,
+                KeyCode::Right => Direction::Right,
+                KeyCode::Up => Direction::Up,
+                KeyCode::Down => Direction::Down,
                 _ => return,
             };
         }
-    }
-    reaction! {
-        FoodClock (add_more_food) {
-            // Compiled execution uses a rescheduling action for the periodic timer.
-            ctx.schedule_action(&mut add_more_food, (), Some(Duration::seconds(5)));
+
+        #[reaction(add_more_food)]
+        fn food_clock(&self, #[schedule(add_more_food)] mut next: Schedule<()>) -> ReactionResult {
+            next.after(5_000_000_000, ())?;
+            Ok(())
         }
-    }
-    reaction! {
-        AddFood (manually_add_more_food, add_more_food) {
-            if state.food_on_grid >= state.max_food_on_grid {
+
+        #[reaction(manually_add_more_food, add_more_food)]
+        fn add_food(&mut self) {
+            if self.food_on_grid >= self.max_food_on_grid {
                 return;
             }
-            if let Some(cell) = state.grid.find_random_free_cell() {
-                state.grid[cell] = CellState::Food;
-                state.food_on_grid += 1;
+            if let Some(cell) = self.grid.find_random_free_cell() {
+                self.grid[cell] = CellState::Food;
+                self.food_on_grid += 1;
             }
         }
-    }
-    reaction! {
-        Shutdown (shutdown) {
-            // Shutdown reactions may run before the keyboard restores cooked mode.
-            print!("Game over! Your score was: {}\r\n", state.snake.len());
+
+        #[reaction(shutdown)]
+        fn shutdown(&self) {
+            print!("Game over! Your score was: {}\r\n", self.snake.len());
         }
     }
-}
-}
 }

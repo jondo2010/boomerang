@@ -9,5 +9,5 @@ The [live application](../tests/authoring/live) binds the same declarations at r
 See the [crate documentation](https://docs.rs/boomerang_codegen) for the API contract and Cargo integration.
 The [deployment build script](../examples/deployment/build.rs) uses the same
 [components](../examples/deployment/src/components.rs) and [topology](../examples/deployment/topology.rs)
-as the [hosted test](../boomerang/tests/deployment.rs).
+as the [hosted example](../boomerang/examples/deployment.rs).
 The [standalone fixture](tests/fixtures/runtime) checks generated bindings and native input.

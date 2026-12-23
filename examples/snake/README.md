@@ -23,6 +23,26 @@ The Cargo-native standalone keyboard demo displays arrow keys:
 cargo run -p snake-keyboard-app
 ```
 
+## Diagnostics
+
+Snake uses the [shared diagnostics options](../../boomerang_util/README.md#shared-diagnostics).
+The deployment runner controls native pacing and both Enclaves.
+Redirect stderr to keep trace output off the game display.
+
+```sh
+cargo run -q -p snake-app -- --trace 2>snake.log
+cargo run -q -p snake-app -- --bounded-trace=256 2>snake.jsonl
+```
+
+Enable the `telemetry` feature to send snapshots to the monitor.
+Use a new 32-digit hexadecimal run ID for each game.
+
+```sh
+cargo run -p snake-app --features telemetry -- \
+  --telemetry-endpoint 127.0.0.1:9000 \
+  --telemetry-run-id 0123456789abcdef0123456789abcdef
+```
+
 The native telemetry demo requires [zellij](https://zellij.dev/):
 
 ```sh

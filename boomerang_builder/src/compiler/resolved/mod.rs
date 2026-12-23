@@ -4,8 +4,8 @@
 //! Component selections retain identities instead of descriptor copies.
 //! Resolution accepts owned or borrowed application inputs.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Deref;
 
 use super::{
     local::{OwnedLocalSchedule, PortableOptions},
@@ -203,6 +203,23 @@ pub enum ResolveError {
 pub struct ImplementationBindings(BTreeMap<ComponentInstanceId, ImplementationBinding>);
 
 impl ImplementationBindings {
+    /// Report the first duplicate in stable component order.
+    fn canonical(
+        bindings: impl IntoIterator<Item = ImplementationBinding>,
+    ) -> Result<Self, ResolveError> {
+        let mut canonical = ImplementationBindings::default();
+        let mut duplicates = BTreeSet::new();
+        for binding in bindings {
+            if let Err(duplicate) = canonical.insert(binding) {
+                duplicates.insert(duplicate.component().clone());
+            }
+        }
+        if let Some(component) = duplicates.into_iter().next() {
+            return Err(ResolveError::DuplicateComponentBinding { component });
+        }
+        Ok(canonical)
+    }
+
     /// Insert one selection. Return the rejected binding if the component already has one.
     pub fn insert(&mut self, binding: ImplementationBinding) -> Result<(), ImplementationBinding> {
         match self.0.entry(binding.component().clone()) {
@@ -220,6 +237,68 @@ impl ImplementationBindings {
     }
 }
 
+/// Resolution only reads its inputs. Neither variant needs a clone operation.
+#[derive(Debug, Eq)]
+enum Input<'a, T> {
+    /// Keep the value for the lifetime of this resolution.
+    Owned(T),
+    /// Read a value held by the caller.
+    Borrowed(&'a T),
+}
+
+impl<T: PartialEq> PartialEq for Input<'_, T> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+
+impl<T> Deref for Input<'_, T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        match self {
+            Self::Owned(value) => value,
+            Self::Borrowed(value) => value,
+        }
+    }
+}
+
+/// Local compilation preserves registration order in the caller's selection list.
+#[derive(Debug, Eq)]
+enum Selections<'a> {
+    /// An existing canonical selection table.
+    Canonical(Input<'a, ImplementationBindings>),
+    /// Temporary index over the original bindings.
+    Local(BTreeMap<&'a ComponentInstanceId, &'a ImplementationBinding>),
+}
+
+impl PartialEq for Selections<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.iter().eq(other.iter())
+    }
+}
+
+impl Selections<'_> {
+    /// Find the binding for one component.
+    fn get(&self, component: &ComponentInstanceId) -> Option<&ImplementationBinding> {
+        match self {
+            Self::Canonical(table) => table.0.get(component),
+            Self::Local(index) => index.get(component).copied(),
+        }
+    }
+
+    /// Visit all bindings in stable component order.
+    fn iter(&self) -> impl Iterator<Item = &ImplementationBinding> {
+        let (canonical, local) = match self {
+            Self::Canonical(table) => (Some(table), None),
+            Self::Local(index) => (None, Some(index)),
+        };
+        canonical
+            .into_iter()
+            .flat_map(|t| t.iter())
+            .chain(local.into_iter().flat_map(|i| i.values().copied()))
+    }
+}
+
 /// A resolved deployment that owns all application inputs.
 pub type ResolvedDeployment = DeploymentResolution<'static>;
 
@@ -227,11 +306,11 @@ pub type ResolvedDeployment = DeploymentResolution<'static>;
 #[derive(Debug, Eq, PartialEq)]
 pub struct DeploymentResolution<'app> {
     /// Target-neutral application structure.
-    topology: Cow<'app, ApplicationTopology>,
+    topology: Input<'app, ApplicationTopology>,
     /// Canonical descriptors, stored once per implementation identity.
-    catalog: Cow<'app, ImplementationCatalog>,
+    catalog: Input<'app, ImplementationCatalog>,
     /// Component implementation selections in stable component order.
-    bindings: Cow<'app, ImplementationBindings>,
+    bindings: Selections<'app>,
     /// Placement ownership in stable group order.
     placements: BTreeMap<PlacementGroupId, PlacementAssignment>,
     /// Federate configurations in stable identity order.
@@ -250,21 +329,11 @@ impl ResolvedDeployment {
         bindings: impl IntoIterator<Item = ImplementationBinding>,
         target: super::TargetTriple,
     ) -> Result<Self, ResolveError> {
-        let (topology, plan) = super::DeploymentBuilder::local(graph)?.into_parts();
-        let host = FederateConfig::new(
-            FederateId::new("host")?,
+        Self::resolve_local(
+            graph,
+            Input::Owned(catalog),
+            Selections::Canonical(Input::Owned(ImplementationBindings::canonical(bindings)?)),
             target,
-            super::RuntimeBackendId::new("next")?,
-            boomerang_runtime_types::image::RecoveryPolicy::FailStop,
-        );
-        Self::new(
-            topology,
-            catalog,
-            bindings,
-            plan.placements,
-            [host],
-            CoordinationSelection::Local,
-            [],
         )
     }
 
@@ -278,20 +347,11 @@ impl ResolvedDeployment {
         coordination: CoordinationSelection,
         boundary_bindings: impl IntoIterator<Item = BoundaryBinding>,
     ) -> Result<Self, ResolveError> {
-        let mut canonical = ImplementationBindings::default();
-        let mut duplicates = BTreeSet::new();
-        for binding in bindings {
-            if let Err(duplicate) = canonical.insert(binding) {
-                duplicates.insert(duplicate.component().clone());
-            }
-        }
-        if let Some(component) = duplicates.into_iter().next() {
-            return Err(ResolveError::DuplicateComponentBinding { component });
-        }
+        let canonical = ImplementationBindings::canonical(bindings)?;
         Self::resolve(
-            Cow::Owned(topology),
-            Cow::Owned(catalog),
-            Cow::Owned(canonical),
+            Input::Owned(topology),
+            Input::Owned(catalog),
+            Selections::Canonical(Input::Owned(canonical)),
             placements,
             federates,
             coordination,
@@ -301,6 +361,59 @@ impl ResolvedDeployment {
 }
 
 impl<'app> DeploymentResolution<'app> {
+    /// Resolve a local program without copying the catalog or the selected implementations.
+    pub fn local_borrowed(
+        graph: &ApplicationTopology,
+        catalog: &'app ImplementationCatalog,
+        bindings: &'app [ImplementationBinding],
+        target: super::TargetTriple,
+    ) -> Result<Self, ResolveError> {
+        let mut index = BTreeMap::new();
+        let mut duplicate = None;
+        for binding in bindings {
+            let id = binding.component();
+            if index.insert(id, binding).is_some() {
+                duplicate = Some(duplicate.map_or(id, |first| std::cmp::min(first, id)));
+            }
+        }
+        if let Some(id) = duplicate {
+            return Err(ResolveError::DuplicateComponentBinding {
+                component: id.clone(),
+            });
+        }
+        Self::resolve_local(
+            graph,
+            Input::Borrowed(catalog),
+            Selections::Local(index),
+            target,
+        )
+    }
+
+    /// Use the same placement and host policy for either input lifetime.
+    fn resolve_local(
+        graph: &ApplicationTopology,
+        catalog: Input<'app, ImplementationCatalog>,
+        bindings: Selections<'app>,
+        target: super::TargetTriple,
+    ) -> Result<Self, ResolveError> {
+        let (topology, plan) = super::DeploymentBuilder::local(graph)?.into_parts();
+        let host = FederateConfig::new(
+            FederateId::new("host")?,
+            target,
+            super::RuntimeBackendId::new("next")?,
+            boomerang_runtime_types::image::RecoveryPolicy::FailStop,
+        );
+        Self::resolve(
+            Input::Owned(topology),
+            catalog,
+            bindings,
+            plan.placements,
+            [host],
+            CoordinationSelection::Local,
+            [],
+        )
+    }
+
     /// Consumes this resolved deployment to produce validated, canonical, immutable compiled images.
     pub fn lower(self) -> Result<OwnedCompiledDeployment, CompileError> {
         super::lower::lower(&self)
@@ -331,9 +444,9 @@ impl<'app> DeploymentResolution<'app> {
         boundary_bindings: impl IntoIterator<Item = BoundaryBinding>,
     ) -> Result<Self, ResolveError> {
         Self::resolve(
-            Cow::Borrowed(topology),
-            Cow::Borrowed(catalog),
-            Cow::Borrowed(bindings),
+            Input::Borrowed(topology),
+            Input::Borrowed(catalog),
+            Selections::Canonical(Input::Borrowed(bindings)),
             placements,
             federates,
             coordination,
@@ -343,9 +456,9 @@ impl<'app> DeploymentResolution<'app> {
 
     /// Validate both ownership modes with the same ordering and duplicate diagnostics.
     fn resolve(
-        topology: Cow<'app, ApplicationTopology>,
-        catalog: Cow<'app, ImplementationCatalog>,
-        bindings: Cow<'app, ImplementationBindings>,
+        topology: Input<'app, ApplicationTopology>,
+        catalog: Input<'app, ImplementationCatalog>,
+        bindings: Selections<'app>,
         placements: impl IntoIterator<Item = PlacementAssignment>,
         federates: impl IntoIterator<Item = FederateConfig>,
         coordination: CoordinationSelection,
@@ -405,7 +518,7 @@ impl<'app> DeploymentResolution<'app> {
             }
         }
         for (component_id, component) in topology.components() {
-            let binding = bindings.0.get(component_id).ok_or_else(|| {
+            let binding = bindings.get(component_id).ok_or_else(|| {
                 ResolveError::MissingComponentBinding {
                     component: component_id.clone(),
                 }
@@ -517,7 +630,7 @@ impl<'app> DeploymentResolution<'app> {
 
     /// Looks up the selected implementation for a component.
     pub fn binding(&self, component: &ComponentInstanceId) -> Option<&ImplementationBinding> {
-        self.bindings.0.get(component)
+        self.bindings.get(component)
     }
 
     /// Iterates placement assignments in stable group order.

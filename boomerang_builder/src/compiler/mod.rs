@@ -1,41 +1,39 @@
-//! Target-neutral application compiler models.
+//! Validate an application topology and compile its deployment into scheduler tables.
 //!
-//! # Ownership
+//! # From declarations to execution
 //!
-//! This module owns topology authoring, implementation resolution, federation analysis, lowering,
-//! and host-owned image storage. Component descriptors share this crate's canonical identity types.
-//! Semantic resolution and lowering must remain independent of Rust source emission and Cargo
-//! publication. Keep target Rust export paths outside these semantic models.
+//! 1. Resolve each [`ReactorDeclaration`] into a [`ConfiguredComponent`].
+//!    Several instances can share a component descriptor.
+//! 2. Use [`DeploymentBuilder`] to assign instances in an [`ApplicationTopology`]
+//!    to Enclaves and Federates.
+//! 3. Resolve the implementation selections, placements, and boundary policies.
+//!    [`DeploymentResolution`] can borrow application data. [`ResolvedDeployment`] owns it.
+//! 4. Choose a compilation method. Both methods consume the resolution.
 //!
-//! [`crate::Assembly::application_topology`] adapts hosted assembly records into these models.
-//! Preserve the hosted assembly API without introducing assembly keys into compiler identities.
+//! [`DeploymentResolution::lower`] produces an [`OwnedCompiledDeployment`].
+//! [`DeploymentResolution::lower_portable`] also applies reaction policies and produces
+//! a [`local::OwnedLocalSchedule`] for each Enclave in image order.
 //!
-//! `boomerang_codegen` owns Rust source emission and the target export-path table. Its optional
-//! `cargo-build` adapter owns Cargo input tracking and generated-source publication.
-//! [`boomerang_runtime::image`] owns the target schema consumed by generated Rust.
-//! Host storage must lend borrowed image views without transferring its allocations into target
-//! static storage.
+//! # Stable identities and runtime indices
 //!
-//! # Representation boundary
+//! Use stable identities for configuration and diagnostics. For example, a bank index
+//! and a field name form separate segments in a [`StablePath`].
 //!
-//! Semantic compiler data—topology, deployment selections, resolution, and analysis—uses stable
-//! typed identities. Those models do not retain runtime table keys, dense-key spans, or packed
-//! slice coordinates. Stable identities remain meaningful across compiler runs and at diagnostic,
-//! configuration, and interchange boundaries.
+//! ```
+//! use boomerang_builder::compiler::{ComponentInstanceId, ReactorDeclaration};
 //!
-//! [`ResolvedDeployment::lower`](crate::compiler::ResolvedDeployment::lower) is the one-way
-//! transition into the runtime image domain:
-//!
-//! ```text
-//! ApplicationTopology + deployment selections
-//!                    -> ResolvedDeployment
-//! ResolvedDeployment::lower()
-//!                    -> OwnedCompiledDeployment
+//! let sensor = ReactorDeclaration::instance_id("plant/sensors[2]")?;
+//! assert_eq!(sensor.to_string(), "plant/sensors/#b2");
+//! assert_eq!(ComponentInstanceId::new(sensor.to_string())?, sensor);
+//! # Ok::<(), boomerang_builder::compiler::InvalidStableId>(())
 //! ```
 //!
-//! Lowering may temporarily map stable identities to runtime keys while resolving references, but
-//! that state is private to image materialization. It must not leak back into semantic models.
-#![deny(missing_docs)]
+//! Compilation assigns dense indices for the tables in each image.
+//! Use each index only with its own image. The host owns the table storage
+//! and lends views that implement the [`boomerang_runtime_types::image`] schema.
+//!
+//! `boomerang_codegen` supplies the target Rust paths and emits the application source.
+//! Its `cargo-build` feature tracks Cargo inputs and publishes the generated files.
 
 mod authoring;
 mod compiled;
@@ -43,25 +41,39 @@ mod coordination;
 mod debug;
 /// Explicit deployment selections supplied to the compiler.
 mod deployment;
+mod diagram;
+mod placement_builder;
+pub use placement_builder::{
+    DeploymentBuilder, DeploymentPlan, Destination, EnclaveHandle, FederateHandle,
+};
 /// Backend-neutral federation graph analysis.
 pub mod federation;
-mod from_assembly;
+/// Signed duration used by compiler timing declarations.
+pub use time::Duration as SignedDuration;
 mod identity;
+/// Scheduling policies, resource limits, and activation tables for one Enclave.
+pub mod local;
 mod lower;
 mod model;
 mod packed;
 /// Canonical implementation and placement resolution.
 mod resolved;
 
+// The facade uses this transaction across the crate boundary. Application code
+// declares components through boomerang::TopologyBuilder.
+#[doc(hidden)]
+pub use authoring::TopologyDraft;
 pub use authoring::{
-    ComponentDefinition, ComponentTopology, TopologyAuthoringError, TopologyBuilder,
-    TopologyEnclave, TopologyInput, TopologyOutput,
+    ArgumentBinding, ComponentDefinition, ComponentPorts, ComponentTopology, ComponentTree,
+    ConfiguredComponent, DeclarationError, Instance, PayloadSchema, ReactionArgument,
+    ReactionDeclaration, ReactionTrigger, ReactorDeclaration, ReactorField, TopologyAuthoringError,
+    TopologyEnclave, TopologyIdentity, TopologyInput, TopologyOutput,
 };
 pub use compiled::{
-    direct_binding_symbol, BoundaryEndpointContract, CompiledDeploymentValidationError,
-    FederateSlice, GlobalFederationImage, OwnedCompiledDeployment, OwnedEnclaveImage,
-    OwnedFederateImage, RequiredBinding, RequiredBindings, ResolvedInitializerAction,
-    ResolvedInitializerCapabilities,
+    direct_binding_symbol, BoundaryEndpointContract, CallbackArgument,
+    CompiledDeploymentValidationError, FederateSlice, GlobalFederationImage,
+    OwnedCompiledDeployment, OwnedEnclaveImage, OwnedFederateImage, OwnedRouteImage,
+    RequiredBinding, RequiredBindings, ResolvedInitializerAction, ResolvedInitializerCapabilities,
 };
 pub use coordination::{CoordinationProjectionError, OwnedCoordinationProjection, OwnedRtiImage};
 pub use deployment::{
@@ -74,15 +86,17 @@ pub use identity::{
     PlacementGroupId, PortId, ReactionId, ReactorId, RuntimeBackendId, StableEnclaveId, StablePath,
     StablePathSegment, StableText, TargetTriple, TransportCapabilityId,
 };
-pub use lower::CompileError;
+pub use lower::{CompileError, LocalProgram, PrecedenceCause, ReactionPrecedence};
+pub(crate) use model::ApplicationTopologyBuilder;
 pub use model::{
-    Action, ActionKind, ApplicationTopology, ApplicationTopologyBuilder, BankMember,
-    ComponentInstance, Connection, ConnectionSemantics, Enclave, InvalidBankMember, Mode,
-    ModeTransition, ModeTransitionKind, PlacementGroup, Port, PortDirection, Reaction,
-    ReactionOptions, ReactionRelation, ReactionRelationFlags, ReactionRelationTarget, Reactor,
-    TopologyBuildError,
+    Action, ActionKind, ApplicationTopology, BankMember, ComponentInstance, Connection,
+    ConnectionSemantics, Enclave, InvalidBankMember, Mode, ModeTransition, ModeTransitionKind,
+    PlacementGroup, Port, PortDirection, Reaction, ReactionOptions, ReactionRelation,
+    ReactionRelationFlags, ReactionRelationTarget, Reactor, ReactorPlacement, TopologyBuildError,
 };
-pub use resolved::{ResolveError, ResolvedDeployment};
+pub use resolved::{
+    DeploymentResolution, ImplementationBindings, PlacementPlan, ResolveError, ResolvedDeployment,
+};
 
 #[cfg(test)]
 mod tests {

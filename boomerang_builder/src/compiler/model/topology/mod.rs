@@ -3,6 +3,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fmt,
+    sync::Arc,
 };
 
 use super::{
@@ -17,6 +18,7 @@ use super::{
     reactor::{Reactor, ReactorPlacement},
     BankMember,
 };
+use crate::compiler::{authoring::DeclarationId, TopologyAuthoringError, TopologyIdentity};
 use crate::compiler::{
     debug, diagram, resolved, ActionId, ApplicationId, BoundaryId, ComponentInstanceId, FederateId,
     InvalidStableId, ModeId, PlacementGroupId, PlacementPlan, PortId, ReactionId, ReactorId,
@@ -27,6 +29,9 @@ use petgraph::prelude::DiGraphMap;
 /// Reports an invalid declaration or cross-entity structural reference.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum TopologyBuildError {
+    /// The process or draft exhausted its supply of unique handle identities.
+    #[error("topology handle identity exhausted")]
+    IdentityExhausted,
     /// A stable identity was declared more than once for an entity category.
     #[error("duplicate {kind} identity '{id}'")]
     DuplicateIdentity {
@@ -94,18 +99,20 @@ pub enum TopologyBuildError {
 }
 
 /// Stages structural declarations by stable identity before validation.
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 pub struct ApplicationTopologyBuilder {
     /// Stable identity of the application being assembled.
     application_id: ApplicationId,
+    /// A callback can swap raw builders. Keep its records unauthorized until it returns.
+    pending: Option<DeclarationId>,
     /// Components ordered by stable identity.
     components: BTreeMap<ComponentInstanceId, ComponentInstance>,
     /// Reactors ordered by stable identity.
     reactors: BTreeMap<ReactorId, Reactor>,
     /// Actions ordered by stable identity.
     actions: BTreeMap<ActionId, Action>,
-    /// Ports ordered by stable identity.
-    ports: BTreeMap<PortId, Port>,
+    /// Keep the issuing declaration with each typed port until the graph freezes.
+    ports: BTreeMap<PortId, DraftPort>,
     /// Reactions ordered by stable identity.
     reactions: BTreeMap<ReactionId, Reaction>,
     /// Connections ordered by stable identity.
@@ -120,19 +127,28 @@ pub struct ApplicationTopologyBuilder {
     placement_groups: BTreeMap<PlacementGroupId, PlacementGroup>,
 }
 
+/// Raw compiler records have no typed handle. Only typed declarations can authorize connections.
+#[derive(Debug)]
+struct DraftPort {
+    /// Structural information retained by the frozen graph.
+    port: Port,
+    /// Origin of the handle issued during authoring.
+    declaration: Option<DeclarationId>,
+}
+
 /// Insert a declaration or report its duplicate stable identity.
 macro_rules! insert_unique {
     ($map:expr, $id:expr, $value:expr, $kind:literal) => {{
         let id = $id;
-        match $map.entry(id.clone()) {
+        match $map.entry(id) {
             std::collections::btree_map::Entry::Vacant(entry) => {
                 entry.insert($value);
                 Ok(())
             }
-            std::collections::btree_map::Entry::Occupied(_) => {
+            std::collections::btree_map::Entry::Occupied(entry) => {
                 Err(TopologyBuildError::DuplicateIdentity {
                     kind: $kind,
-                    id: id.to_string(),
+                    id: entry.key().to_string(),
                 })
             }
         }
@@ -142,8 +158,19 @@ macro_rules! insert_unique {
 impl ApplicationTopologyBuilder {
     /// Creates an empty topology builder.
     pub(crate) fn new(application_id: impl Into<Box<str>>) -> Result<Self, InvalidStableId> {
-        Ok(Self {
-            application_id: ApplicationId::new(application_id)?,
+        Ok(Self::empty(ApplicationId::new(application_id)?))
+    }
+
+    /// Start a set of additions without copying any existing records.
+    pub(in crate::compiler) fn additions(&self) -> Self {
+        Self::empty(self.application_id.clone())
+    }
+
+    /// Allocate tables only when the first record of each kind arrives.
+    fn empty(application_id: ApplicationId) -> Self {
+        Self {
+            application_id,
+            pending: None,
             components: BTreeMap::new(),
             reactors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -154,7 +181,49 @@ impl ApplicationTopologyBuilder {
             membership: BTreeMap::new(),
             enclaves: BTreeMap::new(),
             placement_groups: BTreeMap::new(),
-        })
+        }
+    }
+
+    /// Reject conflicts before projection. Move only new records after projection succeeds.
+    pub(in crate::compiler) fn commit<T, E: From<TopologyBuildError>>(
+        &mut self,
+        additions: Self,
+        project: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        // Check every table before changing any of them. Extending by insertion avoids
+        // a scan over the entire existing graph for each small transaction.
+        macro_rules! merge {
+            ($($table:ident => $kind:literal),+ $(,)?) => {{
+                $(
+                    if let Some(id) = additions.$table.keys().find(|id| self.$table.contains_key(*id)) {
+                        return Err(TopologyBuildError::DuplicateIdentity {
+                            kind: $kind,
+                            id: id.to_string(),
+                        }.into());
+                    }
+                )+
+                let result = project()?;
+                $(self.$table.extend(additions.$table);)+
+                Ok(result)
+            }};
+        }
+        merge! {
+            components => "component",
+            reactors => "reactor",
+            actions => "action",
+            ports => "port",
+            reactions => "reaction",
+            connections => "connection",
+            modes => "mode",
+            membership => "reactor placement",
+            enclaves => "enclave",
+            placement_groups => "placement group",
+        }
+    }
+
+    /// Reject duplicate component paths before user code can issue handles.
+    pub(in crate::compiler) fn contains_component(&self, id: &ComponentInstanceId) -> bool {
+        self.components.contains_key(id)
     }
 
     /// Stages one component declaration.
@@ -239,7 +308,52 @@ impl ApplicationTopologyBuilder {
             declaration_position,
             mode,
         };
-        insert_unique!(self.ports, id, port, "port")
+        insert_unique!(
+            self.ports,
+            id,
+            DraftPort {
+                port,
+                declaration: None
+            },
+            "port"
+        )
+    }
+
+    /// Bind this set of records to the callback that must return it.
+    pub(in crate::compiler) fn declare<T>(
+        &mut self,
+        id: DeclarationId,
+        callback: impl FnOnce(&mut Self) -> Result<T, TopologyAuthoringError>,
+    ) -> Result<T, TopologyAuthoringError> {
+        self.pending = Some(id);
+        let result = callback(self)?;
+        if self.pending != Some(id) {
+            return Err(TopologyAuthoringError::ForeignHandle);
+        }
+        self.pending = None;
+        Ok(result)
+    }
+
+    /// Associate a newly declared port with the attempt that issued its handle.
+    pub(in crate::compiler) fn bind_port(
+        &mut self,
+        id: &PortId,
+        declaration: DeclarationId,
+    ) -> Result<(), TopologyAuthoringError> {
+        if self.pending != Some(declaration) {
+            return Err(TopologyAuthoringError::ForeignHandle);
+        }
+        self.ports
+            .get_mut(id)
+            .expect("newly inserted port")
+            .declaration = Some(declaration);
+        Ok(())
+    }
+
+    /// Verify the draft and generation together, even if a retry uses the same path.
+    pub(in crate::compiler) fn accepts(&self, id: &PortId, declaration: DeclarationId) -> bool {
+        self.pending.is_none()
+            && self.ports.get(id).and_then(|p| p.declaration) == Some(declaration)
     }
 
     /// Stages one reaction declaration.
@@ -319,22 +433,37 @@ impl ApplicationTopologyBuilder {
         insert_unique!(self.placement_groups, id, group, "placement group")
     }
 
-    /// Validates and freezes the target-neutral topology.
-    pub(crate) fn finish(mut self) -> Result<ApplicationTopology, TopologyBuildError> {
-        validation::validate_topology(&self)?;
+    /// Freeze raw compiler fixtures that have no draft handles.
+    #[cfg(test)]
+    pub(crate) fn finish(self) -> Result<ApplicationTopology, TopologyBuildError> {
+        self.finish_with_identity(TopologyIdentity::allocate()?)
+    }
+
+    /// Drop draft generations before validation and structural comparison.
+    pub(in crate::compiler) fn finish_with_identity(
+        mut self,
+        owner: TopologyIdentity,
+    ) -> Result<ApplicationTopology, TopologyBuildError> {
+        let ports = std::mem::take(&mut self.ports)
+            .into_iter()
+            .map(|(id, draft)| (id, draft.port))
+            .collect();
+        validation::validate_topology(&self, &ports)?;
         for reaction in self.reactions.values_mut() {
             reaction.canonicalize();
         }
         Ok(ApplicationTopology {
-            application_id: self.application_id,
-            components: self.components,
-            reactors: self.reactors,
-            actions: self.actions,
-            ports: self.ports,
-            reactions: self.reactions,
-            connections: self.connections,
-            modes: self.modes,
-            owner: Default::default(),
+            declarations: Arc::new(Declarations {
+                application_id: self.application_id,
+                components: self.components,
+                reactors: self.reactors,
+                actions: self.actions,
+                ports,
+                reactions: self.reactions,
+                connections: self.connections,
+                modes: self.modes,
+            }),
+            owner,
             membership: self.membership,
             enclaves: self.enclaves,
             placement_groups: self.placement_groups,
@@ -345,10 +474,34 @@ impl ApplicationTopologyBuilder {
 mod validation;
 
 /// Immutable target-neutral logical application structure.
-#[derive(Clone, Eq, PartialEq)]
 pub struct ApplicationTopology {
-    /// Shared token for handles from the original topology draft.
-    pub(in crate::compiler) owner: std::sync::Arc<()>,
+    /// Process-local handle origin, independent of structural equality.
+    pub(in crate::compiler) owner: TopologyIdentity,
+    /// All placements use the same immutable declarations.
+    declarations: Arc<Declarations>,
+    /// Deployment membership, empty for an unplaced graph.
+    membership: BTreeMap<ReactorId, ReactorPlacement>,
+    /// Enclaves keyed by stable identity.
+    enclaves: BTreeMap<StableEnclaveId, Enclave>,
+    /// Placement groups keyed by stable identity.
+    placement_groups: BTreeMap<PlacementGroupId, PlacementGroup>,
+}
+
+// Equivalent graphs can reuse a schedule. Handle checks still require the original draft.
+impl PartialEq for ApplicationTopology {
+    fn eq(&self, other: &Self) -> bool {
+        self.declarations == other.declarations
+            && self.membership == other.membership
+            && self.enclaves == other.enclaves
+            && self.placement_groups == other.placement_groups
+    }
+}
+
+impl Eq for ApplicationTopology {}
+
+/// Target-neutral records shared by independent deployment plans.
+#[derive(Eq, PartialEq)]
+struct Declarations {
     /// Stable application identity.
     application_id: ApplicationId,
     /// Components keyed by stable identity.
@@ -365,30 +518,29 @@ pub struct ApplicationTopology {
     connections: BTreeMap<BoundaryId, Connection>,
     /// Modes keyed by stable identity.
     modes: BTreeMap<ModeId, Mode>,
-    /// Deployment membership, empty for an unplaced graph.
-    membership: BTreeMap<ReactorId, ReactorPlacement>,
-    /// Enclaves keyed by stable identity.
-    enclaves: BTreeMap<StableEnclaveId, Enclave>,
-    /// Placement groups keyed by stable identity.
-    placement_groups: BTreeMap<PlacementGroupId, PlacementGroup>,
 }
 
 /// Expose read access to the frozen declaration tables.
 macro_rules! accessors {
-    ($iter:ident, $get:ident, $field:ident, $id:ty, $item:ty) => {
+    ($iter:ident, $get:ident, $field:ident $( . $child:ident )?, $id:ty, $item:ty) => {
         /// Iterates records in canonical stable-identity order.
         pub fn $iter(&self) -> impl Iterator<Item = (&$id, &$item)> {
-            self.$field.iter()
+            self.$field$(.$child)?.iter()
         }
 
         /// Looks up a record by stable identity.
         pub fn $get(&self, id: &$id) -> Option<&$item> {
-            self.$field.get(id)
+            self.$field$(.$child)?.get(id)
         }
     };
 }
 
 impl ApplicationTopology {
+    /// Keep the origin of instance handles independently of the declarations.
+    pub fn identity(&self) -> crate::compiler::TopologyIdentity {
+        self.owner
+    }
+
     /// Returns stable reactor ranges grouped by explicit typed bank segments.
     ///
     /// Scalar declarations have no last identity. Bank declarations return their canonical first
@@ -437,13 +589,19 @@ impl ApplicationTopology {
         self.membership.get(id)
     }
 
-    /// Build a topology copy with enclave assignments for each component.
+    /// Share declarations and apply assignments to independent placement tables.
     pub(in crate::compiler) fn placed(
         &self,
         assignments: &BTreeMap<ComponentInstanceId, StableEnclaveId>,
     ) -> Result<Self, TopologyBuildError> {
-        let mut graph = self.clone();
-        for (id, reactor) in &self.reactors {
+        let mut graph = Self {
+            owner: self.owner,
+            declarations: Arc::clone(&self.declarations),
+            membership: self.membership.clone(),
+            enclaves: self.enclaves.clone(),
+            placement_groups: self.placement_groups.clone(),
+        };
+        for (id, reactor) in &self.declarations.reactors {
             let enclave =
                 validation::require(assignments, &reactor.component, id, "component placement")?;
             let group = PlacementGroupId::from_path(enclave.path().clone());
@@ -472,35 +630,47 @@ impl ApplicationTopology {
             }
         }
         validation::validate_layout(
-            &graph.reactors,
+            &graph.declarations.reactors,
             &graph.membership,
             &graph.enclaves,
             &graph.placement_groups,
-            &graph.reactions,
-            &graph.actions,
-            &graph.ports,
+            &graph.declarations.reactions,
+            &graph.declarations.actions,
+            &graph.declarations.ports,
         )?;
         Ok(graph)
     }
 
     /// Returns the application identity.
     pub fn application_id(&self) -> &ApplicationId {
-        &self.application_id
+        &self.declarations.application_id
     }
 
     accessors!(
         components,
         component,
-        components,
+        declarations.components,
         ComponentInstanceId,
         ComponentInstance
     );
-    accessors!(reactors, reactor, reactors, ReactorId, Reactor);
-    accessors!(actions, action, actions, ActionId, Action);
-    accessors!(ports, port, ports, PortId, Port);
-    accessors!(reactions, reaction, reactions, ReactionId, Reaction);
-    accessors!(connections, connection, connections, BoundaryId, Connection);
-    accessors!(modes, mode, modes, ModeId, Mode);
+    accessors!(reactors, reactor, declarations.reactors, ReactorId, Reactor);
+    accessors!(actions, action, declarations.actions, ActionId, Action);
+    accessors!(ports, port, declarations.ports, PortId, Port);
+    accessors!(
+        reactions,
+        reaction,
+        declarations.reactions,
+        ReactionId,
+        Reaction
+    );
+    accessors!(
+        connections,
+        connection,
+        declarations.connections,
+        BoundaryId,
+        Connection
+    );
+    accessors!(modes, mode, declarations.modes, ModeId, Mode);
     accessors!(enclaves, enclave, enclaves, StableEnclaveId, Enclave);
     accessors!(
         placement_groups,

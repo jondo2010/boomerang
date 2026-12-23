@@ -210,20 +210,21 @@ fn invalid_modal(entity: &impl fmt::Display, reason: impl Into<String>) -> Topol
 /// Check references and structural constraints across topology tables.
 pub(super) fn validate_topology(
     builder: &ApplicationTopologyBuilder,
+    ports: &BTreeMap<PortId, Port>,
 ) -> Result<(), TopologyBuildError> {
     validate_components(&builder.components, &builder.reactors)?;
     validate_modes(&builder.modes, &builder.reactors)?;
     validate_placement_groups(&builder.placement_groups)?;
     validate_reactors(&builder.reactors, &builder.components, &builder.modes)?;
     validate_actions(&builder.actions, &builder.reactors, &builder.modes)?;
-    validate_ports(&builder.ports, &builder.reactors, &builder.modes)?;
-    validate_connections(&builder.connections, &builder.ports, &builder.reactors)?;
+    validate_ports(ports, &builder.reactors, &builder.modes)?;
+    validate_connections(&builder.connections, ports, &builder.reactors)?;
 
     validate_reactions(
         &builder.reactions,
         &builder.reactors,
         &builder.actions,
-        &builder.ports,
+        ports,
         &builder.modes,
     )?;
     validate_layout(
@@ -233,7 +234,7 @@ pub(super) fn validate_topology(
         &builder.placement_groups,
         &builder.reactions,
         &builder.actions,
-        &builder.ports,
+        ports,
     )
 }
 

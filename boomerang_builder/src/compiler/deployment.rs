@@ -12,9 +12,9 @@ use std::collections::BTreeMap;
 
 use super::{
     BoundaryId, CodecCapabilityId, ComponentInstanceId, FederateId, ImplementationId,
-    PlacementGroupId, RuntimeBackendId, TargetTriple, TransportCapabilityId,
+    PlacementGroupId, ResolveError, RuntimeBackendId, TargetTriple, TransportCapabilityId,
 };
-use crate::runtime::image::{
+use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, CodecPolicy, RecoveryPolicy, SecurityPolicy, TimingPolicy,
     TransportPolicy,
 };
@@ -32,6 +32,11 @@ pub struct ImplementationBinding {
     component: ComponentInstanceId,
     /// Stable identity of the selected implementation.
     implementation: ImplementationId,
+    /// Exact configured export. Unconfigured bindings use the catalog descriptor.
+    pub(super) configured: Option<(
+        std::sync::Arc<super::ReactorDeclaration>,
+        crate::DescriptorBounds,
+    )>,
 }
 
 impl ImplementationBinding {
@@ -40,6 +45,7 @@ impl ImplementationBinding {
         Self {
             component,
             implementation,
+            configured: None,
         }
     }
 
@@ -154,6 +160,26 @@ pub enum CoordinationSelection {
     },
 }
 
+impl CoordinationSelection {
+    /// Check that the selected coordination mode supports the resolved roster.
+    pub fn validate_federate_count(&self, federate_count: usize) -> Result<(), ResolveError> {
+        if federate_count == 0 {
+            return Err(ResolveError::NoFederates);
+        }
+        if !matches!(
+            (self, federate_count),
+            (CoordinationSelection::Local, 1) | (CoordinationSelection::Distributed { .. }, 2..)
+        ) {
+            return Err(ResolveError::InvalidCoordination {
+                federate_count,
+                coordination: self.clone(),
+            });
+        }
+
+        Ok(())
+    }
+}
+
 /// Optional identities that delimit an end-to-end physical response interval.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PhysicalBoundaryMetadata {
@@ -186,10 +212,15 @@ impl PhysicalBoundaryMetadata {
 /// Explicit policies selected for one cross-Federate boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct BoundaryPolicies {
+    /// Response to a failure at this boundary.
     failure: BoundaryFailurePolicy,
+    /// Transport choice for traffic between Federates.
     transport: TransportPolicy,
+    /// Encoding policy for payloads on this boundary.
     codec: CodecPolicy,
+    /// Timing constraints for delivery across the boundary.
     timing: TimingPolicy,
+    /// Protection policy for traffic across Federates.
     security: SecurityPolicy,
 }
 

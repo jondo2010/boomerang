@@ -1,6 +1,6 @@
 //! One-way materialization of resolved compiler semantics into owned runtime images.
 //!
-//! Lowering consumes [`ResolvedDeployment`], performs canonical stable-identity analysis and
+//! Lowering consumes [`super::ResolvedDeployment`], performs canonical stable-identity analysis and
 //! selection, and produces [`OwnedCompiledDeployment`]. Builders issue each table's typed dense
 //! keys while its shape is constructed; temporary stable-identity-to-key registries retain only
 //! those owner-issued keys. Complete host tables seal before publication, and runtime image
@@ -25,27 +25,32 @@ use super::{
         FederationDelay, FederationEdge,
     },
     identity::canonical_identity_text,
+    local::{
+        policy, OwnedLocalSchedule, PortableDeadline, PortableOptions, PortableReactionPolicy,
+    },
     packed::{PackedSliceBuilder, PackedSliceOverflow},
     ApplicationTopology, BoundaryId, ComponentInstanceId, CoordinationProjectionError,
-    GlobalFederationImage, ImplementationId, OwnedCompiledDeployment, OwnedCoordinationProjection,
-    OwnedEnclaveImage, OwnedFederateImage, PortId, Reaction, ReactionId, ReactorId,
-    RequiredBinding, RequiredBindings, ResolvedDeployment, ResolvedInitializerAction,
+    DeploymentResolution, GlobalFederationImage, ImplementationId, OwnedCompiledDeployment,
+    OwnedCoordinationProjection, OwnedEnclaveImage, OwnedFederateImage, PortId, Reaction,
+    ReactionId, ReactorId, RequiredBinding, RequiredBindings, ResolvedInitializerAction,
     ResolvedInitializerCapabilities, StableEnclaveId, StablePath,
 };
-use crate::{
-    descriptor::{ActionSlotId, DescriptorBound, PortSlotId, ReactionSlotId, ReactorSlotId},
-    runtime::image::{
-        ActionImage, ActionIndex, ActionSlotIndex, ActionTiming, BindingSlotIndex,
-        BoundaryFailurePolicy, EnclaveIndex, FederateIndex, LevelReactionImage,
-        LifecycleReactionImage, ModeImage, ModeIndex, PortImage, PortIndex, ReactionImage,
-        ReactionIndex, ReactorImage, ReactorIndex, RecoveryPolicy, RouteDirection, ScopeImage,
-        ScopeIndex, SecurityPolicy, StateSlotIndex, StorageBounds, TimerStartupImage, TimingDomain,
-        TimingPolicy,
-    },
+use crate::descriptor::{ActionSlotId, DescriptorBound, PortSlotId, ReactionSlotId, ReactorSlotId};
+use boomerang_runtime_types::image::{
+    ActionImage, ActionIndex, ActionSlotIndex, ActionTiming, BindingSlotIndex,
+    BoundaryFailurePolicy, EnclaveIndex, FederateIndex, LevelReactionImage, LifecycleReactionImage,
+    ModeImage, ModeIndex, PortImage, PortIndex, ReactionImage, ReactionIndex, ReactorImage,
+    ReactorIndex, RecoveryPolicy, RouteDirection, ScopeImage, ScopeIndex, SecurityPolicy,
+    StateSlotIndex, StorageBounds, TimerStartupImage, TimingDomain, TimingPolicy,
 };
 use std::collections::{BTreeMap, BTreeSet};
+use tinymap::TinyMap;
 
 mod enclave;
+mod program;
+pub use program::LocalProgram;
+mod schedule;
+pub use schedule::{PrecedenceCause, ReactionPrecedence};
 #[cfg(test)]
 mod tests;
 
@@ -114,12 +119,14 @@ pub enum CompileError {
         message: String,
     },
     /// Same-tag reaction dependencies contain a cycle.
-    #[error("reaction dependency cycle in Enclave {enclave}")]
+    #[error("reaction dependency cycle in Enclave {enclave}: {dependencies:?}")]
     ReactionCycle {
         /// Stable Enclave identity.
         enclave: StableEnclaveId,
         /// Canonically ordered stable identities blocked by the cycle.
         reactions: Box<[ReactionId]>,
+        /// Required edges inside cyclic components, including their static causes.
+        dependencies: Box<[ReactionPrecedence]>,
     },
     /// An implementation descriptor does not provide one root reactor slot.
     #[error(
@@ -202,7 +209,7 @@ struct DescriptorSlots<'a> {
 impl<'a> DescriptorSlots<'a> {
     /// Looks up the selected descriptor and its unique root reactor slot.
     fn for_component(
-        deployment: &'a ResolvedDeployment,
+        deployment: &'a DeploymentResolution<'_>,
         component: &'a ComponentInstanceId,
     ) -> Result<Self, CompileError> {
         let binding = deployment
@@ -211,6 +218,36 @@ impl<'a> DescriptorSlots<'a> {
         let descriptor = deployment
             .implementation(binding.implementation())
             .expect("resolved implementation exists");
+        let instance = deployment
+            .topology()
+            .component(component)
+            .expect("resolved component");
+        let matches = match &binding.configured {
+            Some((export, bounds)) => {
+                instance
+                    .declaration
+                    .as_ref()
+                    .is_some_and(|frozen| frozen.same_projection(export))
+                    && *bounds == descriptor.bounds()
+                    && descriptor
+                        .declaration
+                        .as_ref()
+                        .is_some_and(|canonical| canonical.compatible(export))
+            }
+            None => match (&instance.declaration, &descriptor.declaration) {
+                (None, None) => true,
+                (Some(frozen), Some(export)) => frozen.same_projection(export),
+                _ => false,
+            },
+        };
+        if !matches {
+            return Err(CompileError::InvalidDeployment {
+                message: format!(
+                    "reactor declaration for `{component}` differs from the selected export `{}`",
+                    binding.implementation()
+                ),
+            });
+        }
         let mut roots = descriptor
             .reactor_slots()
             .iter()
@@ -281,6 +318,7 @@ impl<'a> DescriptorSlots<'a> {
         bank: Option<super::BankMember>,
     ) -> Result<PortSlotId, CompileError> {
         let declaration = match bank {
+            Some(_) if self.descriptor.declaration.is_some() => logical.path().clone(),
             Some(_) => logical
                 .path()
                 .parent()
@@ -343,213 +381,345 @@ impl<'a> DescriptorSlots<'a> {
     }
 }
 
-impl ResolvedDeployment {
-    /// Consumes this resolved deployment to produce validated, canonical, immutable compiled images.
-    pub fn lower(self) -> Result<OwnedCompiledDeployment, CompileError> {
-        self.validate_policies()?;
-        let analysis = self.analyze()?;
-        let descriptor_slots = self
-            .bindings()
-            .map(|binding| {
-                let component = binding.component();
-                Ok((
-                    component.clone(),
-                    DescriptorSlots::for_component(&self, component)?,
-                ))
-            })
-            .collect::<Result<BTreeMap<_, _>, CompileError>>()?;
-        let mut federates = self.federates().collect::<Vec<_>>();
-        federates.sort_by_cached_key(|federate| canonical_identity_text(federate.id()));
-        let members = analysis.federation.members().to_vec().into_boxed_slice();
-        let federation_edges = analysis.federation.edges().to_vec().into_boxed_slice();
-        let topology = self.topology();
-        let boundary_contracts = analysis
-            .federation
-            .edges()
-            .iter()
-            .flat_map(|edge| {
-                let connection = topology
-                    .connection(edge.id())
-                    .expect("analyzed boundary exists");
-                [connection.source(), connection.target()].map(|endpoint| {
-                    let port = topology
-                        .port(endpoint)
-                        .expect("validated boundary port exists");
-                    let reactor = topology
-                        .reactor(port.reactor())
-                        .expect("validated boundary owner exists");
-                    BoundaryEndpointContract {
-                        boundary: edge.id().clone(),
-                        endpoint: endpoint.clone(),
-                        component: topology
-                            .component(reactor.component())
-                            .expect("validated component exists")
-                            .clone(),
-                    }
-                })
-            })
-            .collect();
-        let mut in_transit_capacities = BTreeMap::new();
-        let mut owned_federates: tinymap::HeapTinyMapBuilder<FederateIndex, _> =
-            tinymap::HeapTinyMapBuilder::heap();
-        let mut owned_enclaves: tinymap::HeapTinyMapBuilder<EnclaveIndex, _> =
-            tinymap::HeapTinyMapBuilder::heap();
-        for federate in federates {
-            let mut enclaves = self
-                .topology()
-                .enclaves()
-                .filter(|(_, enclave)| {
-                    let root = self
-                        .topology()
-                        .reactor(enclave.root())
-                        .expect("validated Enclave root exists");
-                    let group = root
-                        .placement_group()
-                        .expect("resolved Enclave root is placed");
-                    self.placement(group)
-                        .expect("resolved placement group is assigned")
-                        .federate()
-                        == federate.id()
-                })
-                .collect::<Vec<_>>();
-            sort_by_encoded_identity(&mut enclaves);
-            let enclaves = enclaves
-                .into_iter()
-                .map(|(id, _)| self.lower_enclave(id, &analysis, &descriptor_slots))
-                .collect::<Result<Vec<_>, _>>()?;
-            if matches!(
-                self.coordination(),
-                super::CoordinationSelection::Distributed {
-                    backend: super::CoordinationBackend::CentralRti,
-                }
-            ) {
-                let capacity = enclaves.iter().try_fold(0u32, |total, enclave| {
-                    total
-                        .checked_add(enclave.storage_bounds().event_capacity())
-                        .ok_or_else(|| {
-                            super::coordination::CoordinationProjectionError::InTransitCapacityOverflow {
-                                member: federate.id().clone(),
-                            }
-                        })
-                })?;
-                in_transit_capacities.insert(federate.id().clone(), capacity);
-            }
-            let enclave_span = owned_enclaves
-                .try_extend_exact(enclaves.into_iter())
-                .map_err(|error| CompileError::InvalidDeployment {
-                    message: format!("Enclave table {error}"),
-                })?;
-            owned_federates
-                .try_insert(OwnedFederateImage {
-                    id: federate.id().clone(),
-                    target: federate.target().clone(),
-                    runtime: federate.runtime().clone(),
-                    enclaves: enclave_span,
-                })
-                .map_err(|error| CompileError::InvalidDeployment {
-                    message: format!("Federate table {error}"),
-                })?;
-        }
-        OwnedCompiledDeployment::new(
-            GlobalFederationImage {
-                members,
-                edges: federation_edges,
-                boundary_contracts,
-            },
-            owned_federates.seal(),
-            owned_enclaves.seal(),
-            match self.coordination() {
-                super::CoordinationSelection::Local => OwnedCoordinationProjection::Local,
-                super::CoordinationSelection::Distributed {
-                    backend: super::CoordinationBackend::CentralRti,
-                } => OwnedCoordinationProjection::CentralRti(Box::new(project_central_rti(
-                    &analysis.federation,
-                    &self,
-                    &in_transit_capacities,
-                )?)),
-                super::CoordinationSelection::Distributed { .. } => {
-                    return Err(CompileError::UnsupportedCoordination);
-                }
-            },
-        )
-        .map_err(|error| CompileError::InvalidDeployment {
-            message: error.to_string(),
-        })
-    }
-
-    /// Fails closed on typed roadmap policies not supported by this compiler slice.
-    fn validate_policies(&self) -> Result<(), CompileError> {
-        macro_rules! require {
-            ($category:literal, $selection:expr, $supported:path) => {{
-                let selection = $selection;
-                if selection != $supported {
-                    return Err(CompileError::UnsupportedPolicy {
-                        category: $category,
-                        selection: selection.as_str(),
-                    });
-                }
-            }};
-        }
-        for federate in self.federates() {
-            require!("recovery", federate.recovery(), RecoveryPolicy::FailStop);
-        }
-        for boundary in self.boundary_bindings() {
-            let policies = boundary.policies();
-            require!(
-                "boundary-failure",
-                policies.failure(),
-                BoundaryFailurePolicy::PropagateStop
-            );
-            require!("timing", policies.timing(), TimingPolicy::BestEffort);
-            require!("security", policies.security(), SecurityPolicy::None);
-        }
-        Ok(())
-    }
-
-    /// Computes canonical port equivalence and reaction levels over the complete deployment.
-    fn analyze(&self) -> Result<GlobalAnalysis, CompileError> {
-        let topology = self.topology();
-        let federation = analyze_federation_graph(
-            self.federates().map(|federate| federate.id().clone()),
-            topology
-                .connections()
-                .map(|(_, connection)| federation_edge(self, connection))
-                .collect::<Result<Vec<_>, _>>()?
-                .into_iter()
-                .flatten(),
-        )?;
-        let port_representatives = topology.canonical_port_representatives();
-        let mut levels = BTreeMap::new();
-        for (enclave, _) in topology.enclaves() {
-            let reactions = topology
-                .reactions()
-                .filter(|(_, reaction)| {
-                    topology
-                        .reactor(reaction.reactor())
-                        .is_some_and(|reactor| reactor.enclave() == enclave)
-                })
-                .collect::<Vec<_>>();
-            levels.extend(topology.reaction_levels(enclave, &reactions, &port_representatives)?);
-        }
-        Ok(GlobalAnalysis {
-            federation,
-            port_representatives,
-            reaction_levels: levels,
-        })
-    }
+/// Lower a deployment with the default reaction policy.
+pub(super) fn lower(
+    deployment: &DeploymentResolution<'_>,
+) -> Result<OwnedCompiledDeployment, CompileError> {
+    validate_policies(deployment)?;
+    let slots = descriptor_slots(deployment)?;
+    let analysis = analyze(deployment, None)?;
+    lower_image(deployment, &analysis, &slots)
 }
+
+/// Resolve portable policies before selecting levels and local schedules.
+pub(super) fn lower_portable(
+    deployment: &DeploymentResolution<'_>,
+    options: &PortableOptions,
+) -> Result<(OwnedCompiledDeployment, Vec<OwnedLocalSchedule>), CompileError> {
+    validate_policies(deployment)?;
+    let slots = descriptor_slots(deployment)?;
+    let selected = deployment
+        .topology()
+        .reactions()
+        .map(|(id, reaction)| {
+            let component = deployment
+                .topology()
+                .reactor(reaction.reactor())
+                .expect("validated reaction owner")
+                .component();
+            Ok((
+                (component.clone(), slots[component].reaction_slot(id)?),
+                id.clone(),
+            ))
+        })
+        .collect::<Result<policy::SelectedReactions, CompileError>>()?;
+    let mut effective = options.clone();
+    for (identity, id) in &selected {
+        let Some(declaration) = &slots[&identity.0].descriptor.declaration else {
+            continue;
+        };
+        let reaction = deployment
+            .topology()
+            .reaction(id)
+            .expect("resolved reaction");
+        let method = &declaration.reactions[reaction.declaration_position() as usize];
+        let policy = effective
+            .reactions
+            .entry(identity.clone())
+            .or_insert_with(|| PortableReactionPolicy {
+                priority: method.priority,
+                deadline: None,
+            });
+        if let Some((relative_nanos, response)) = &method.deadline {
+            if policy.deadline.is_some() {
+                return Err(CompileError::InvalidDeployment {
+                    message: "conflicting declared and deployment deadlines".into(),
+                });
+            }
+            policy.deadline = Some(PortableDeadline {
+                relative_nanos: *relative_nanos,
+                on_miss: Some(response.map_handler(|name| {
+                    let slot = slots[&identity.0]
+                        .root
+                        .id
+                        .path()
+                        .append_name(name.as_str())
+                        .expect("validated handler");
+                    ReactionSlotId::from_path(slot)
+                })),
+            });
+        }
+    }
+    let policies =
+        policy::resolve(deployment.topology(), &selected, &effective).map_err(|message| {
+            CompileError::InvalidDeployment {
+                message: message.into(),
+            }
+        })?;
+    let analysis = analyze(deployment, Some(&policies))?;
+    let mut image = lower_image(deployment, &analysis, &slots)?;
+    image.prepare_portable();
+    let companions = image
+        .enclaves()
+        .values()
+        .map(|enclave| {
+            let logical = enclave
+                .reactions()
+                .values()
+                .map(|reaction| {
+                    let Some(RequiredBinding::Reaction {
+                        component,
+                        reaction,
+                        ..
+                    }) = enclave.required_bindings().get(reaction.binding())
+                    else {
+                        unreachable!("lowered reaction has a reaction binding")
+                    };
+                    &selected[&(component.clone(), reaction.clone())]
+                })
+                .collect::<TinyMap<ReactionIndex, _>>();
+            let keys = logical
+                .iter()
+                .map(|(key, id)| (*id, key))
+                .collect::<BTreeMap<_, _>>();
+            let dense = logical
+                .values()
+                .map(|id| policies[*id].image(&keys))
+                .collect::<TinyMap<ReactionIndex, _>>();
+            OwnedLocalSchedule::derive(enclave, options, dense.as_view()).map_err(|message| {
+                CompileError::InvalidDeployment {
+                    message: message.into(),
+                }
+            })
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok((image, companions))
+}
+
+/// Resolves descriptor ownership once before either lowering policy selects analysis.
+fn descriptor_slots<'a>(
+    deployment: &'a DeploymentResolution<'_>,
+) -> Result<BTreeMap<ComponentInstanceId, DescriptorSlots<'a>>, CompileError> {
+    deployment
+        .bindings()
+        .map(|binding| {
+            let component = binding.component();
+            Ok((
+                component.clone(),
+                DescriptorSlots::for_component(deployment, component)?,
+            ))
+        })
+        .collect()
+}
+
+/// Materializes owner-issued runtime keys from completed semantic analysis.
+fn lower_image(
+    deployment: &DeploymentResolution<'_>,
+    analysis: &GlobalAnalysis,
+    descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+) -> Result<OwnedCompiledDeployment, CompileError> {
+    let mut federates = deployment.federates().collect::<Vec<_>>();
+    federates.sort_by_cached_key(|federate| canonical_identity_text(federate.id()));
+    let members = analysis.federation.members().to_vec().into_boxed_slice();
+    let federation_edges = analysis.federation.edges().to_vec().into_boxed_slice();
+    let topology = deployment.topology();
+    let boundary_contracts = analysis
+        .federation
+        .edges()
+        .iter()
+        .flat_map(|edge| {
+            let connection = topology
+                .connection(edge.id())
+                .expect("analyzed boundary exists");
+            [connection.source(), connection.target()].map(|endpoint| {
+                let port = topology
+                    .port(endpoint)
+                    .expect("validated boundary port exists");
+                let reactor = topology
+                    .reactor(port.reactor())
+                    .expect("validated boundary owner exists");
+                BoundaryEndpointContract {
+                    boundary: edge.id().clone(),
+                    endpoint: endpoint.clone(),
+                    component: topology
+                        .component(reactor.component())
+                        .expect("validated component exists")
+                        .clone(),
+                }
+            })
+        })
+        .collect();
+    let mut in_transit_capacities = BTreeMap::new();
+    let mut owned_federates: tinymap::HeapTinyMapBuilder<FederateIndex, _> =
+        tinymap::HeapTinyMapBuilder::heap();
+    let mut owned_enclaves: tinymap::HeapTinyMapBuilder<EnclaveIndex, _> =
+        tinymap::HeapTinyMapBuilder::heap();
+    for federate in federates {
+        let mut enclaves = deployment
+            .topology()
+            .enclaves()
+            .filter(|(_, enclave)| {
+                let root = deployment
+                    .topology()
+                    .membership(enclave.root())
+                    .expect("validated Enclave root exists");
+                let group = root
+                    .placement_group()
+                    .expect("resolved Enclave root is placed");
+                deployment
+                    .placement(group)
+                    .expect("resolved placement group is assigned")
+                    .federate()
+                    == federate.id()
+            })
+            .collect::<Vec<_>>();
+        sort_by_encoded_identity(&mut enclaves);
+        let enclaves = enclaves
+            .into_iter()
+            .map(|(id, _)| enclave::lower_enclave(deployment, id, analysis, descriptor_slots))
+            .collect::<Result<Vec<_>, _>>()?;
+        if matches!(
+            deployment.coordination(),
+            super::CoordinationSelection::Distributed {
+                backend: super::CoordinationBackend::CentralRti,
+            }
+        ) {
+            let capacity = enclaves.iter().try_fold(0u32, |total, enclave| {
+                total
+                    .checked_add(enclave.storage_bounds().event_capacity())
+                    .ok_or_else(|| {
+                        super::coordination::CoordinationProjectionError::InTransitCapacityOverflow {
+                            member: federate.id().clone(),
+                        }
+                    })
+            })?;
+            in_transit_capacities.insert(federate.id().clone(), capacity);
+        }
+        let enclave_span = owned_enclaves
+            .try_extend_exact(enclaves.into_iter())
+            .map_err(|error| CompileError::InvalidDeployment {
+                message: format!("Enclave table {error}"),
+            })?;
+        owned_federates
+            .try_insert(OwnedFederateImage {
+                id: federate.id().clone(),
+                target: federate.target().clone(),
+                runtime: federate.runtime().clone(),
+                enclaves: enclave_span,
+            })
+            .map_err(|error| CompileError::InvalidDeployment {
+                message: format!("Federate table {error}"),
+            })?;
+    }
+    OwnedCompiledDeployment::new(
+        GlobalFederationImage {
+            members,
+            edges: federation_edges,
+            boundary_contracts,
+        },
+        owned_federates.seal(),
+        owned_enclaves.seal(),
+        match deployment.coordination() {
+            super::CoordinationSelection::Local => OwnedCoordinationProjection::Local,
+            super::CoordinationSelection::Distributed {
+                backend: super::CoordinationBackend::CentralRti,
+            } => OwnedCoordinationProjection::CentralRti(Box::new(project_central_rti(
+                &analysis.federation,
+                deployment,
+                &in_transit_capacities,
+            )?)),
+            super::CoordinationSelection::Distributed { .. } => {
+                return Err(CompileError::UnsupportedCoordination);
+            }
+        },
+    )
+    .map_err(|error| CompileError::InvalidDeployment {
+        message: error.to_string(),
+    })
+}
+
+/// Fails closed on typed roadmap policies not supported by this compiler slice.
+fn validate_policies(deployment: &DeploymentResolution<'_>) -> Result<(), CompileError> {
+    macro_rules! require {
+        ($category:literal, $selection:expr, $supported:path) => {{
+            let selection = $selection;
+            if selection != $supported {
+                return Err(CompileError::UnsupportedPolicy {
+                    category: $category,
+                    selection: selection.as_str(),
+                });
+            }
+        }};
+    }
+    for federate in deployment.federates() {
+        require!("recovery", federate.recovery(), RecoveryPolicy::FailStop);
+    }
+    for boundary in deployment.boundary_bindings() {
+        let policies = boundary.policies();
+        require!(
+            "boundary-failure",
+            policies.failure(),
+            BoundaryFailurePolicy::PropagateStop
+        );
+        require!("timing", policies.timing(), TimingPolicy::BestEffort);
+        require!("security", policies.security(), SecurityPolicy::None);
+    }
+    Ok(())
+}
+
+/// Computes canonical port equivalence and reaction levels over the complete deployment.
+fn analyze(
+    deployment: &DeploymentResolution<'_>,
+    policies: Option<&policy::Policies>,
+) -> Result<GlobalAnalysis, CompileError> {
+    let topology = deployment.topology();
+    let federation = analyze_federation_graph(
+        deployment.federates().map(|federate| federate.id().clone()),
+        topology
+            .connections()
+            .map(|(_, connection)| federation_edge(deployment, connection))
+            .collect::<Result<Vec<_>, _>>()?
+            .into_iter()
+            .flatten(),
+    )?;
+    let port_representatives = canonical_port_representatives(topology);
+    let mut levels = BTreeMap::new();
+    for (enclave, _) in topology.enclaves() {
+        let reactions = topology
+            .reactions()
+            .filter(|(_, reaction)| {
+                topology
+                    .membership(reaction.reactor())
+                    .is_some_and(|reactor| reactor.enclave() == enclave)
+            })
+            .collect::<Vec<_>>();
+        levels.extend(schedule::levels(
+            topology,
+            enclave,
+            &reactions,
+            &port_representatives,
+            policies,
+        )?);
+    }
+    Ok(GlobalAnalysis {
+        federation,
+        port_representatives,
+        reaction_levels: levels,
+    })
+}
+
 /// Resolves one cross-Federate connection into a backend-neutral graph edge.
 fn federation_edge(
-    deployment: &ResolvedDeployment,
+    deployment: &DeploymentResolution<'_>,
     connection: &super::Connection,
 ) -> Result<Option<FederationEdge>, CompileError> {
     let topology = deployment.topology();
     let owner = |port: &PortId| {
         let reactor = topology
             .port(port)
-            .and_then(|port| topology.reactor(port.reactor()))?;
+            .and_then(|port| topology.membership(port.reactor()))?;
         let enclave = topology.enclave(reactor.enclave())?;
-        let group = topology.reactor(enclave.root())?.placement_group()?;
+        let group = topology.membership(enclave.root())?.placement_group()?;
         Some(deployment.placement(group)?.federate())
     };
     let Some(source) = owner(connection.source()) else {
@@ -580,167 +750,45 @@ fn federation_edge(
     )))
 }
 
-impl ApplicationTopology {
-    /// Selects the smallest stable identity for each direct local port equivalence class.
-    fn canonical_port_representatives(&self) -> BTreeMap<PortId, PortId> {
-        let mut parents = self
-            .ports()
-            .map(|(id, _)| (id.clone(), id.clone()))
-            .collect::<BTreeMap<_, _>>();
-        for (_, connection) in self.connections() {
-            let source_enclave = self
-                .port(connection.source())
-                .and_then(|port| self.reactor(port.reactor()))
-                .map(|reactor| reactor.enclave());
-            let target_enclave = self
-                .port(connection.target())
-                .and_then(|port| self.reactor(port.reactor()))
-                .map(|reactor| reactor.enclave());
-            let zero_delay = matches!(
-                connection.semantics(),
-                super::ConnectionSemantics::Logical { after }
-                    if !after.is_some_and(|delay| delay > crate::runtime::Duration::ZERO)
-            );
-            if !zero_delay || source_enclave != target_enclave {
-                continue;
-            }
-            let source = port_root(&parents, connection.source());
-            let target = port_root(&parents, connection.target());
-            let (representative, other) =
-                if canonical_identity_text(&source) <= canonical_identity_text(&target) {
-                    (source, target)
-                } else {
-                    (target, source)
-                };
-            parents.insert(other, representative);
+/// Selects the smallest stable identity for each direct local port equivalence class.
+fn canonical_port_representatives(topology: &ApplicationTopology) -> BTreeMap<PortId, PortId> {
+    let mut parents = topology
+        .ports()
+        .map(|(id, _)| (id.clone(), id.clone()))
+        .collect::<BTreeMap<_, _>>();
+    for (_, connection) in topology.connections() {
+        let source_enclave = topology
+            .port(connection.source())
+            .and_then(|port| topology.membership(port.reactor()))
+            .map(|reactor| reactor.enclave());
+        let target_enclave = topology
+            .port(connection.target())
+            .and_then(|port| topology.membership(port.reactor()))
+            .map(|reactor| reactor.enclave());
+        let zero_delay = matches!(
+            connection.semantics(),
+            super::ConnectionSemantics::Logical { after }
+                if !after.is_some_and(|delay| delay > time::Duration::ZERO)
+        );
+        if !zero_delay || source_enclave != target_enclave {
+            continue;
         }
-        let keys = parents.keys().cloned().collect::<Vec<_>>();
-        for key in keys {
-            let root = port_root(&parents, &key);
-            parents.insert(key, root);
-        }
-        parents
+        let source = port_root(&parents, connection.source());
+        let target = port_root(&parents, connection.target());
+        let (representative, other) =
+            if canonical_identity_text(&source) <= canonical_identity_text(&target) {
+                (source, target)
+            } else {
+                (target, source)
+            };
+        parents.insert(other, representative);
     }
-
-    /// Computes stable-tie-broken longest-path reaction levels within one Enclave.
-    fn reaction_levels(
-        &self,
-        enclave: &StableEnclaveId,
-        reactions: &[(&ReactionId, &Reaction)],
-        ports: &BTreeMap<PortId, PortId>,
-    ) -> Result<BTreeMap<ReactionId, u32>, CompileError> {
-        #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-        enum Target {
-            /// Stable action dependency identity.
-            Action(super::ActionId),
-            /// Canonical local port dependency identity.
-            Port(PortId),
-        }
-        let mut graph = petgraph::prelude::StableDiGraph::<&ReactionId, ()>::new();
-        let nodes = reactions
-            .iter()
-            .map(|(id, _)| (*id, graph.add_node(*id)))
-            .collect::<BTreeMap<_, _>>();
-        let reactions_by_id = reactions.iter().copied().collect::<BTreeMap<_, _>>();
-        let mut producers = BTreeMap::<Target, Vec<_>>::new();
-        let mut consumers = BTreeMap::<Target, Vec<_>>::new();
-        for (id, reaction) in reactions {
-            for relation in reaction.relations() {
-                let target = match relation.target() {
-                    super::ReactionRelationTarget::Action(action) => Target::Action(action.clone()),
-                    super::ReactionRelationTarget::Port(port) => Target::Port(ports[port].clone()),
-                };
-                if relation.flags().is_effect() {
-                    producers
-                        .entry(target.clone())
-                        .or_default()
-                        .push(nodes[*id]);
-                }
-                if relation.flags().is_trigger() {
-                    consumers.entry(target).or_default().push(nodes[*id]);
-                }
-            }
-        }
-        for (target, sources) in producers {
-            for source in sources {
-                for consumer in consumers.get(&target).into_iter().flatten() {
-                    if !reactions_are_mutually_exclusive(
-                        self,
-                        reactions_by_id[graph[source]],
-                        reactions_by_id[graph[*consumer]],
-                    ) {
-                        graph.update_edge(source, *consumer, ());
-                    }
-                }
-            }
-        }
-        let order = match petgraph::algo::toposort(&graph, None) {
-            Ok(order) => order,
-            Err(_) => {
-                let mut blocked = BTreeSet::new();
-                for component in petgraph::algo::kosaraju_scc(&graph) {
-                    let cyclic = component.len() > 1
-                        || graph.find_edge(component[0], component[0]).is_some();
-                    if cyclic {
-                        blocked.extend(component.into_iter().map(|node| graph[node].clone()));
-                    }
-                }
-                debug_assert!(!blocked.is_empty());
-                let mut reactions = blocked.into_iter().collect::<Vec<_>>();
-                reactions.sort_by_cached_key(canonical_identity_text);
-                return Err(CompileError::ReactionCycle {
-                    enclave: enclave.clone(),
-                    reactions: reactions.into_boxed_slice(),
-                });
-            }
-        };
-        let mut levels = graph
-            .node_weights()
-            .map(|id| ((*id).clone(), 0u32))
-            .collect::<BTreeMap<_, _>>();
-        for source in order {
-            let next_level = levels[graph[source]] + 1;
-            for target in graph.neighbors(source) {
-                levels
-                    .entry(graph[target].clone())
-                    .and_modify(|level| *level = (*level).max(next_level));
-            }
-        }
-        Ok(levels)
+    let keys = parents.keys().cloned().collect::<Vec<_>>();
+    for key in keys {
+        let root = port_root(&parents, &key);
+        parents.insert(key, root);
     }
-}
-
-/// Reports whether two reactions are enclosed by distinct sibling modes.
-fn reactions_are_mutually_exclusive(
-    topology: &ApplicationTopology,
-    left: &Reaction,
-    right: &Reaction,
-) -> bool {
-    let left_modes = enclosing_modes(topology, left);
-    let right_modes = enclosing_modes(topology, right);
-    left_modes.iter().any(|left_mode| {
-        right_modes.iter().any(|right_mode| {
-            left_mode != right_mode
-                && topology.mode(left_mode).map(super::Mode::reactor)
-                    == topology.mode(right_mode).map(super::Mode::reactor)
-        })
-    })
-}
-
-/// Collects a reaction's direct and structurally inherited mode scopes.
-fn enclosing_modes(topology: &ApplicationTopology, reaction: &Reaction) -> Vec<super::ModeId> {
-    let mut modes = reaction
-        .options()
-        .mode()
-        .cloned()
-        .into_iter()
-        .collect::<Vec<_>>();
-    let mut reactor = topology.reactor(reaction.reactor());
-    while let Some(current) = reactor {
-        modes.extend(current.scope_mode().cloned());
-        reactor = current.parent().and_then(|parent| topology.reactor(parent));
-    }
-    modes
+    parents
 }
 
 /// Follows one union-find chain to its canonical stable representative.
@@ -754,7 +802,7 @@ fn port_root(parents: &BTreeMap<PortId, PortId>, port: &PortId) -> PortId {
 
 /// Converts an optional duration into a checked non-negative nanosecond value.
 fn duration_nanos(
-    duration: Option<crate::runtime::Duration>,
+    duration: Option<time::Duration>,
     enclave: &StableEnclaveId,
 ) -> Result<u64, CompileError> {
     duration.map_or(Ok(0), |duration| {
@@ -767,7 +815,7 @@ fn duration_nanos(
 
 /// Aggregates component-wide bounds for every component touching one Enclave.
 fn storage_bounds(
-    deployment: &ResolvedDeployment,
+    deployment: &DeploymentResolution<'_>,
     enclave: &StableEnclaveId,
     reactors: &[(&ReactorId, &super::Reactor)],
     action_count: usize,

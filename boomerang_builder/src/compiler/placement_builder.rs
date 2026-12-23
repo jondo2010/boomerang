@@ -67,7 +67,7 @@ impl DeploymentPlan {
     }
     /// Check graph identity before passing selections to the compiler.
     pub fn belongs_to(&self, graph: &ApplicationTopology) -> bool {
-        Arc::ptr_eq(&self.topology.owner, &graph.owner)
+        self.topology.identity().belongs_to(graph)
     }
     /// Reject a member of any other deployment, including another placement of this graph.
     pub fn contains(&self, member: &FederateHandle) -> bool {

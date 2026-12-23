@@ -1,6 +1,6 @@
 [package]
 name = "boomerang_builder"
-description = "The Reactor assembly API for Boomerang."
+description = "Topology validation and schedule compilation for Boomerang."
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -14,33 +14,19 @@ exclude.workspace = true
 [features]
 default = []
 
-## Host-side descriptor hashing for tooling and macros, including the optional BLAKE3 dependency, without burdening ordinary builder consumers
+## Compute descriptor fingerprints with BLAKE3 for host tools and macros.
 descriptor-fingerprint = ["dep:blake3"]
-
-## Support for tracing with Tracy
-tracy = ["tracing-tracy/enable"]
-
-## Support for recording and replaying events
-replay = ["boomerang_runtime/replay", "dep:serde"]
 
 [dependencies]
 blake3 = { version = "1.8", optional = true }
 document-features = { workspace = true }
-itertools.workspace = true
 petgraph = "0.8"
-slotmap = { version = "1.0", features = ["unstable"] }
 thiserror.workspace = true
-tracing.workspace = true
-serde = { workspace = true, optional = true }
-variadics_please.workspace = true
+time.workspace = true
 
 # repo dependencies
-boomerang_runtime = { workspace = true }
-tinymap.workspace = true
+boomerang_runtime_types.workspace = true
+tinymap = { workspace = true, features = ["alloc", "serde"] }
 
 [dev-dependencies]
 anyhow.workspace = true
-tracing-subscriber.workspace = true
-tracing-tracy = { workspace = true }
-
-boomerang_runtime = { workspace = true }

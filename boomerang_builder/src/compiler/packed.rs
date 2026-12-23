@@ -9,7 +9,7 @@
 //! and become ordinary borrowed strings or Rust string literals at the target boundary. They must
 //! not be concatenated into a byte blob or addressed through byte-offset ranges.
 
-use crate::runtime::image::SliceRange;
+use boomerang_runtime_types::image::SliceRange;
 
 /// A packed backing slice that generates checked ranges as values are appended.
 pub(crate) struct PackedSliceBuilder<T> {

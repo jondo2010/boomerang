@@ -40,8 +40,11 @@ pub type BorrowedSecondaryStorage<'a, V> = BorrowedStorage<'a, Option<V>>;
 /// A sparse secondary map under construction.
 #[allow(private_bounds)]
 pub struct TinySecondaryMapBuilder<K: Key, V, B: Storage<Option<V>>> {
+    /// One optional value per parent key.
     slots: TinyVecBuilder<Option<V>, B>,
+    /// Number of occupied slots.
     present: usize,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -69,36 +72,51 @@ pub struct TinySecondaryMapBuilder<K: Key, V, B: Storage<Option<V>>> {
 /// ```
 #[allow(private_bounds)]
 pub struct SealedTinySecondaryMap<K: Key, V, B: Storage<Option<V>>> {
+    /// One optional value per parent key.
     slots: SealedTinyVec<Option<V>, B>,
+    /// Number of occupied slots.
     present: usize,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
 /// A borrowed read-only view of a sealed sparse secondary map.
 pub struct TinySecondaryMapRef<'a, K: Key, V> {
+    /// One optional value per parent key.
     slots: TinyVecRef<'a, Option<V>>,
+    /// Number of occupied slots.
     present: usize,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
 /// A borrowed value-mutation view of a sealed sparse secondary map.
 pub struct TinySecondaryMapMut<'a, K: Key, V> {
+    /// One optional value per parent key.
     slots: TinyVecMut<'a, Option<V>>,
+    /// Number of occupied slots.
     present: usize,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
 /// A read-only sparse subview that retains global parent-key coordinates.
 pub struct TinySecondaryMapSpanRef<'a, K: Key, V> {
+    /// Absolute key index of the first slot in this span.
     start: usize,
+    /// One optional value per parent key.
     slots: &'a [Option<V>],
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
 /// A mutable sparse subview that cannot change which slots are present.
 pub struct TinySecondaryMapSpanMut<'a, K: Key, V> {
+    /// Absolute key index of the first slot in this span.
     start: usize,
+    /// One optional value per parent key.
     slots: &'a mut [Option<V>],
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -120,6 +138,7 @@ impl<K: Key, V> Copy for TinySecondaryMapRef<'_, K, V> {}
 
 #[allow(private_bounds)]
 impl<K: Key, V, B: Storage<Option<V>>> TinySecondaryMapBuilder<K, V, B> {
+    /// Checks storage and key limits before it creates one vacant slot per key.
     fn try_from_empty_slots(
         mut slots: TinyVecBuilder<Option<V>, B>,
         domain_len: usize,

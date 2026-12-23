@@ -3,6 +3,7 @@
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 #![deny(clippy::all)]
+#![deny(clippy::missing_docs_in_private_items)]
 
 #[cfg(feature = "alloc")]
 #[cfg_attr(test, macro_use)]
@@ -15,6 +16,7 @@ mod error;
 pub mod handle;
 #[cfg(feature = "alloc")]
 pub mod key_set;
+mod keys;
 #[cfg(feature = "alloc")]
 pub mod map;
 mod range;
@@ -32,6 +34,7 @@ pub use error::TinyMapError;
 pub use handle::{Handle, HandleTable, LinkedHandleTable};
 #[cfg(feature = "alloc")]
 pub use key_set::KeySet;
+pub use keys::Keys;
 #[cfg(feature = "alloc")]
 pub use map::{CapacityError, TinyMap, TinyMapView};
 pub use range::{IndexSpan, SliceRange};
@@ -77,7 +80,7 @@ macro_rules! key_type {
         #[doc = concat!("A u32-backed dense key named [`", stringify!($name), "`].")]
         #[derive(Default, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
         #[repr(transparent)]
-        $vis struct $name(u32);
+        $vis struct $name(#[doc = "Dense index in this key domain."] u32);
 
         impl $name {
             /// Creates a key from its u32 representation.
@@ -110,18 +113,23 @@ macro_rules! key_type {
         }
 
         impl $crate::Key for $name {
+            /// Maximum element count supported by this key representation.
             const MAX_LEN: usize = if usize::BITS > u32::BITS {
                 u32::MAX as usize + 1
             } else {
                 usize::MAX
             };
 
+            /// Returns the dense storage index.
+            #[inline]
             fn index(&self) -> usize {
                 self.0 as usize
             }
         }
 
         impl ::core::convert::From<usize> for $name {
+            /// Creates a key or panics when the index exceeds the u32 range.
+            #[inline]
             fn from(value: usize) -> Self {
                 match <u32 as ::core::convert::TryFrom<usize>>::try_from(value) {
                     Ok(value) => Self(value),
@@ -131,12 +139,14 @@ macro_rules! key_type {
         }
 
         impl ::core::fmt::Debug for $name {
+            /// Writes the key type and dense index.
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 write!(f, "{}({})", stringify!($name), self.0)
             }
         }
 
         impl ::core::fmt::Display for $name {
+            /// Writes the key type and dense index.
             fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 write!(f, "{}({})", stringify!($name), self.0)
             }
@@ -152,9 +162,12 @@ macro_rules! key_type {
 macro_rules! __key_type_from_str {
     ($name:ident) => {
         impl ::core::str::FromStr for $name {
+            /// Owned description of an invalid key representation.
             type Err = $crate::alloc::string::String;
 
+            /// Parses the key type and its parenthesized u32 index.
             fn from_str(s: &str) -> Result<Self, Self::Err> {
+                /// Type prefix required before the numeric index.
                 const PREFIX: &str = concat!(stringify!($name), "(");
                 if s.starts_with(PREFIX) && s.ends_with(')') {
                     let inner = &s[PREFIX.len()..s.len() - 1];

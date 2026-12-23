@@ -34,7 +34,9 @@ use crate::tiny_vec::HeapStorage;
 /// A dense owner-keyed table under construction.
 #[allow(private_bounds)]
 pub struct TinyMapBuilder<K: Key, V, B: Storage<V>> {
+    /// Contiguous values in key order.
     values: TinyVecBuilder<V, B>,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -56,7 +58,9 @@ pub type HeapTinyMapBuilder<K, V> = TinyMapBuilder<K, V, HeapStorage<V>>;
 /// ```
 #[allow(private_bounds)]
 pub struct SealedTinyMap<K: Key, V, B: Storage<V>> {
+    /// Contiguous values in key order.
     values: SealedTinyVec<V, B>,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -99,7 +103,9 @@ impl<K: Key, V: Eq> Eq for HeapSealedTinyMap<K, V> {}
 
 /// A borrowed read-only view of a sealed dense table.
 pub struct TinyMapRef<'a, K: Key, V> {
+    /// Contiguous values in key order.
     values: TinyVecRef<'a, V>,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -122,14 +128,19 @@ impl<K: Key, V: core::fmt::Debug> core::fmt::Debug for TinyMapRef<'_, K, V> {
 
 /// A borrowed value-mutation view of a sealed dense table.
 pub struct TinyMapMut<'a, K: Key, V> {
+    /// Contiguous values in key order.
     values: TinyVecMut<'a, V>,
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
 /// A read-only subview that retains its keys' global dense-map coordinates.
 pub struct TinyMapSpanRef<'a, K: Key, V> {
+    /// Absolute key index of the first slot in this span.
     start: usize,
+    /// Contiguous values in key order.
     values: &'a [V],
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -143,8 +154,11 @@ impl<K: Key, V> Copy for TinyMapSpanRef<'_, K, V> {}
 
 /// A value-mutation subview that retains global keys without changing shape.
 pub struct TinyMapSpanMut<'a, K: Key, V> {
+    /// Absolute key index of the first slot in this span.
     start: usize,
+    /// Contiguous values in key order.
     values: &'a mut [V],
+    /// Restricts indexing to the declared key type.
     marker: PhantomData<K>,
 }
 
@@ -340,8 +354,8 @@ impl<'a, K: Key, V> TinyMapRef<'a, K, V> {
     }
 
     /// Iterates over generated keys in dense order.
-    pub fn keys(&self) -> impl Iterator<Item = K> {
-        (0..self.len()).map(K::from)
+    pub fn keys(&self) -> crate::Keys<K> {
+        crate::Keys::from_span(0, self.len()).expect("validated dense key domain")
     }
 
     /// Iterates over keyed values in dense order.
@@ -362,6 +376,19 @@ impl<K: Key, V> Index<K> for TinyMapRef<'_, K, V> {
 }
 
 impl<'a, K: Key, V> TinyMapMut<'a, K, V> {
+    /// Borrows initialized rows in their established key order for in-place updates.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the key type cannot address all supplied rows.
+    pub const fn from_slice(values: &'a mut [V]) -> Self {
+        assert!(values.len() <= K::MAX_LEN, "dense view exceeds key domain");
+        Self {
+            values: TinyVecMut::from_slice(values),
+            marker: PhantomData,
+        }
+    }
+
     /// Returns the number of values.
     pub const fn len(&self) -> usize {
         self.values.len()
@@ -461,8 +488,8 @@ impl<'a, K: Key, V> TinyMapMut<'a, K, V> {
     }
 
     /// Iterates over generated keys in dense order.
-    pub fn keys(&self) -> impl Iterator<Item = K> {
-        (0..self.len()).map(K::from)
+    pub fn keys(&self) -> crate::Keys<K> {
+        crate::Keys::from_span(0, self.len()).expect("validated dense key domain")
     }
 
     /// Iterates over keyed values in dense order.
@@ -598,95 +625,4 @@ impl<K: Key, V> TinyMapSpanMut<'_, K, V> {
 }
 
 #[cfg(test)]
-mod tests {
-    use core::mem::MaybeUninit;
-
-    use super::{BorrowedStorage, InlineStorage, Storage, TinyMapBuilder};
-    use crate::{Key, TinyMapError};
-
-    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-    struct TwoKey(usize);
-
-    impl From<usize> for TwoKey {
-        fn from(value: usize) -> Self {
-            Self(value)
-        }
-    }
-
-    impl Key for TwoKey {
-        const MAX_LEN: usize = 2;
-
-        fn index(&self) -> usize {
-            self.0
-        }
-    }
-
-    struct EmptyExact;
-
-    impl Iterator for EmptyExact {
-        type Item = u16;
-
-        fn next(&mut self) -> Option<Self::Item> {
-            None
-        }
-
-        fn size_hint(&self) -> (usize, Option<usize>) {
-            (1, Some(1))
-        }
-    }
-
-    impl ExactSizeIterator for EmptyExact {
-        fn len(&self) -> usize {
-            1
-        }
-    }
-
-    fn exercise_dense_lifecycle<B: Storage<u16>>(mut map: TinyMapBuilder<TwoKey, u16, B>) {
-        let first = map.try_insert(10).unwrap();
-        assert_eq!(
-            map.try_extend_exact(EmptyExact),
-            Err(TinyMapError::ExactLength {
-                expected: 1,
-                actual: 0
-            })
-        );
-        assert_eq!(map.len(), 1);
-
-        let tail = map.try_extend_exact([20].into_iter()).unwrap();
-        assert_eq!(
-            map.try_insert(30),
-            Err(TinyMapError::Capacity {
-                limit: 2,
-                requested: 3
-            })
-        );
-
-        let mut sealed = map.seal();
-        assert_eq!(sealed.as_ref().get(first), Some(&10));
-        assert_eq!(
-            sealed.as_ref().get_span(tail).unwrap().start_key(),
-            Some(TwoKey(1))
-        );
-        *sealed.as_mut().get_mut(TwoKey(1)).unwrap() = 21;
-        assert_eq!(sealed.as_ref().get(TwoKey(1)), Some(&21));
-    }
-
-    #[test]
-    fn inline_backing_passes_the_dense_lifecycle_suite() {
-        exercise_dense_lifecycle(TinyMapBuilder::<TwoKey, u16, InlineStorage<u16, 3>>::inline());
-    }
-
-    #[test]
-    fn caller_backing_passes_the_dense_lifecycle_suite() {
-        let mut slots = [const { MaybeUninit::<u16>::uninit() }; 3];
-        exercise_dense_lifecycle(TinyMapBuilder::<TwoKey, u16, _>::borrowed(
-            BorrowedStorage::new(&mut slots),
-        ));
-    }
-
-    #[cfg(feature = "alloc")]
-    #[test]
-    fn heap_backing_passes_the_dense_lifecycle_suite() {
-        exercise_dense_lifecycle(TinyMapBuilder::<TwoKey, u16, _>::heap());
-    }
-}
+mod tests;

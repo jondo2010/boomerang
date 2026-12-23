@@ -1,23 +1,26 @@
+//! Groups selected keys into independent iterators.
+
 use core::marker::PhantomData;
 
-use crate::{Key, TinyMap};
+use crate::Key;
 
 use super::{
     iter_many::{IterMany, IterManyPtr, IterManyPtrMut},
     IterManyMut,
 };
 
-/// `Chunks` is an iterator over slices of a given owned data buffer. Each call to `next` returns a
-/// slice of the data buffer, starting at the index specified by the next element of the given
-/// indices iterator.
+/// Yields one shared value iterator per key group. Keys need not be contiguous.
 pub struct Chunks<'a, K: Key, V, IO, II>
 where
     IO: Iterator<Item = II>,
     II: Iterator<Item = K>,
 {
-    ptr: *const V,
-    keys: IO,
-    _marker: PhantomData<&'a V>,
+    /// Base address for unchecked key offsets.
+    pub(super) ptr: *const V,
+    /// Key sequences for the remaining groups.
+    pub(super) keys: IO,
+    /// Limits shared access to the map borrow.
+    pub(super) _marker: PhantomData<&'a V>,
 }
 
 unsafe impl<K: Key, V, IO, II> Send for Chunks<'_, K, V, IO, II>
@@ -51,6 +54,7 @@ where
     }
 }
 
+/// Yields one iterator of constant pointers per key group.
 #[allow(dead_code)]
 pub struct PtrChunks<'a, K: Key, V, IO, II>(Chunks<'a, K, V, IO, II>)
 where
@@ -72,15 +76,18 @@ where
     }
 }
 
-/// `ChunkMut` is a mutable version of [`Chunks`].
+/// Yields one exclusive value iterator per disjoint key group.
 pub struct ChunksMut<'a, K: Key, V, IO, II>
 where
     IO: Iterator<Item = II>,
     II: Iterator<Item = K>,
 {
-    ptr: *mut V,
-    keys: IO,
-    _marker: PhantomData<&'a mut V>,
+    /// Base address for unchecked key offsets.
+    pub(super) ptr: *mut V,
+    /// Key sequences for the remaining groups.
+    pub(super) keys: IO,
+    /// Preserves the exclusive map borrow throughout iteration.
+    pub(super) _marker: PhantomData<&'a mut V>,
 }
 
 unsafe impl<K: Key, V, IO, II> Send for ChunksMut<'_, K, V, IO, II>
@@ -116,7 +123,8 @@ where
     }
 }
 
-pub struct PtrChunksMut<'a, K: Key, V, IO, II>(ChunksMut<'a, K, V, IO, II>)
+/// Yields one iterator of mutable pointers per key group.
+pub struct PtrChunksMut<'a, K: Key, V, IO, II>(pub(super) ChunksMut<'a, K, V, IO, II>)
 where
     IO: Iterator<Item = II>,
     II: Iterator<Item = K>;
@@ -136,86 +144,19 @@ where
     }
 }
 
+/// Paired iterators for shared and exclusive groups within one map.
 pub type SplitChunks<'a, K, V, IO1, IO2, II> =
     (Chunks<'a, K, V, IO1, II>, ChunksMut<'a, K, V, IO2, II>);
 
+/// Two groups of mutable pointer iterators over the same map.
 pub type SplitPtrChunks<'a, K, V, IO1, IO2, II> = (
     PtrChunksMut<'a, K, V, IO1, II>,
     PtrChunksMut<'a, K, V, IO2, II>,
 );
 
-impl<K: Key, V> TinyMap<K, V> {
-    /// Returns a tuple of two iterators over chunks of the map's data buffer. The first iterator
-    /// yields immutable slices of the data buffer, while the second iterator yields mutable slices
-    /// of the data buffer. The keys for each chunk are provided by the given iterators `keys` and
-    /// `keys_mut`, respectively.
-    ///
-    /// # Safety
-    /// - `keys` and `keys_mut` must not overlap with each other.
-    /// - the keys in `keys_mut` must not repeat or overlap with itself.
-    pub unsafe fn iter_chunks_split_unchecked<IO1, IO2, II>(
-        &mut self,
-        keys: IO1,
-        keys_mut: IO2,
-    ) -> SplitChunks<'_, K, V, IO1, IO2, II>
-    where
-        IO1: Iterator<Item = II> + ExactSizeIterator + Send,
-        IO2: Iterator<Item = II> + ExactSizeIterator + Send,
-        II: Iterator<Item = K> + ExactSizeIterator + Send,
-    {
-        (
-            Chunks {
-                ptr: self.data.as_ptr(),
-                keys,
-                _marker: PhantomData,
-            },
-            ChunksMut {
-                ptr: self.data.as_mut_ptr(),
-                keys: keys_mut,
-                _marker: PhantomData,
-            },
-        )
-    }
-
-    /// Returns a tuple of two iterators over chunks of the map's data buffer. The first iterator
-    /// yields immutable slices of the data buffer, while the second iterator yields mutable slices
-    /// of the data buffer. The keys for each chunk are provided by the given iterators `keys` and
-    /// `keys_mut`, respectively.
-    ///
-    /// # Safety
-    ///
-    /// This function is highly unsafe, and it is the caller's responsibility to ensure that the
-    /// keys provided by the iterators are valid and unique. Rust's aliasing rules must be
-    /// respected.
-    pub unsafe fn iter_ptr_chunks_split_unchecked<IO1, IO2, II>(
-        &mut self,
-        keys: IO1,
-        keys_mut: IO2,
-    ) -> SplitPtrChunks<'_, K, V, IO1, IO2, II>
-    where
-        IO1: Iterator<Item = II>,
-        IO2: Iterator<Item = II>,
-        II: Iterator<Item = K>,
-    {
-        (
-            PtrChunksMut(ChunksMut {
-                ptr: self.data.as_mut_ptr(),
-                keys,
-                _marker: PhantomData,
-            }),
-            PtrChunksMut(ChunksMut {
-                ptr: self.data.as_mut_ptr(),
-                keys: keys_mut,
-                _marker: PhantomData,
-            }),
-        )
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use crate::DefaultKey;
+    use crate::{DefaultKey, TinyMap};
     use itertools::Itertools;
     use std::vec::Vec;
 

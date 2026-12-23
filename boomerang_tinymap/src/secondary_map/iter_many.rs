@@ -1,3 +1,5 @@
+//! Borrows several occupied slots by key.
+
 use super::*;
 
 use core::marker::PhantomData;
@@ -6,8 +8,11 @@ pub struct IterManyMut<'a, K: Key, V, I>
 where
     I: Iterator<Item = K>,
 {
+    /// Base address for unchecked key offsets.
     ptr: *mut Option<V>,
+    /// Remaining indices in the requested order.
     keys: I,
+    /// Preserves the exclusive map borrow throughout iteration.
     _marker: PhantomData<&'a mut V>,
 }
 
@@ -15,6 +20,7 @@ impl<K: Key, V, I> IterManyMut<'_, K, V, I>
 where
     I: Iterator<Item = K>,
 {
+    /// Starts an exclusive traversal with distinct keys for occupied slots.
     pub(crate) fn new(ptr: *mut Option<V>, keys: I) -> Self {
         Self {
             ptr,
@@ -48,25 +54,6 @@ where
 }
 
 unsafe impl<K: Key, V: Send, I: Iterator<Item = K>> Send for IterManyMut<'_, K, V, I> {}
-
-impl<K: Key, V> TinySecondaryMap<K, V> {
-    /// Returns an iterator of mutable references to the values corresponding to the keys.
-    ///
-    /// # Safety
-    ///
-    /// The caller must ensure that the keys are valid and unique, otherwise the returned
-    /// references will UB.
-    pub unsafe fn iter_many_unchecked_mut<'a, I>(
-        &'a mut self,
-        keys: I,
-    ) -> IterManyMut<'a, K, V, I::IntoIter>
-    where
-        I: IntoIterator<Item = K>,
-        <I as IntoIterator>::IntoIter: 'a,
-    {
-        IterManyMut::new(self.data.as_mut_ptr(), keys.into_iter())
-    }
-}
 
 #[cfg(test)]
 mod tests {

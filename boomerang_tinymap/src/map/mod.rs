@@ -1,7 +1,7 @@
 //! A map that uses a custom key type to index its values.
 //!
 //! [`TinyMap`] is a map that uses a custom key type to index its values. It is more efficient than a
-//! [`std::collections::HashMap`] or [`std::collections::BTreeMap`] as the keys are known at compile time and are small
+//! `std::collections::HashMap` or `std::collections::BTreeMap` as the keys are known at compile time and are small
 //! integers.
 //!
 //! Key values are not created by the user, but are instead created by the `TinyMap` itself when
@@ -34,6 +34,7 @@ mod iter_many;
 mod view;
 
 pub use chunks::{Chunks, ChunksMut, SplitChunks};
+use chunks::{PtrChunksMut, SplitPtrChunks};
 pub use iter_many::IterManyMut;
 pub use view::TinyMapView;
 
@@ -85,7 +86,9 @@ impl std::error::Error for CapacityError {}
 #[derive(Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TinyMap<K: Key, V> {
+    /// Contiguous values in key order.
     pub(crate) data: Vec<V>,
+    /// Restricts indexing to the declared key type.
     #[cfg_attr(feature = "serde", serde(skip))]
     _k: PhantomData<K>,
 }
@@ -119,13 +122,17 @@ impl<K: Key, V> Default for TinyMap<K, V> {
 
 #[derive(Debug)]
 pub struct Iter<'a, K: Key, V> {
+    /// Pairs each shared value with its index.
     inner: Enumerate<core::slice::Iter<'a, V>>,
+    /// Specifies the key type for the returned indices.
     _k: PhantomData<K>,
 }
 
 #[derive(Debug)]
 pub struct IntoIter<K: Key, V> {
+    /// Pairs each owned value with its index.
     inner: Enumerate<alloc::vec::IntoIter<V>>,
+    /// Specifies the key type for the returned indices.
     _k: PhantomData<K>,
 }
 
@@ -321,6 +328,143 @@ impl<K: Key, V> TinyMap<K, V> {
     pub fn as_view(&self) -> TinyMapView<'_, K, V> {
         TinyMapView::new(&self.data)
     }
+
+    /// Borrows selected values in key order.
+    ///
+    /// # Safety
+    ///
+    /// Each key must select a distinct occupied slot.
+    pub unsafe fn iter_many_unchecked_mut<'a, I>(
+        &'a mut self,
+        keys: I,
+    ) -> IterManyMut<'a, K, V, I::IntoIter>
+    where
+        I: IntoIterator<Item = K>,
+        <I as IntoIterator>::IntoIter: 'a,
+    {
+        IterManyMut::new(self.data.as_mut_ptr(), keys.into_iter())
+    }
+
+    /// Returns a pointer to each selected value in key order.
+    ///
+    /// # Safety
+    ///
+    /// Each key must index the map. Respect shared access when you use the pointers.
+    pub unsafe fn iter_many_unchecked_ptrs<'a, I>(
+        &'a self,
+        keys: I,
+    ) -> impl Iterator<Item = *const V> + 'a
+    where
+        I: IntoIterator<Item = K>,
+        <I as IntoIterator>::IntoIter: 'a,
+    {
+        keys.into_iter()
+            .map(move |key| self.data.as_ptr().wrapping_add(key.index()))
+    }
+
+    /// Returns a mutable pointer to each selected value in key order.
+    ///
+    /// # Safety
+    ///
+    /// Each key must index the map. Preserve exclusive access when you use the pointers.
+    pub unsafe fn iter_many_unchecked_ptrs_mut<'a, I>(
+        &'a mut self,
+        keys: I,
+    ) -> impl Iterator<Item = *mut V> + 'a
+    where
+        I: IntoIterator<Item = K>,
+        <I as IntoIterator>::IntoIter: 'a,
+    {
+        keys.into_iter()
+            .map(|key| self.data.as_mut_ptr().wrapping_add(key.index()))
+    }
+
+    /// Borrows shared and mutable values in two separate key orders.
+    ///
+    /// # Safety
+    ///
+    /// All keys must index the map. Each mutable key must occur only once across both inputs.
+    pub fn iter_many_unchecked_split<'a, I, IM>(
+        &'a mut self,
+        keys: I,
+        keys_mut: IM,
+    ) -> (
+        impl Iterator<Item = &'a V> + 'a,
+        impl Iterator<Item = &'a mut V> + 'a,
+    )
+    where
+        I: IntoIterator<Item = K>,
+        <I as IntoIterator>::IntoIter: 'a,
+        IM: IntoIterator<Item = K>,
+        <IM as IntoIterator>::IntoIter: 'a,
+    {
+        let ptr = self.data.as_mut_ptr();
+        let iter = keys
+            .into_iter()
+            .map(move |key| unsafe { ptr.add(key.index()).as_ref().unwrap() });
+
+        let iter_mut = IterManyMut::new(ptr, keys_mut.into_iter());
+
+        (iter, iter_mut)
+    }
+
+    /// Groups shared and mutable references by the supplied key sequences.
+    ///
+    /// # Safety
+    ///
+    /// All keys must index the map. Each mutable key must occur only once across all groups.
+    pub unsafe fn iter_chunks_split_unchecked<IO1, IO2, II>(
+        &mut self,
+        keys: IO1,
+        keys_mut: IO2,
+    ) -> SplitChunks<'_, K, V, IO1, IO2, II>
+    where
+        IO1: Iterator<Item = II> + ExactSizeIterator + Send,
+        IO2: Iterator<Item = II> + ExactSizeIterator + Send,
+        II: Iterator<Item = K> + ExactSizeIterator + Send,
+    {
+        (
+            Chunks {
+                ptr: self.data.as_ptr(),
+                keys,
+                _marker: PhantomData,
+            },
+            ChunksMut {
+                ptr: self.data.as_mut_ptr(),
+                keys: keys_mut,
+                _marker: PhantomData,
+            },
+        )
+    }
+
+    /// Groups mutable pointers by the two supplied sequences of key groups.
+    ///
+    /// # Safety
+    ///
+    /// Use distinct valid keys across both inputs. Preserve exclusive access through the pointers.
+    pub unsafe fn iter_ptr_chunks_split_unchecked<IO1, IO2, II>(
+        &mut self,
+        keys: IO1,
+        keys_mut: IO2,
+    ) -> SplitPtrChunks<'_, K, V, IO1, IO2, II>
+    where
+        IO1: Iterator<Item = II>,
+        IO2: Iterator<Item = II>,
+        II: Iterator<Item = K>,
+    {
+        (
+            PtrChunksMut(ChunksMut {
+                ptr: self.data.as_mut_ptr(),
+                keys,
+                _marker: PhantomData,
+            }),
+            PtrChunksMut(ChunksMut {
+                ptr: self.data.as_mut_ptr(),
+                keys: keys_mut,
+                _marker: PhantomData,
+            }),
+        )
+    }
 }
 
 impl<K: Key, V> FromIterator<V> for TinyMap<K, V> {
@@ -342,196 +486,4 @@ impl<K: Key, V> IntoIterator for TinyMap<K, V> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::cell::Cell;
-
-    use crate::{key_type, DefaultKey, Key};
-
-    use super::*;
-
-    key_type!(pub TestKey);
-
-    #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-    struct TwoKey(u8);
-
-    impl From<usize> for TwoKey {
-        fn from(value: usize) -> Self {
-            Self(value.try_into().expect("test key index fits u8"))
-        }
-    }
-
-    impl Key for TwoKey {
-        const MAX_LEN: usize = 2;
-
-        fn index(&self) -> usize {
-            usize::from(self.0)
-        }
-    }
-
-    #[test]
-    fn fallible_insertion_stops_before_exceeding_the_key_domain() {
-        let mut map = TinyMap::<TwoKey, _>::new();
-
-        assert_eq!(map.try_insert(10).unwrap(), TwoKey(0));
-        assert_eq!(map.try_insert(20).unwrap(), TwoKey(1));
-        let error = map.try_insert(30).unwrap_err();
-
-        assert_eq!(error.max_len(), 2);
-        assert_eq!(error.attempted_len(), 3);
-        assert_eq!(map.values().copied().collect::<Vec<_>>(), vec![10, 20]);
-    }
-
-    #[test]
-    fn failed_key_aware_insertion_does_not_call_the_value_factory() {
-        let mut map = TinyMap::<TwoKey, _>::try_from_iter([10, 20]).unwrap();
-        let called = Cell::new(false);
-
-        let error = map
-            .try_insert_with_key(|_| {
-                called.set(true);
-                30
-            })
-            .unwrap_err();
-
-        assert_eq!(error.attempted_len(), 3);
-        assert!(!called.get());
-    }
-
-    #[test]
-    fn exact_extension_is_atomic_and_returns_the_allocated_span() {
-        let mut map = TinyMap::<TwoKey, _>::new();
-
-        let span = map.try_extend_exact([10, 20]).unwrap();
-        assert_eq!(span, crate::IndexSpan::new(0, 2));
-
-        let mut map = TinyMap::<TwoKey, _>::new();
-        map.try_insert(10).unwrap();
-        let error = map.try_extend_exact([20, 30]).unwrap_err();
-        assert_eq!(error.attempted_len(), 3);
-        assert_eq!(map.values().copied().collect::<Vec<_>>(), vec![10]);
-
-        let mut generated = Vec::new();
-        let mut map = TinyMap::<TwoKey, _>::new();
-        let span = map
-            .try_extend_exact_with_key([10, 20], |key, value| {
-                generated.push(key);
-                value + key.index()
-            })
-            .unwrap();
-        assert_eq!(span, crate::IndexSpan::new(0, 2));
-        assert_eq!(generated, vec![TwoKey(0), TwoKey(1)]);
-        assert_eq!(map.values().copied().collect::<Vec<_>>(), vec![10, 21]);
-    }
-
-    #[test]
-    fn fallible_collection_rejects_an_unrepresentable_dense_table() {
-        let error = TinyMap::<TwoKey, _>::try_from_iter([10, 20, 30]).unwrap_err();
-
-        assert_eq!(error.max_len(), 2);
-        assert_eq!(error.attempted_len(), 3);
-    }
-
-    #[test]
-    fn test_insert_and_get() {
-        let mut map = TinyMap::<TestKey, _>::new();
-        let key1 = map.insert(10);
-        let key2 = map.insert(20);
-
-        assert_eq!(key1, TestKey::new(0));
-        assert_eq!(key2.as_u32(), 1);
-        assert_eq!(map[key1], 10);
-        assert_eq!(map[key2], 20);
-
-        assert_eq!(map.get(key1), Some(&10));
-        assert_eq!(map.get(key2), Some(&20));
-        assert_eq!(map.get(TestKey::from(2)), None);
-    }
-
-    #[test]
-    fn owned_map_exposes_a_borrowed_typed_view() {
-        let map = [10, 20, 30].into_iter().collect::<TinyMap<DefaultKey, _>>();
-
-        let view = map.as_view();
-
-        assert_eq!(view[DefaultKey(1)], 20);
-        assert_eq!(view.get(DefaultKey(3)), None);
-    }
-
-    #[test]
-    fn test_len_and_is_empty() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        assert_eq!(map.len(), 0);
-        assert!(map.is_empty());
-
-        map.insert(10);
-        assert_eq!(map.len(), 1);
-        assert!(!map.is_empty());
-    }
-
-    #[test]
-    fn test_keys() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        let key0 = map.insert(10);
-        let key1 = map.insert(20);
-
-        let keys: Vec<_> = map.keys().collect();
-        assert_eq!(keys, vec![key0, key1]);
-    }
-
-    #[test]
-    fn test_values() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        map.insert(10);
-        map.insert(20);
-
-        let values: Vec<_> = map.values().collect();
-        assert_eq!(values, vec![&10, &20]);
-    }
-
-    #[test]
-    fn test_values_mut() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        let key0 = map.insert(10);
-        let key1 = map.insert(20);
-
-        for value in map.values_mut() {
-            *value *= 2;
-        }
-
-        assert_eq!(map[key0], 20);
-        assert_eq!(map[key1], 40);
-    }
-
-    #[test]
-    fn test_iter() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        let key0 = map.insert(10);
-        let key1 = map.insert(20);
-
-        let entries: Vec<_> = map.iter().collect();
-        assert_eq!(entries, vec![(key0, &10), (key1, &20)]);
-    }
-
-    #[test]
-    fn test_from_iter() {
-        let values = vec![10, 20, 30];
-        let map: TinyMap<TestKey, _> = values.into_iter().collect();
-
-        assert_eq!(map[TestKey::from(0)], 10);
-        assert_eq!(map[TestKey::from(1)], 20);
-        assert_eq!(map[TestKey::from(2)], 30);
-    }
-
-    #[test]
-    fn test_into_iter() {
-        let mut map = TinyMap::<TestKey, i32>::default();
-        map.insert(10);
-        map.insert(20);
-
-        let entries: Vec<_> = map.into_iter().collect();
-        assert_eq!(
-            entries,
-            vec![(TestKey::from(0), 10), (TestKey::from(1), 20)]
-        );
-    }
-}
+mod tests;

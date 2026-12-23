@@ -1,3 +1,5 @@
+//! Borrows a slice for typed key access.
+
 use core::{marker::PhantomData, ops::Index};
 
 use crate::{IndexSpan, Key};
@@ -7,7 +9,9 @@ use crate::{IndexSpan, Key};
 /// Copying or cloning the view preserves its backing slice without copying or cloning values.
 #[derive(Debug)]
 pub struct TinyMapView<'a, K: Key, V> {
+    /// Contiguous values in key order.
     data: &'a [V],
+    /// Restricts indexing to the declared key type.
     _key: PhantomData<K>,
 }
 
@@ -64,8 +68,8 @@ impl<'a, K: Key, V> TinyMapView<'a, K, V> {
     }
 
     /// Iterates over the keys in dense key order.
-    pub fn keys(&self) -> impl Iterator<Item = K> {
-        (0..self.len()).map(K::from)
+    pub fn keys(&self) -> crate::Keys<K> {
+        crate::Keys::from_span(0, self.len()).expect("validated dense key domain")
     }
 
     /// Iterates over `(key, value)` pairs in dense key order.

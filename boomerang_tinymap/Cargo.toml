@@ -13,16 +13,18 @@ exclude.workspace = true
 
 [features]
 default = ["alloc", "serde"]
+## Enable owned tables and bit sets that allocate storage.
 alloc = ["dep:fixedbitset"]
+## Enable standard library support for owned tables and errors.
 std = ["alloc", "fixedbitset/std", "thiserror/std"]
 
-## Support for serialization
+## Serialize owned tables with Serde.
 serde = ["dep:serde", "alloc"]
 
 [dependencies]
 document-features = { workspace = true }
 fixedbitset = { version = "0.5", optional = true, default-features = false }
-serde = { version = "1.0", optional = true, default-features = false, features = ["derive", "alloc"] }
+serde = { workspace = true, optional = true, features = ["derive", "alloc"] }
 thiserror = { workspace = true, default-features = false }
 
 [target.'cfg(not(target_os = "none"))'.dev-dependencies]

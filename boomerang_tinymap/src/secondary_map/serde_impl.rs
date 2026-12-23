@@ -1,3 +1,5 @@
+//! Encodes only occupied entries as key and value pairs.
+
 use serde::{de, Deserialize, Deserializer, Serialize, Serializer};
 
 use super::*;
@@ -12,7 +14,9 @@ where
     }
 }
 
+/// Restores a sparse map from key and value pairs.
 struct TinySecondaryMapVisitor<K: Key, V> {
+    /// Identifies the result type without storage for a map.
     marker: PhantomData<fn() -> TinySecondaryMap<K, V>>,
 }
 

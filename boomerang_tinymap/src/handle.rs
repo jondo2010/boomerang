@@ -80,8 +80,11 @@ use crate::Key;
 
 /// Fixed-capacity private storage for stable handles created after an owning root is pinned.
 pub struct HandleTable<K: Key, T: ?Sized, const N: usize> {
+    /// Target addresses in owner key order.
     slots: [Option<NonNull<T>>; N],
+    /// Restricts indexing to the declared key type.
     key: PhantomData<fn(K)>,
+    /// Prevents movement after the owner pins the table.
     _pinned: PhantomPinned,
 }
 
@@ -138,7 +141,9 @@ impl<K: Key, T: ?Sized, const N: usize> Default for HandleTable<K, T, N> {
 
 /// Shared execution-phase access to a fully linked handle table.
 pub struct LinkedHandleTable<'a, K: Key, T: ?Sized, const N: usize> {
+    /// Borrows all linked addresses for the execution phase.
     table: &'a HandleTable<K, T, N>,
+    /// Limits access to the lifetime of the shared targets.
     targets: PhantomData<&'a T>,
 }
 
@@ -156,8 +161,11 @@ impl<'a, K: Key, T: ?Sized, const N: usize> LinkedHandleTable<'a, K, T, N> {
 
 /// A copyable, non-owning reference into a pinned owning root.
 pub struct Handle<'a, K: Key, T: ?Sized> {
+    /// Stable address of the linked target.
     pointer: NonNull<T>,
+    /// Identifies the key domain of the source table.
     key: PhantomData<fn(K)>,
+    /// Ties shared access to the lifetime of the pinned target.
     target: PhantomData<&'a T>,
 }
 

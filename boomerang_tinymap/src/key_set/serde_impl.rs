@@ -15,7 +15,9 @@ where
     }
 }
 
+/// Builds a key set from a sequence of keys.
 struct KeySetVisitor<K: Key> {
+    /// Identifies the result type without storage for a set.
     marker: PhantomData<fn() -> KeySet<K>>,
 }
 

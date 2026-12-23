@@ -84,6 +84,7 @@ impl RouteTopology {
 /// Immutable, dense topology used by a conformance trace.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Topology {
+    /// Source and destination for each route in the trace.
     routes: TinyMap<Route, RouteTopology>,
 }
 
@@ -405,6 +406,7 @@ impl FaultEffect {
         }
     }
 
+    /// Identify the affected frame by ordinal and simulation tick.
     const fn key(self) -> (u64, u64) {
         match self {
             Self::Drop { ordinal, tick }
@@ -419,6 +421,7 @@ impl FaultEffect {
 /// A validated deterministic sequence of lower-layer fault effects.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FaultScript {
+    /// Faults in the order that the harness checks them.
     effects: Vec<FaultEffect>,
 }
 
@@ -455,6 +458,7 @@ impl FaultScript {
         Ok(Self { effects })
     }
 
+    /// Find the fault that applies to this frame and tick.
     fn effect(&self, ordinal: u64, tick: u64) -> Option<FaultEffect> {
         self.effects
             .iter()
@@ -499,23 +503,33 @@ impl ScheduledOutcome {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// A frame that the fault script delayed.
 struct PendingFrame {
+    /// First tick at which the frame can leave its lane.
     release_tick: u64,
+    /// Trace operation to deliver after the delay.
     step: VectorStep,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Frames that await release on one ordered channel.
 struct LaneState {
+    /// Keep later frames behind the first delayed frame.
     pending: Vec<PendingFrame>,
 }
 
 /// Deterministically applies a fault script while preserving each dense lane's FIFO boundary.
 #[derive(Clone, Debug)]
 pub struct OrderedFaultScheduler {
+    /// Independent delivery queues for the test channels.
     lanes: TinyMap<Lane, LaneState>,
+    /// Faults to apply during delivery.
     script: FaultScript,
+    /// Current simulation tick.
     tick: u64,
+    /// Ordinal to assign to the next frame.
     next_ordinal: u64,
+    /// First failure that ended delivery.
     failure: Option<Failure>,
 }
 
@@ -605,6 +619,7 @@ impl OrderedFaultScheduler {
         outcomes
     }
 
+    /// Retain the failure and return its trace outcome.
     fn fail(&mut self, failure: Failure) -> Vec<ScheduledOutcome> {
         let failure = *self.failure.get_or_insert(failure);
         vec![ScheduledOutcome::failed(failure)]
@@ -612,16 +627,24 @@ impl OrderedFaultScheduler {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// Progress and outstanding input for one member.
 struct MemberState {
+    /// Last published revision and next event, if any.
     publication: Option<(u64, Option<WireTag>)>,
+    /// Latest tag that the member completed.
     completion: Option<WireTag>,
+    /// Revision and horizon of the latest grant.
     granted: Option<(u64, WireTag)>,
+    /// True after this member reports shutdown.
     stopped: bool,
+    /// Revision that the member confirmed as idle.
     idle_confirmation: Option<u64>,
+    /// Ordered payload tags that still need completion.
     in_transit: Vec<WireTag>,
 }
 
 impl MemberState {
+    /// Find the earliest tag among published work and pending input.
     fn earliest(&self) -> WireTag {
         let published = match self.publication {
             None => WireTag::NEVER,
@@ -637,10 +660,15 @@ impl MemberState {
 
 /// A portable semantic coordinator that owns trace-local coordination state.
 pub struct ReferenceCoordinator {
+    /// Progress state indexed by the trace member key.
     members: TinyMap<Member, MemberState>,
+    /// Route endpoints and delays for this trace.
     topology: Topology,
+    /// Maximum pending input tags per member.
     in_transit_capacity: usize,
+    /// First coordination failure in this trace.
     failure: Option<Failure>,
+    /// True after the coordinator authorizes idle shutdown.
     idle_authorized: bool,
 }
 
@@ -723,6 +751,7 @@ impl ReferenceCoordinator {
         outcomes
     }
 
+    /// Check a new revision before updating the next event.
     fn publish(
         &mut self,
         member: Member,
@@ -758,6 +787,7 @@ impl ReferenceCoordinator {
         Vec::new()
     }
 
+    /// Record completion and retire input through the completed tag.
     fn complete(&mut self, member: Member, tag: WireTag) -> Vec<Outcome> {
         let state = &self.members[member];
         if state.stopped {
@@ -775,6 +805,7 @@ impl ReferenceCoordinator {
         Vec::new()
     }
 
+    /// Validate the sender and record the delivery at the destination.
     fn payload(&mut self, member: Member, route: Route, tag: WireTag) -> Vec<Outcome> {
         if self.members[member].stopped {
             return self.fail(member, Failure::Stopped);
@@ -807,6 +838,7 @@ impl ReferenceCoordinator {
         vec![Outcome::payload(route_topology.target, route, tag)]
     }
 
+    /// Record termination for one member.
     fn stop(&mut self, member: Member) -> Vec<Outcome> {
         if self.members[member].stopped {
             return self.fail(member, Failure::Stopped);
@@ -818,6 +850,7 @@ impl ReferenceCoordinator {
         vec![Outcome::Stopped { member }]
     }
 
+    /// Issue new grants when progress permits them.
     fn grants(&mut self) -> Vec<Outcome> {
         let mut grants = Vec::new();
         for member in self.members.keys().collect::<Vec<_>>() {
@@ -854,6 +887,7 @@ impl ReferenceCoordinator {
         grants
     }
 
+    /// Compute the safe horizon from upstream progress and route delays.
     fn permitted(&self, member: Member) -> Result<WireTag, Failure> {
         let mut frontier = WireTag::FOREVER;
         for (_, route) in self
@@ -890,12 +924,14 @@ impl ReferenceCoordinator {
         Ok(frontier)
     }
 
+    /// Record a protocol failure for the specified member.
     fn fail(&mut self, member: Member, failure: Failure) -> Vec<Outcome> {
         let failure = *self.failure.get_or_insert(failure);
         vec![Outcome::Failed { member, failure }]
     }
 }
 
+/// Accept only finite event tags at or after zero.
 fn event_tag(tag: WireTag) -> bool {
     tag.is_finite() && tag >= WireTag::ZERO
 }

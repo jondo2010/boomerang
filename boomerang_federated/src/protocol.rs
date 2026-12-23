@@ -1,4 +1,6 @@
-use std::fmt;
+//! Define the tags and messages that participants exchange with the coordinator.
+
+use core::fmt;
 
 /// A protocol tag independent of process-local clocks and architecture-sized integers.
 #[derive(
@@ -111,6 +113,7 @@ impl fmt::Display for WireTag {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct WireDelay {
+    /// Nanoseconds to add at the destination.
     nanos: u64,
 }
 

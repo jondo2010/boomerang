@@ -1,3 +1,5 @@
+//! Encode and decode application values within the transport payload limit.
+
 use super::MAX_PAYLOAD_BYTES;
 use core::marker::PhantomData;
 use serde::{Deserialize, Serialize};
@@ -16,7 +18,9 @@ pub trait PayloadCodec<'de> {
     fn decode(bytes: &'de [u8], scratch: &mut [u8]) -> Result<Self::Value, Self::Error>;
 }
 
+/// Restrict implementations to the supported wire types.
 mod sealed {
+    /// Mark a type that the wire codec supports.
     pub trait Value {}
     /// Seals supported scalar and borrowed Serde destinations.
     macro_rules! values { ($($t:ty),*) => { $(impl Value for $t {})* }; }

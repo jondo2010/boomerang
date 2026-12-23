@@ -71,7 +71,7 @@
 //! `boomerang::coordination` target. Client/RTI events carry the compiler-issued coordination
 //! fingerprint and an owning typed Federate key where applicable (a server-wide failure has
 //! no single owner). Runtime and channel events inherit context from
-//! [`RtiClientBindings::execution_span`](crate::compiled::RtiClientBindings::execution_span);
+//! `RtiClientBindings::execution_span`;
 //! enter it before connecting and executing a Federate.
 //! Application entry points enter the span and propagate the subscriber to worker threads.
 //! Route, tag, and revision fields are included when that event concerns them.
@@ -95,16 +95,12 @@
 //! display labels from compiled artifacts outside execution. Events describe local transitions,
 //! not a global clock: an enqueue can wake another thread before its sender logs completion.
 //! Use FIFO, tags, revisions, and these typed keys to reconstruct causal order.
-mod client;
 pub mod hosted;
 pub mod in_memory;
 mod state;
-#[cfg(test)]
-mod tests;
 
 use crate::WireTag;
-use boomerang_runtime::image::{FederateIndex, RtiRouteIndex};
-pub use client::{CentralRtiClient, RtiClientBindings};
+use boomerang_runtime_types::image::{FederateIndex, RtiRouteIndex};
 pub use state::{CompiledRti, RtiResourceError};
 
 /// Compiler-issued shared coordination digest, identical at the core and wire boundary.

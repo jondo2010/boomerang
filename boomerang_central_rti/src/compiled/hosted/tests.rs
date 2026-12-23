@@ -47,7 +47,7 @@ fn connection_drop_joins_worker_even_with_live_sink() {
 
 /// Runs a two-member standalone image with borrowed tables inside its owning thread.
 fn server(timeout: Duration) -> (SocketAddr, JoinHandle<Result<(), CentralRtiError>>) {
-    use boomerang_runtime::image::{
+    use boomerang_runtime_types::image::{
         IdentityTable, RecoveryPolicy, RtiImage, RtiImageView, RtiMemberImage,
     };
     use tinymap::{SliceRange, TinyMapRef};
@@ -147,7 +147,7 @@ fn fingerprint_mismatch_releases_other_admitted_peer() {
     let contract = test_contract();
     let (source, mut session) = admitted_peer(address, timeout, &contract);
     let (rt, mut source, _writer) = framed(source, timeout);
-    let target = connect(address, "target", timeout).unwrap();
+    let mut target = connect(address, "target", timeout).unwrap();
     target
         .sink()
         .send(RtiRequest::Hello {
@@ -158,6 +158,7 @@ fn fingerprint_mismatch_releases_other_admitted_peer() {
     assert!(
         matches!(session.decode(&bytes).unwrap(), canonical::Message::Reply(Reply::Failed { message }) if message.contains("fingerprint mismatch"))
     );
+    assert!(target.receive(timeout).is_err());
     assert!(server
         .join()
         .unwrap()
@@ -209,16 +210,6 @@ fn outbound_payload_size_is_bounded_before_submission() {
             payload: vec![0; MAX_FRAME_BYTES]
         })
         .is_err());
-}
-
-#[test]
-fn json_codec_bounds_payload_before_transport_submission() {
-    let bytes = encode_json(&42_u32).unwrap();
-    assert_eq!(decode_json::<u32>(&bytes).unwrap(), 42);
-    assert!(encode_json(&"x".repeat(MAX_FRAME_BYTES)).is_err());
-    assert!(
-        decode_json::<String>(format!("\"{}\"", "x".repeat(MAX_FRAME_BYTES)).as_bytes()).is_err()
-    );
 }
 
 #[test]
@@ -401,7 +392,7 @@ fn test_contract() -> WireContract<'static> {
 
 /// Binds a test route table without manufacturing or casting its typed keys.
 fn test_contract_routes(
-    routes: &'static [boomerang_runtime::image::RtiRouteImage<'static>],
+    routes: &'static [boomerang_runtime_types::image::RtiRouteImage<'static>],
 ) -> WireContract<'static> {
     use boomerang_federated::wire::{Contract, CoordinationFingerprint};
     use tinymap::TinyMapRef;
@@ -410,7 +401,9 @@ fn test_contract_routes(
         [3; 32],
         TinyMapRef::from_slice(&["source", "target"]),
         TinyMapRef::from_slice(routes),
-        |route: &boomerang_runtime::image::RtiRouteImage<'_>| (route.source(), route.target()),
+        |route: &boomerang_runtime_types::image::RtiRouteImage<'_>| {
+            (route.source(), route.target())
+        },
     )
 }
 
@@ -666,7 +659,7 @@ fn remote_failure_closes_admission_and_cancels_stalled_output() {
     peer.set_nonblocking(false).unwrap();
     sender.set_nonblocking(true).unwrap();
     while sender.write(&[0; 8192]).is_ok() {}
-    use boomerang_runtime::image::*;
+    use boomerang_runtime_types::image::*;
     static ROUTES: [RtiRouteImage; 1] = [RtiRouteImage::new(
         BoundaryId::new("pipe"),
         FlowIndex::new(0),

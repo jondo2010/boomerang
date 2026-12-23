@@ -4,7 +4,7 @@
 //! model network framing, backpressure, or cross-process authentication. The harness owns RTI
 //! dispatch and lifetime, binding each sender to a member resolved from its stable identity.
 use super::{CentralRtiError, RtiReply, RtiReplySource, RtiRequest, RtiRequestSink};
-use boomerang_runtime::image::FederateIndex;
+use boomerang_runtime_types::image::FederateIndex;
 use std::{sync::mpsc, time::Duration};
 
 /// Reference request sender bound to one RTI-local member.

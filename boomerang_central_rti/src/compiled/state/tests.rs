@@ -1,6 +1,6 @@
 //! Behavioral grant checks over precomputed images; no legacy topology oracle.
 use super::*;
-use boomerang_runtime::image::{
+use boomerang_runtime_types::image::{
     BoundaryId, CodecCapabilityIndex, CodecPolicy, FlowIndex, IdentityTable, RtiDependencyImage,
     RtiImage, RtiMemberImage, RtiRouteImage, SliceRange, TinyMapRef, TransportCapabilityIndex,
     TransportPolicy,
@@ -230,14 +230,14 @@ static CYCLE: RtiImage<'static> = RtiImage::new(
             RecoveryPolicy::FailStop,
             SliceRange::new(0, 1),
             SliceRange::new(1, 2),
-            SliceRange::new(0, 2),
+            SliceRange::new(0, 1),
             2,
         ),
         RtiMemberImage::new(
             RecoveryPolicy::FailStop,
             SliceRange::new(3, 1),
             SliceRange::new(4, 2),
-            SliceRange::new(2, 2),
+            SliceRange::new(1, 1),
             2,
         ),
     ]),
@@ -249,7 +249,7 @@ static CYCLE: RtiImage<'static> = RtiImage::new(
         RtiDependencyImage::new(A, 10),
         RtiDependencyImage::new(B, 20),
     ],
-    &[A, B, A, B],
+    &[B, A],
     TinyMapRef::from_slice(&[route("a-b", A, B, 10), route("b-a", B, A, 10)]),
     IdentityTable::from_slice(&["flow"]),
     IdentityTable::from_slice(&[]),
@@ -520,4 +520,134 @@ fn dnet_tightening_reaches_idle_members_before_their_next_net() {
             && matches!(d.reply, RtiReply::SuppressPublication { tag } if tag == WireTag::finite(10, 0))),
         "an idle member can wake and suppress NET using its retained DNET advice"
     );
+}
+
+/// A downstream snapshot can precede the last upstream publication.
+#[test]
+fn coordinated_stop_includes_deliveries_after_the_receiver_pauses() {
+    for (first, second, cutoff) in [
+        (5, 0, WireTag::finite(4, 8)),
+        (3, 5, WireTag::finite(7, 0)),
+        (5, 3, WireTag::finite(7, 0)),
+    ] {
+        stop_after_delivery(first, second, cutoff);
+    }
+}
+
+/// Concurrent requests select the shortest delay after the in-transit floor.
+fn stop_after_delivery(first: u64, second: u64, cutoff: WireTag) {
+    let view =
+        RtiImageView::new(CHAIN.clone(), IdentityTable::from_slice(&["a", "b", "c"])).unwrap();
+    let mut rti = CompiledRti::coordinated(view, IDENTITY).unwrap();
+    for member in [A, B, C] {
+        rti.handle(member, RtiRequest::Hello { identity: IDENTITY });
+    }
+    assert!(rti.handle(A, RtiRequest::Ready).is_empty());
+    assert!(rti.handle(B, RtiRequest::Ready).is_empty());
+    let start = rti.handle(C, RtiRequest::Ready);
+    assert_eq!(start.len(), 3);
+    assert!(start.iter().all(|d| d.reply == RtiReply::Start));
+    publish(&mut rti, A, 1, Some(WireTag::ZERO));
+    let prepare = rti.handle(B, RtiRequest::RequestStop { delay_nanos: first });
+    assert_eq!(prepare.len(), 3);
+    assert!(prepare.iter().all(|d| d.reply == RtiReply::PrepareStop));
+    let early = RtiRequest::StopReady {
+        floor: WireTag::finite(2, 0),
+    };
+    assert!(rti.handle(B, early.clone()).is_empty());
+    assert!(rti
+        .handle(
+            A,
+            RtiRequest::RequestStop {
+                delay_nanos: second
+            }
+        )
+        .is_empty());
+    let tag = WireTag::finite(4, 7);
+    let data = rti.handle(
+        A,
+        RtiRequest::Payload {
+            route: RtiRouteIndex::new(0),
+            tag,
+            payload: vec![42],
+        },
+    );
+    assert!(data
+        .iter()
+        .any(|d| matches!(d.reply, RtiReply::Payload { .. })));
+    assert!(rti.handle(A, early).is_empty());
+    let commit = rti.handle(
+        C,
+        RtiRequest::StopReady {
+            floor: WireTag::finite(3, 0),
+        },
+    );
+    assert_eq!(commit.len(), 3);
+    assert!(commit
+        .iter()
+        .all(|d| d.reply == RtiReply::CommitStop { tag: cutoff }));
+    // A's last candidate still blocks the final delivery until A stops.
+    assert!(grants(publish(&mut rti, B, 1, Some(tag))).is_empty());
+    let stopped = rti.handle(A, RtiRequest::Stopped);
+    assert!(stopped.iter().any(|d| d.member == B
+        && matches!(d.reply, RtiReply::Grant { tag: horizon, .. } if Some(horizon) == cutoff.checked_predecessor())));
+    let late = publish(&mut rti, B, 2, Some(cutoff));
+    assert_eq!(late.len(), 3);
+    assert!(late
+        .iter()
+        .all(|d| matches!(d.reply, RtiReply::Failed { .. })));
+}
+
+/// An idle report can cross an incoming payload. Completion alone cannot rule out new local work.
+#[test]
+fn feedback_requires_fresh_idle_after_the_last_delivery() {
+    let view = RtiImageView::new(CYCLE.clone(), IdentityTable::from_slice(&["a", "b"])).unwrap();
+    let mut rti = CompiledRti::coordinated(view, IDENTITY).unwrap();
+    for member in [A, B] {
+        rti.handle(member, RtiRequest::Hello { identity: IDENTITY });
+    }
+    for member in [A, B] {
+        rti.handle(member, RtiRequest::Ready);
+    }
+    publish(&mut rti, A, 1, Some(WireTag::ZERO));
+    publish(&mut rti, B, 1, None);
+    rti.handle(A, RtiRequest::RequestStop { delay_nanos: 0 });
+    for member in [A, B] {
+        rti.handle(
+            member,
+            RtiRequest::StopReady {
+                floor: WireTag::finite(11, 0),
+            },
+        );
+    }
+    let tag = WireTag::finite(10, 0);
+    let replies = rti.handle(
+        A,
+        RtiRequest::Payload {
+            route: RtiRouteIndex::new(0),
+            tag,
+            payload: vec![42],
+        },
+    );
+    assert!(matches!(replies[0].reply, RtiReply::Payload { .. }));
+    let closed = |replies: Vec<RtiDelivery>| {
+        replies
+            .into_iter()
+            .filter_map(|d| {
+                assert!(!matches!(d.reply, RtiReply::Failed { .. }), "{:?}", d.reply);
+                (d.reply == RtiReply::InputsClosed).then_some(d.member)
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(closed(publish(&mut rti, B, 2, None)).is_empty());
+    assert!(closed(publish(&mut rti, A, 2, None)).is_empty());
+    assert!(closed(publish(&mut rti, B, 3, Some(tag))).is_empty());
+    assert!(closed(rti.handle(B, RtiRequest::Complete { tag })).is_empty());
+    let mut members = closed(publish(&mut rti, B, 4, None));
+    members.sort();
+    assert_eq!(members, [A, B]);
+    assert!(rti.handle(B, RtiRequest::Stopped).is_empty());
+    let done = rti.handle(A, RtiRequest::Stopped);
+    assert_eq!(done.len(), 2);
+    assert!(done.iter().all(|d| d.reply == RtiReply::Stopped));
 }

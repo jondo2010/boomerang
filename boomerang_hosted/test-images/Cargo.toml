@@ -1,0 +1,11 @@
+[package]
+name = "boomerang_hosted_test_images"
+version = "0.0.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+boomerang_runtime = { path = "../../boomerang_runtime", default-features = false }
+boomerang_runtime_types = { path = "../../boomerang_runtime_types", default-features = false }
+tinymap = { workspace = true, features = ["alloc"] }

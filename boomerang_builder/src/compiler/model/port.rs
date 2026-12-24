@@ -1,3 +1,5 @@
+//! Port directions and bank membership.
+
 use super::BankMember;
 use crate::compiler::{ModeId, PortId, ReactorId};
 

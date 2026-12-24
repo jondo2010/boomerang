@@ -1,0 +1,18 @@
+[package]
+name = "boomerang-runtime-probe"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[features]
+default = []
+## Enable deferred effect handling in the scheduler.
+deferred-effects = ["boomerang_runtime/deferred-effects"]
+
+[dependencies]
+document-features = "0.2"
+boomerang_runtime = { path = "../../..", default-features = false }
+boomerang_runtime_types = { path = "../../../../boomerang_runtime_types", default-features = false }
+tinymap = { package = "boomerang_tinymap", path = "../../../../boomerang_tinymap", default-features = false }

@@ -1,0 +1,34 @@
+[package]
+name = "generated-runtime-multi"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[features]
+default = []
+## Add a logical delay to the test route.
+delayed = []
+## Use a physical route between test components.
+physical-route = []
+## Build the deployment without intercomponent routes.
+route-less = []
+## Deliver one publication to multiple destinations.
+fanout = []
+## Place all components in one Enclave.
+single-enclave = []
+
+[dependencies]
+document-features = "0.2"
+boomerang_hosted = { path = "../../../../boomerang_hosted" }
+boomerang_runtime = { path = "../../../../boomerang_runtime", default-features = false }
+boomerang_runtime_types = { path = "../../../../boomerang_runtime_types", default-features = false }
+tinymap = { package = "boomerang_tinymap", path = "../../../../boomerang_tinymap", default-features = false }
+
+[build-dependencies]
+boomerang = { path = "../../../../boomerang" }
+boomerang_builder = { path = "../../../../boomerang_builder" }
+boomerang_codegen = { path = "../../..", features = ["cargo-build"] }
+boomerang_runtime_types = { path = "../../../../boomerang_runtime_types" }
+
+[workspace]
+resolver = "2"

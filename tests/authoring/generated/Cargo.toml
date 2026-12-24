@@ -1,0 +1,22 @@
+[package]
+name = "authoring-generated"
+version = "0.0.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+anyhow.workspace = true
+rx = { package = "boomerang", path = "../../../boomerang", default-features=false,features = ["portable"] }
+contracts = { package = "authoring-contracts", path = "../contracts" }
+
+[build-dependencies]
+anyhow.workspace = true
+rx = { package = "boomerang", path = "../../../boomerang", default-features = false, features = ["builder"] }
+contracts = { package = "authoring-contracts", path = "../contracts" }
+boomerang_codegen.workspace = true
+
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+rx = { package = "boomerang", path = "../../../boomerang", default-features = false, features = ["telemetry"] }
+boomerang_hosted = { workspace = true, features = ["bounded-tracing"] }
+tracing.workspace = true
+tracing-bounded.workspace = true

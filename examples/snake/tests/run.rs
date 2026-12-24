@@ -48,7 +48,8 @@ fn telemetry_reports_both_schedulers_through_shutdown() {
             .output()
             .expect("Unix PTY coverage requires Python 3")
     });
-    let mut samples = BTreeMap::<String, Vec<boomerang_runtime::ObservationSnapshot>>::new();
+    let mut samples =
+        BTreeMap::<String, Vec<boomerang_runtime_types::observation::ObservationSnapshot>>::new();
     let mut artifact = None;
     loop {
         let mut bytes = [0; MAX_DATAGRAM_BYTES];
@@ -97,15 +98,14 @@ fn telemetry_reports_both_schedulers_through_shutdown() {
     );
     for (source, snapshots) in samples {
         assert!(
-            snapshots
-                .iter()
-                .any(|sample| sample.lifecycle == boomerang_runtime::SchedulerLifecycle::Running),
+            snapshots.iter().any(|sample| sample.lifecycle
+                == boomerang_runtime_types::observation::SchedulerLifecycle::Running),
             "{source}: no running snapshot"
         );
         let last = snapshots.last().unwrap();
         assert_eq!(
             last.lifecycle,
-            boomerang_runtime::SchedulerLifecycle::Stopped,
+            boomerang_runtime_types::observation::SchedulerLifecycle::Stopped,
             "{source}"
         );
         assert!(

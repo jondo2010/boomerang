@@ -1,3 +1,5 @@
+//! Stage-specific errors with deployment context.
+
 use boomerang_builder::compiler::{
     CompileError, ComponentInstanceId, ImplementationId, RequiredBinding, ResolveError,
 };
@@ -55,6 +57,7 @@ pub struct CompilationError {
     source: Option<Box<dyn std::error::Error + Send + Sync>>,
 }
 impl CompilationError {
+    /// Create a diagnostic before attaching application context.
     pub(crate) fn new(stage: Stage, code: DiagnosticCode, message: impl Into<String>) -> Self {
         Self {
             diagnostic: Box::new(Diagnostic {
@@ -69,22 +72,27 @@ impl CompilationError {
             source: None,
         }
     }
+    /// Retain the underlying error for source inspection.
     pub(crate) fn cause(mut self, source: impl std::error::Error + Send + Sync + 'static) -> Self {
         self.source = Some(Box::new(source));
         self
     }
+    /// Identify the deployment that failed compilation.
     pub(crate) fn deployment(mut self, name: &str) -> Self {
         self.diagnostic.deployment = Some(name.into());
         self
     }
+    /// Attach the affected component instance.
     pub(crate) fn component(mut self, component: &ComponentInstanceId) -> Self {
         self.diagnostic.component = Some(component.clone());
         self
     }
+    /// Identify the implementation that produced the failure.
     pub(crate) fn implementation(mut self, implementation: &ImplementationId) -> Self {
         self.diagnostic.implementation = Some(implementation.clone());
         self
     }
+    /// Report a rendering failure with the binding symbol and its owners.
     pub(crate) fn render_binding(error: anyhow::Error, binding: &RequiredBinding) -> Self {
         let mut result = Self::new(Stage::Render, DiagnosticCode::Render, format!("{error:#}"))
             .component(binding.component())
@@ -93,6 +101,7 @@ impl CompilationError {
         result.source = Some(error.into_boxed_dyn_error());
         result
     }
+    /// Add deployment context while preserving any existing compilation diagnostic.
     pub(crate) fn render(error: anyhow::Error, name: &str) -> Self {
         match error.downcast::<Self>() {
             Ok(error) => error.deployment(name),
@@ -105,6 +114,7 @@ impl CompilationError {
             }
         }
     }
+    /// Translate a lowering error with its available component and boundary context.
     pub(crate) fn lower(error: CompileError, name: &str) -> Self {
         let mut result =
             Self::new(Stage::Lower, DiagnosticCode::Lower, error.to_string()).deployment(name);
@@ -150,6 +160,7 @@ impl CompilationError {
         }
         result.cause(error)
     }
+    /// Translate a deployment resolution error into a compiler diagnostic.
     pub(crate) fn resolve(error: ResolveError, name: &str) -> Self {
         let mut result =
             Self::new(Stage::Resolve, DiagnosticCode::Resolve, error.to_string()).deployment(name);

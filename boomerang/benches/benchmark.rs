@@ -2,60 +2,70 @@ use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criteri
 
 use boomerang::prelude::*;
 
-struct HelloBench {
-    my_i: u32,
+#[derive(Default, Interface)]
+struct Ports {
+    input: Input<u32>,
+    output: Output<u32>,
 }
 
-#[reactor(state = HelloBench)]
-fn HelloBenchReactor(#[input] in1: u32, #[output] out1: u32) -> impl Reactor {
-    timer! { tim1(100 msec, 1 sec) };
+#[derive(Resources)]
+struct Clock {
+    tick: Timer,
+}
 
-    ctx.connect_port(out1, in1, None, false)?;
-
-    reaction! {
-        ReactionFoo (tim1) -> out1 {
-            state.my_i += 1;
-            *out1 = Some(state.my_i);
+impl Default for Clock {
+    fn default() -> Self {
+        Self {
+            tick: Timer::with_offset(100_000_000, 1_000_000_000),
         }
     }
+}
 
-    reaction! {
-        ReactionBar (in1) {
-            if in1.unwrap() >= 10000 {
-                ctx.schedule_shutdown(None);
-            }
+#[derive(Reactor)]
+#[reactor(interface = Ports, resources = Clock)]
+struct HelloBench(u32);
+
+#[reactions]
+impl HelloBench {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self(0)
+    }
+
+    #[reaction(tick)]
+    fn publish(&mut self, mut output: Out<u32>) -> ReactionResult {
+        self.0 += 1;
+        output.set(self.0)
+    }
+
+    #[reaction]
+    fn receive(&self, value: &u32, stop: Stop) -> ReactionResult {
+        if *value >= 10_000 {
+            stop.request()?;
         }
+        Ok(())
     }
 }
 
 fn bench(c: &mut Criterion) {
     let mut group = c.benchmark_group("benchmark");
 
-    for count in [100, 1000 /*10000 100000, 1000000*/].into_iter() {
+    for count in [100, 1000].into_iter() {
         group.sample_size(count);
         group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, &_count| {
             b.iter_batched(
                 || {
-                    let mut assembly = Assembly::new();
-                    let reactor = HelloBenchReactor();
-                    let _reactor = reactor
-                        .build(
-                            "benchmark",
-                            HelloBench { my_i: 0 },
-                            None,
-                            None,
-                            None,
-                            false,
-                            &mut assembly,
-                        )
+                    let mut graph = TopologyBuilder::new("benchmark").unwrap();
+                    let timer = graph.component::<HelloBench>("timer", ()).unwrap();
+                    graph
+                        .connect(&timer.ports.output, &timer.ports.input)
                         .unwrap();
-                    let config = runtime::Config::default().with_fast_forward(true);
-                    let runtime_assembly = assembly.into_runtime_assembly(&config).unwrap();
-                    let (enclave_key, enclave) = runtime_assembly.into_enclaves().next().unwrap();
-                    runtime::Scheduler::new(enclave_key, enclave, config, None)
+                    let graph = graph.finish().unwrap();
+                    graph.compile().unwrap()
                 },
-                |mut sched| {
-                    sched.try_event_loop().unwrap();
+                |compiled| {
+                    let run = compiled.run_logical(None).unwrap();
+                    assert_eq!(run.state::<HelloBench>("timer").unwrap().0, 10_000);
                 },
                 BatchSize::SmallInput,
             );

@@ -8,17 +8,19 @@ repository.workspace = true
 
 [features]
 default = []
+## Generate application artifacts from a Cargo build script.
 cargo-build = ["dep:tempfile"]
 
 [dependencies]
+document-features.workspace = true
 anyhow.workspace = true
 blake3.workspace = true
 boomerang_federated.workspace = true
+boomerang_runtime_types = { workspace = true, features = ["serde"] }
 serde.workspace = true
 serde_json.workspace = true
 boomerang_builder = { workspace = true, features = ["descriptor-fingerprint"] }
-boomerang_runtime = { workspace = true, features = ["serde"] }
-tinymap.workspace = true
+tinymap = { workspace = true, features = ["alloc", "serde"] }
 proc-macro2 = "1"
 quote = "1"
 syn = { version = "3", features = ["full"] }

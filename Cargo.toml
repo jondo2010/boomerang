@@ -15,7 +15,6 @@ anyhow = "1.0"
 blake3 = "1.8"
 time = { version = "0.3", features = [] }
 document-features = "0.2"
-erased-serde = "0.4"
 itertools = "0.14"
 humantime = "2.3"
 futures-util = "0.3"
@@ -23,7 +22,7 @@ ratatui = "0.29"
 crossterm = { version = "0.28", features = ["event-stream"] }
 tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros"] }
 rayon = "1.10"
-serde = "1.0"
+serde = { version = "1.0", default-features = false }
 serde_json = "1.0"
 tempfile = "3"
 thiserror = { version = "2.0", default-features = false }
@@ -38,37 +37,51 @@ tracing-subscriber = { version = "0.3", features = [
     "env-filter",
 ] }
 tracing-tracy = { version = "0.11", features = ["flush-on-exit"] }
-variadics_please = "1.1"
 
 # Local crates
 boomerang = { path = "boomerang", version = "0.3.0" }
 boomerang_runtime = { path = "boomerang_runtime", version = "0.3.0" }
+boomerang_hosted = { path = "boomerang_hosted", version = "0.3.0" }
+boomerang_runtime_types = { path = "boomerang_runtime_types", version = "0.3.0" }
 boomerang_telemetry = { path = "boomerang_telemetry", version = "0.3.0" }
 boomerang_monitor = { path = "boomerang_monitor", version = "0.3.0" }
-boomerang_tinymap = { path = "boomerang_tinymap", version = "0.3.0" }
 boomerang_util = { path = "boomerang_util", version = "0.3.0" }
 boomerang_codegen = { path = "boomerang_codegen", version = "0.3.0" }
 boomerang_builder = { path = "boomerang_builder", version = "0.3.0" }
+boomerang_central_rti = { path = "boomerang_central_rti", version = "0.3.0", default-features = false }
 boomerang_federated = { path = "boomerang_federated", version = "0.3.0" }
-boomerang_central_rti = { path = "boomerang_central_rti", version = "0.3.0" }
 boomerang_macros = { path = "boomerang_macros", version = "0.3.0" }
-tinymap = { package = "boomerang_tinymap", path = "boomerang_tinymap", version = "0.3.0" }
+tinymap = { package = "boomerang_tinymap", path = "boomerang_tinymap", version = "0.3.0", default-features = false }
 
 [workspace]
 members = [
+    "tests/authoring/live",
+    "tests/authoring/generated",
+    "tests/authoring/contracts",
+    "tests/authoring/shared",
+    "benchmarks/scheduler",
     "boomerang",
     "boomerang_builder",
     "boomerang_codegen",
     "boomerang_federated",
     "boomerang_central_rti",
     "boomerang_macros",
+    "boomerang_runtime_types",
     "boomerang_runtime",
+    "boomerang_hosted",
+    "boomerang_hosted/test-images",
+    "boomerang_embassy",
     "boomerang_telemetry",
     "boomerang_monitor",
     "boomerang_tinymap",
     "tracing-bounded",
     "cargo-boomerang",
-    "examples/physical-input",
+    "tests/deployment",
+    "tests/process",
+    "tests/vehicle",
+    "tests/vehicle/vehicle-*",
+    "examples/deployment",
+    "examples/parallel-fanout",
     "examples/snake",
     "examples/snake/game",
     "examples/snake/keyboard",

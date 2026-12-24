@@ -6,7 +6,7 @@
 //!
 //! ## Transport contract
 //!
-//! TCP carries `boomerang.canonical.v1` frames with the portable Serde/Postcard
+//! TCP carries `boomerang.canonical.v0` frames with the portable Serde/Postcard
 //! envelope. Exact echoed admission must precede typed route traffic.
 //! Stable member identities resolve once during admission. Payload exchanges use
 //! typed route indices. The shared coordination digest covers canonical mappings,
@@ -42,11 +42,10 @@ use super::{
 #[cfg(test)]
 use crate::{compiled::CoordinationIdentity, WireTag};
 use boomerang_federated::{channel::Class, wire as canonical};
-use boomerang_runtime::image::{FederateIndex, RtiRouteIndex};
+use boomerang_runtime_types::image::{FederateIndex, RtiRouteIndex};
 use channel::{Envelope, Sender};
 use futures_util::StreamExt;
 use std::{
-    io::Write,
     net::{SocketAddr, TcpListener},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
@@ -64,8 +63,12 @@ mod server;
 mod wire;
 pub use boomerang_federated::channel::QUEUE_CAPACITY;
 pub use canonical::MAX_FRAME_BYTES;
+#[cfg(test)]
 use canonical::MAX_PAYLOAD_BYTES;
 pub use server::Server;
+
+/// Default operation budget shared by the hosted server and member connections.
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(15);
 pub use wire::WireContract;
 use wire::*;
 
@@ -223,7 +226,7 @@ impl RtiRequestSink for HostedSink {
     }
 }
 /// Owns one socket worker and bounded synchronous scheduler queues.
-/// Retain [`Self::sink`], then pass this owner to `CentralRtiClient::connect`.
+/// Submit requests through [`Self::sink`]. Receive replies through `RtiReplySource::receive` on this owner.
 /// Dropping the owner drains accepted requests within one deadline and joins the worker,
 /// even when producers retain sink handles. Waiting occurs only on the synchronous owner.
 /// Call these synchronous entrypoints outside an async executor.
@@ -564,46 +567,6 @@ fn dispatch(
 /// Adds transport context to diagnostics at the hosted boundary.
 fn failure(error: impl Into<HostedError>) -> CentralRtiError {
     error.into().into()
-}
-
-/// Serializes an application value for the hosted serde-json boundary codec.
-pub fn encode_json<T: serde::Serialize>(value: &T) -> Result<Vec<u8>, serde_json::Error> {
-    let mut output = BoundedJson(Vec::new());
-    serde_json::to_writer(&mut output, value)?;
-    Ok(output.0)
-}
-/// Decodes an application value for the hosted serde-json boundary codec.
-pub fn decode_json<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, serde_json::Error> {
-    if bytes.len() > MAX_PAYLOAD_BYTES {
-        return Err(serde_json::Error::io(payload_limit()));
-    }
-    serde_json::from_slice(bytes)
-}
-
-/// Bounded serializer output that refuses growth before appending oversized data.
-struct BoundedJson(
-    /// Application JSON bytes, excluding the hosted envelope.
-    Vec<u8>,
-);
-impl Write for BoundedJson {
-    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
-        if bytes.len() > MAX_PAYLOAD_BYTES.saturating_sub(self.0.len()) {
-            return Err(payload_limit());
-        }
-        self.0.extend_from_slice(bytes);
-        Ok(bytes.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
-
-/// Constructs the same actionable error for oversized JSON on either boundary direction.
-fn payload_limit() -> std::io::Error {
-    std::io::Error::new(
-        std::io::ErrorKind::InvalidData,
-        "hosted JSON payload exceeds maximum frame size",
-    )
 }
 
 #[cfg(test)]

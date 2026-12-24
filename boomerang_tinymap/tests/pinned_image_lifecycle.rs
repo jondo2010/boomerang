@@ -1,13 +1,12 @@
 use core::pin::{pin, Pin};
 use core::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 
 use boomerang_tinymap::{
     key_type, HandleTable, InlineStorage, LinkedHandleTable, SealedTinyMap, TinyMapBuilder,
 };
 
 key_type!(NodeKey);
-
-static DROPS: AtomicUsize = AtomicUsize::new(0);
 
 fn assert_send_sync<T: Send + Sync>() {}
 
@@ -20,11 +19,12 @@ fn handle_types_preserve_shared_reference_thread_traits() {
 
 struct Node {
     value: u16,
+    drops: Arc<AtomicUsize>,
 }
 
 impl Drop for Node {
     fn drop(&mut self) {
-        DROPS.fetch_add(1, Ordering::Relaxed);
+        self.drops.fetch_add(1, Ordering::Relaxed);
     }
 }
 
@@ -57,23 +57,34 @@ impl SealedImage {
     }
 }
 
-fn build_image() -> SealedImage {
+fn build_image() -> (SealedImage, Arc<AtomicUsize>) {
+    let drops = Arc::new(AtomicUsize::new(0));
     let mut nodes = TinyMapBuilder::<NodeKey, Node, InlineStorage<Node, 2>>::inline();
-    let first = nodes.try_insert(Node { value: 10 }).unwrap();
-    let second = nodes.try_insert(Node { value: 20 }).unwrap();
-    SealedImage {
+    let first = nodes
+        .try_insert(Node {
+            value: 10,
+            drops: drops.clone(),
+        })
+        .unwrap();
+    let second = nodes
+        .try_insert(Node {
+            value: 20,
+            drops: drops.clone(),
+        })
+        .unwrap();
+    let image = SealedImage {
         nodes: nodes.seal(),
         handles: HandleTable::new(),
         first,
         second,
-    }
+    };
+    (image, drops)
 }
 
 #[test]
 fn sealed_image_moves_before_pinning_then_links_stable_handles() {
-    DROPS.store(0, Ordering::Relaxed);
+    let (image, drops) = build_image();
     {
-        let image = build_image();
         let second_key = image.second;
         let moved_image = image;
         let mut pinned_image = pin!(moved_image);
@@ -83,7 +94,7 @@ fn sealed_image_moves_before_pinning_then_links_stable_handles() {
 
         assert_eq!(second.get().value, 20);
     }
-    assert_eq!(DROPS.load(Ordering::Relaxed), 2);
+    assert_eq!(drops.load(Ordering::Relaxed), 2);
 }
 
 trait Reading {
@@ -145,7 +156,7 @@ fn generated_root_owns_concrete_values_and_erases_only_handles() {
 
 #[test]
 fn relinking_after_the_previous_guard_drops_preserves_handle_identity() {
-    let image = build_image();
+    let (image, _) = build_image();
     let second_key = image.second;
     let mut image = pin!(image);
 

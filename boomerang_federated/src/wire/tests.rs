@@ -4,7 +4,7 @@ use core::error::Error as _;
 #[test]
 fn request_kind_str_classifies_variants_without_inspecting_contents() {
     struct Opaque;
-    let cases: [(Request<Opaque, Opaque, Opaque>, &str); 7] = [
+    let cases: [(Request<Opaque, Opaque, Opaque>, &str); 11] = [
         (
             Request::Hello {
                 identity: CoordinationFingerprint::new([1; 32]),
@@ -28,6 +28,15 @@ fn request_kind_str_classifies_variants_without_inspecting_contents() {
             "payload",
         ),
         (Request::ConfirmIdle { revision: 1 }, "confirm-idle"),
+        (Request::Ready, "ready"),
+        (Request::RequestStop { delay_nanos: 0 }, "request-stop"),
+        (
+            Request::StopReady {
+                floor: WireTag::ZERO,
+            },
+            "stop-ready",
+        ),
+        (Request::Stopped, "stopped"),
         (Request::Stop, "stop"),
         (Request::Abort { message: Opaque }, "abort"),
     ];
@@ -51,7 +60,7 @@ fn contract() -> Contract<'static, Member, Route, (Member, Member)> {
 }
 fn hello(member: &str) -> Handshake<'_> {
     Handshake {
-        protocol: 1,
+        protocol: PROTOCOL_VERSION,
         codec: CODEC_VERSION,
         coordination: CoordinationFingerprint::new([1; 32]),
         epoch: 0,
@@ -117,6 +126,27 @@ fn baseline_messages_have_canonical_vectors_and_borrow_payloads() {
             Message::Request(Request::Abort { message: "x" }),
             vec![0, 5, 1, b'x'],
         ),
+        (Message::Request(Request::Ready), vec![0, 6]),
+        (
+            Message::Request(Request::RequestStop { delay_nanos: 0 }),
+            vec![0, 7, 0],
+        ),
+        (
+            Message::Request(Request::RequestStop { delay_nanos: 300 }),
+            vec![0, 7, 0xac, 2],
+        ),
+        (
+            Message::Request(Request::StopReady { floor: tag }),
+            [&[0, 8][..], &tag_bytes].concat(),
+        ),
+        (Message::Request(Request::Stopped), vec![0, 9]),
+        (Message::Reply(Reply::Start), vec![1, 7]),
+        (Message::Reply(Reply::PrepareStop), vec![1, 8]),
+        (
+            Message::Reply(Reply::CommitStop { tag }),
+            [&[1, 9][..], &tag_bytes].concat(),
+        ),
+        (Message::Reply(Reply::InputsClosed), vec![1, 10]),
         (Message::Reply(Reply::Started), vec![1, 0]),
         (
             Message::Reply(Reply::Grant { revision: 300, tag }),
@@ -184,7 +214,7 @@ fn handshake_vector_and_every_identity_mismatch_fail_closed() {
     let n = encode_handshake(&hello("alpha"), &mut buffer).unwrap();
     let expected = frame(
         &[
-            &[0, 0, 1, 1][..],
+            &[0, 0, 0, 1][..],
             &[1; 32],
             &[0, 0],
             &[2; 32],
@@ -235,8 +265,8 @@ fn malformed_frames_cannot_admit_routes_or_survive_failure() {
         b[..4].copy_from_slice(&u32::try_from(n - 4).unwrap().to_be_bytes());
         bad_frames.push(b);
     }
-    bad_frames.push(traffic(&[0, 6])); // Local Hello is not a wire traffic opcode.
-    for kind in [6, 7, 255] {
+    bad_frames.push(traffic(&[0, 8])); // Missing stop floor.
+    for kind in [6, 9, 255] {
         bad_frames.push(traffic(&[1, kind]));
     }
     for offset in [4, 5, 6, 7, 8, 9, 10, 11, 14] {

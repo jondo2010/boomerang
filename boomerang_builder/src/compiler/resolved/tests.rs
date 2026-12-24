@@ -1,3 +1,5 @@
+//! Check implementation selection, placement and cross-Federate boundary coverage.
+
 use crate::compiler::{
     ApplicationTopology, ApplicationTopologyBuilder, BoundaryBinding, BoundaryId, BoundaryPolicies,
     CodecCapabilityId, ComponentInstance, ComponentInstanceId, ConnectionSemantics, ContractId,
@@ -7,7 +9,7 @@ use crate::compiler::{
     ResolvedDeployment, RuntimeBackendId, StableEnclaveId, TargetTriple, TransportCapabilityId,
 };
 use crate::descriptor::{ComponentDescriptor, DescriptorBounds, COMPONENT_DESCRIPTOR_MACRO_ABI};
-use crate::runtime::image::{
+use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, CodecPolicy, RecoveryPolicy, SecurityPolicy, TimingPolicy,
     TransportPolicy,
 };
@@ -37,14 +39,18 @@ fn descriptor(contract: &str) -> ComponentDescriptor {
 }
 
 fn topology() -> ApplicationTopology {
-    topology_with_layout(true, true, false)
+    topology_with_layout(Layout::Separate)
 }
 
-fn topology_with_layout(
-    controller_is_placed: bool,
-    sensor_is_placed: bool,
-    shared_enclave: bool,
-) -> ApplicationTopology {
+enum Layout {
+    Separate,
+    UnplacedSensor,
+    SharedEnclave,
+    SharedGroup,
+}
+
+fn topology_with_layout(layout: Layout) -> ApplicationTopology {
+    let shared_enclave = matches!(layout, Layout::SharedEnclave);
     let mut topology = ApplicationTopologyBuilder::new("vehicle").unwrap();
     let controller_component = ComponentInstanceId::new("vehicle/controller").unwrap();
     let sensor_component = ComponentInstanceId::new("vehicle/sensor").unwrap();
@@ -67,18 +73,18 @@ fn topology_with_layout(
         .add_placement_group(sensor_placement_group.clone(), None)
         .unwrap();
     topology
-        .add_reactor(Reactor::new(
+        .add_reactor(Reactor::placed(
             controller_reactor.clone(),
             controller_component,
             None,
             None,
             controller_enclave.clone(),
-            controller_is_placed.then_some(controller_placement_group),
+            Some(controller_placement_group.clone()),
             None,
         ))
         .unwrap();
     topology
-        .add_reactor(Reactor::new(
+        .add_reactor(Reactor::placed(
             sensor_reactor.clone(),
             sensor_component,
             None,
@@ -88,7 +94,11 @@ fn topology_with_layout(
             } else {
                 sensor_enclave.clone()
             },
-            sensor_is_placed.then_some(sensor_placement_group),
+            match layout {
+                Layout::UnplacedSensor => None,
+                Layout::SharedGroup => Some(controller_placement_group),
+                _ => Some(sensor_placement_group),
+            },
             None,
         ))
         .unwrap();
@@ -387,9 +397,62 @@ fn resolution_reports_duplicate_selection_errors_in_canonical_identity_order() {
 }
 
 #[test]
+fn enclave_placement_covers_every_group_and_rejects_conflicting_owners() {
+    let host = FederateId::new("host").unwrap();
+    let controller = (
+        StableEnclaveId::new("vehicle/controller").unwrap(),
+        FederateId::new("edge").unwrap(),
+    );
+    let plan = topology_with_layout(Layout::SharedEnclave)
+        .place_enclaves(Some(host.clone()), [controller.clone()])
+        .unwrap();
+    assert_eq!(
+        plan.placements,
+        [
+            placement("placement/controller", "edge"),
+            placement("placement/sensor", "edge")
+        ]
+    );
+    assert!(plan.boundaries.is_empty());
+
+    let conflict = topology_with_layout(Layout::SharedGroup)
+        .place_enclaves(Some(host), [controller])
+        .unwrap_err();
+    assert!(matches!(
+        conflict,
+        ResolveError::ConflictingPlacement { .. }
+    ));
+}
+
+#[test]
+fn default_placement_does_not_hide_invalid_overrides() {
+    let assignment = |name| {
+        (
+            StableEnclaveId::new(name).unwrap(),
+            FederateId::new("edge").unwrap(),
+        )
+    };
+    let host = Some(FederateId::new("host").unwrap());
+    assert!(matches!(
+        topology().place_enclaves(host.clone(), [assignment("vehicle/typo")]),
+        Err(ResolveError::UnknownEnclavePlacement { .. })
+    ));
+    assert!(matches!(
+        topology().place_enclaves(
+            host,
+            [
+                assignment("vehicle/controller"),
+                assignment("vehicle/controller")
+            ]
+        ),
+        Err(ResolveError::DuplicateEnclavePlacement { .. })
+    ));
+}
+
+#[test]
 fn resolution_requires_complete_reactor_placement_and_enclave_ownership() {
     let unplaced_reactor = ResolvedDeployment::new(
-        topology_with_layout(true, false, false),
+        topology_with_layout(Layout::UnplacedSensor),
         catalog(),
         [
             binding("vehicle/controller", "controller-host"),
@@ -411,7 +474,7 @@ fn resolution_requires_complete_reactor_placement_and_enclave_ownership() {
     ));
 
     let split_enclave = ResolvedDeployment::new(
-        topology_with_layout(true, true, true),
+        topology_with_layout(Layout::SharedEnclave),
         catalog(),
         [
             binding("vehicle/controller", "controller-host"),

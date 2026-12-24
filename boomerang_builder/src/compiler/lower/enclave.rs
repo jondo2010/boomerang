@@ -25,6 +25,7 @@ enum BindingOwner {
     Action(compiler::ActionId),
 }
 
+/// Identify the enclave, table and key for a missing runtime row.
 fn missing_image_row(
     enclave: &compiler::StableEnclaveId,
     table: &'static str,
@@ -68,7 +69,11 @@ impl<'a> CanonicalEnclaveSelection<'a> {
     ) -> Self {
         let mut reactors = topology
             .reactors()
-            .filter(|(_, reactor)| reactor.enclave() == enclave_id)
+            .filter(|(id, _)| {
+                topology
+                    .membership(id)
+                    .is_some_and(|p| p.enclave() == enclave_id)
+            })
             .collect::<Vec<_>>();
         sort_by_encoded_identity(&mut reactors);
         let reactor_ids = reactors
@@ -142,7 +147,7 @@ fn lower_routes(
     enclave_id: &compiler::StableEnclaveId,
     port_indices: &BTreeMap<compiler::PortId, PortIndex>,
 ) -> Result<
-    tinymap::HeapSealedTinyMap<crate::runtime::image::RouteIndex, OwnedRouteImage>,
+    tinymap::HeapSealedTinyMap<boomerang_runtime_types::image::RouteIndex, OwnedRouteImage>,
     CompileError,
 > {
     let mut routes = Vec::new();
@@ -156,18 +161,18 @@ fn lower_routes(
             .expect("validated connection target exists")
             .reactor();
         let source_enclave = topology
-            .reactor(source_reactor)
+            .membership(source_reactor)
             .expect("validated source reactor exists")
             .enclave();
         let target_enclave = topology
-            .reactor(target_reactor)
+            .membership(target_reactor)
             .expect("validated target reactor exists")
             .enclave();
         let (timing_domain, delay_nanos, scheduled) = match connection.semantics() {
             compiler::ConnectionSemantics::Logical { after } => (
                 TimingDomain::Logical,
                 duration_nanos(after, enclave_id)?,
-                after.is_some_and(|delay| delay > crate::runtime::Duration::ZERO)
+                after.is_some_and(|delay| delay > time::Duration::ZERO)
                     || source_enclave != target_enclave,
             ),
             compiler::ConnectionSemantics::Physical { after } => (
@@ -272,7 +277,7 @@ struct RelationshipInputs {
 
 /// Allocates dense entity keys and resolves stable intra-Enclave references.
 fn lower_entity_tables(
-    deployment: &ResolvedDeployment,
+    deployment: &DeploymentResolution<'_>,
     enclave_id: &compiler::StableEnclaveId,
     analysis: &GlobalAnalysis,
     selection: &CanonicalEnclaveSelection<'_>,
@@ -446,7 +451,7 @@ fn lower_entity_tables(
                     .find(|(_, mode)| mode.parent().is_none() && mode.is_initial())
                     .map(|(id, _)| mode_indices[*id]),
                 reactor.bank().map(|bank| {
-                    crate::runtime::image::BankInfoImage::new(bank.index(), bank.total())
+                    boomerang_runtime_types::image::BankInfoImage::new(bank.index(), bank.total())
                 }),
             );
     }
@@ -643,14 +648,14 @@ fn lower_entity_tables(
             .get_mut(reaction_indices[*id])
             .ok_or_else(|| missing_image_row(enclave_id, "reactions", reaction_indices[*id]))? =
             if let Some(transition) = reaction.options().transition() {
-                image.with_mode_effect(crate::runtime::CompiledModeEffectRef {
+                image.with_mode_effect(boomerang_runtime_types::image::ModeEffectImage {
                     target: mode_indices[transition.target()],
                     transition: match transition.kind() {
                         compiler::ModeTransitionKind::Reset => {
-                            crate::runtime::TransitionKind::Reset
+                            boomerang_runtime_types::image::TransitionKind::Reset
                         }
                         compiler::ModeTransitionKind::History => {
-                            crate::runtime::TransitionKind::History
+                            boomerang_runtime_types::image::TransitionKind::History
                         }
                     },
                 })
@@ -836,10 +841,25 @@ fn lower_relationship_tables(
                 .expect("reaction action exists")
                 .kind()
             {
-                compiler::ActionKind::Startup => startup_by_scope
-                    .get_mut(&scope)
-                    .ok_or_else(|| missing_image_row(enclave_id, "scope startup reactions", scope))?
-                    .push(entry),
+                compiler::ActionKind::Startup => {
+                    // A child reactor has no transition of its own. Its nearest
+                    // enclosing mode drives first entry, even through nested children.
+                    let mut owner = scope;
+                    while matches!(scope_owners[&owner], ScopeOwner::Reactor(_)) {
+                        let Some(parent) = scope_parents[&owner] else {
+                            // Unscoped children start through ordinary startup actions.
+                            owner = scope;
+                            break;
+                        };
+                        owner = parent;
+                    }
+                    startup_by_scope
+                        .get_mut(&owner)
+                        .ok_or_else(|| {
+                            missing_image_row(enclave_id, "scope startup reactions", owner)
+                        })?
+                        .push(entry);
+                }
                 compiler::ActionKind::Shutdown => shutdown_by_scope
                     .get_mut(&scope)
                     .ok_or_else(|| {
@@ -976,8 +996,9 @@ fn assemble_enclave_image(
     bindings: LoweredBindings,
     entities: LoweredEntityTables,
     relationships: LoweredRelationshipTables,
-    routes: tinymap::HeapSealedTinyMap<crate::runtime::image::RouteIndex, OwnedRouteImage>,
+    routes: tinymap::HeapSealedTinyMap<boomerang_runtime_types::image::RouteIndex, OwnedRouteImage>,
     storage_bounds: StorageBounds,
+    callback_arguments: Vec<Vec<compiler::CallbackArgument>>,
 ) -> Result<OwnedEnclaveImage, CompileError> {
     let LoweredBindings {
         entries: binding_entries,
@@ -1010,6 +1031,8 @@ fn assemble_enclave_image(
         shutdown_actions,
     } = relationships;
     let owned = OwnedEnclaveImage {
+        declarations: Default::default(),
+        callback_arguments,
         id: enclave_id.clone(),
         reactors: reactors.seal(),
         actions: actions.seal(),
@@ -1048,211 +1071,371 @@ fn assemble_enclave_image(
     Ok(owned)
 }
 
-impl ResolvedDeployment {
-    /// Lowers one canonically ordered Enclave slice using deployment-wide analysis.
-    pub(super) fn lower_enclave(
-        &self,
-        enclave_id: &compiler::StableEnclaveId,
-        analysis: &GlobalAnalysis,
-        descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
-    ) -> Result<OwnedEnclaveImage, CompileError> {
-        let topology = self.topology();
-        let selection = CanonicalEnclaveSelection::select(topology, enclave_id, analysis);
-        let actions = &selection.actions;
-        let mut action_images = tinymap::HeapTinyMapBuilder::<ActionIndex, _>::heap();
-        let mut action_indices = BTreeMap::new();
-        for (id, _) in actions {
-            let key = action_images
-                .try_insert(ActionImage::new(
-                    ScopeIndex::new(0),
-                    ActionSlotIndex::new(0),
-                    ActionTiming::Shutdown,
-                    tinymap::SliceRange::new(0, 0),
-                    None,
-                ))
-                .map_err(|_| CompileError::ResourceOverflow {
-                    enclave: enclave_id.clone(),
-                    resource: "actions",
-                })?;
-            action_indices.insert((*id).clone(), key);
-        }
-        let action_rows = LoweredActions {
-            images: action_images,
-            indices: action_indices,
-        };
-        let bindings = self.lower_bindings(
-            enclave_id,
-            &selection,
-            descriptor_slots,
-            &action_rows.indices,
-        )?;
-        let (mut entities, relationship_inputs, port_indices) = lower_entity_tables(
-            self,
-            enclave_id,
-            analysis,
-            &selection,
-            &bindings,
-            action_rows,
-        )?;
-        let relationships = lower_relationship_tables(
-            self.topology(),
-            enclave_id,
-            analysis,
-            &selection,
-            &mut entities.scopes,
-            &relationship_inputs,
-        )?;
-        let route_images = lower_routes(topology, enclave_id, &port_indices)?;
-        let storage_bounds = storage_bounds(
-            self,
-            enclave_id,
-            &selection.reactors,
-            selection.actions.len(),
-        )?;
-        assemble_enclave_image(
-            enclave_id,
-            bindings,
-            entities,
-            relationships,
-            route_images,
-            storage_bounds,
-        )
+/// Lowers one canonically ordered Enclave slice using deployment-wide analysis.
+pub(super) fn lower_enclave(
+    deployment: &DeploymentResolution<'_>,
+    enclave_id: &compiler::StableEnclaveId,
+    analysis: &GlobalAnalysis,
+    descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+) -> Result<OwnedEnclaveImage, CompileError> {
+    let topology = deployment.topology();
+    let selection = CanonicalEnclaveSelection::select(topology, enclave_id, analysis);
+    let actions = &selection.actions;
+    let mut action_images = tinymap::HeapTinyMapBuilder::<ActionIndex, _>::heap();
+    let mut action_indices = BTreeMap::new();
+    for (id, _) in actions {
+        let key = action_images
+            .try_insert(ActionImage::new(
+                ScopeIndex::new(0),
+                ActionSlotIndex::new(0),
+                ActionTiming::Shutdown,
+                tinymap::SliceRange::new(0, 0),
+                None,
+            ))
+            .map_err(|_| CompileError::ResourceOverflow {
+                enclave: enclave_id.clone(),
+                resource: "actions",
+            })?;
+        action_indices.insert((*id).clone(), key);
     }
-
-    /// Allocates the Enclave binding table from stable semantic owners.
-    fn lower_bindings(
-        &self,
-        enclave_id: &compiler::StableEnclaveId,
-        selection: &CanonicalEnclaveSelection<'_>,
-        descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
-        action_indices: &BTreeMap<compiler::ActionId, ActionIndex>,
-    ) -> Result<LoweredBindings, CompileError> {
-        let topology = self.topology();
-        let mut named = Vec::new();
-        let mut initializer_actions = BTreeMap::new();
-        for (id, action) in &selection.actions {
-            if !matches!(
-                action.kind(),
-                compiler::ActionKind::Logical { .. } | compiler::ActionKind::Physical { .. }
-            ) {
-                continue;
-            }
-            let component = topology
-                .reactor(action.reactor())
-                .expect("validated action owner")
-                .component();
-            let slots = &descriptor_slots[component];
-            let action_slot = slots.action_slot(id)?;
-            initializer_actions.insert(
-                (component.clone(), action_slot.clone()),
-                action_indices[*id],
+    let action_rows = LoweredActions {
+        images: action_images,
+        indices: action_indices,
+    };
+    let bindings = lower_bindings(
+        topology,
+        enclave_id,
+        &selection,
+        descriptor_slots,
+        &action_rows.indices,
+    )?;
+    let (mut entities, relationship_inputs, port_indices) = lower_entity_tables(
+        deployment,
+        enclave_id,
+        analysis,
+        &selection,
+        &bindings,
+        action_rows,
+    )?;
+    let callback_arguments = lower_callback_arguments(
+        topology,
+        &selection,
+        descriptor_slots,
+        &relationship_inputs,
+        &port_indices,
+    );
+    let relationships = lower_relationship_tables(
+        topology,
+        enclave_id,
+        analysis,
+        &selection,
+        &mut entities.scopes,
+        &relationship_inputs,
+    )?;
+    let route_images = lower_routes(topology, enclave_id, &port_indices)?;
+    let storage_bounds = storage_bounds(
+        deployment,
+        enclave_id,
+        &selection.reactors,
+        selection.actions.len(),
+    )?;
+    let mut image = assemble_enclave_image(
+        enclave_id,
+        bindings,
+        entities,
+        relationships,
+        route_images,
+        storage_bounds,
+        callback_arguments,
+    )?;
+    for (_, reactor) in &selection.reactors {
+        let id = reactor.component();
+        let selected = deployment
+            .binding(id)
+            .and_then(|binding| binding.configured.as_ref().map(|(decl, _)| decl))
+            .or(descriptor_slots[id].descriptor.declaration.as_ref());
+        if let Some(decl) = selected {
+            image.declarations.insert(
+                id.clone(),
+                (decl.clone(), descriptor_slots[id].descriptor.bounds()),
             );
-            named.push((
-                BindingOwner::Action((*id).clone()),
-                format!("action/{id}"),
-                RequiredBinding::Action {
-                    component: component.clone(),
-                    implementation: slots.implementation.clone(),
-                    action: action_slot,
-                },
-            ));
         }
-        for (id, reactor) in &selection.reactors {
-            let component = reactor.component();
-            let slots = &descriptor_slots[component];
-            let declaration = slots.reactor_slot(id)?;
-            let initializer = declaration
-                .capabilities
-                .as_ref()
-                .map(|required| -> Result<_, CompileError> {
-                    let actions = required
-                        .actions
-                        .iter()
-                        .map(|action| {
-                            let index = initializer_actions
-                                .get(&(component.clone(), action.clone()))
-                                .copied()
-                                .ok_or_else(|| CompileError::MissingInitializerAction {
-                                    component: component.clone(),
-                                    implementation: slots.implementation.clone(),
-                                    reactor: declaration.id.clone(),
-                                    action: action.clone(),
-                                })?;
-                            Ok(ResolvedInitializerAction {
-                                slot: action.clone(),
-                                index,
-                            })
-                        })
-                        .collect::<Result<Vec<_>, CompileError>>()?;
-                    Ok(ResolvedInitializerCapabilities {
-                        source: required.source.clone(),
-                        actions,
-                        clock_control: required.clock_control,
-                    })
-                })
-                .transpose()?;
-            named.push((
-                BindingOwner::State((*id).clone()),
-                format!("state/{id}"),
-                RequiredBinding::State {
-                    component: component.clone(),
-                    implementation: slots.implementation.clone(),
-                    reactor: declaration.id.clone(),
-                    initializer,
-                },
-            ));
-        }
-        for (id, reaction) in &selection.reactions {
+    }
+    Ok(image)
+}
+
+/// Resolve the portable callback ABI while descriptor and stable-to-dense maps remain available.
+/// Legacy-only lexical references remain explicit for replacement generation to reject.
+fn lower_callback_arguments(
+    topology: &ApplicationTopology,
+    selection: &CanonicalEnclaveSelection<'_>,
+    descriptors: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+    inputs: &RelationshipInputs,
+    ports: &BTreeMap<compiler::PortId, PortIndex>,
+) -> Vec<Vec<compiler::CallbackArgument>> {
+    use crate::descriptor::{
+        DescriptorLifecycle as L, DescriptorRelationshipKind as K,
+        DescriptorRelationshipTarget as T,
+    };
+    use compiler::CallbackArgument as A;
+    selection
+        .reactions
+        .iter()
+        .map(|(id, reaction)| {
             let component = topology
                 .reactor(reaction.reactor())
-                .expect("validated reaction owner")
+                .expect("checked owner")
                 .component();
-            let slots = &descriptor_slots[component];
-            named.push((
-                BindingOwner::Reaction((*id).clone()),
-                format!("reaction/{id}"),
-                RequiredBinding::Reaction {
-                    component: component.clone(),
-                    implementation: slots.implementation.clone(),
-                    reaction: slots.reaction_slot(id)?,
-                },
-            ));
-        }
-        for id in &selection.representatives {
-            let port = topology.port(id).expect("selected port representative");
-            let component = topology
-                .reactor(port.reactor())
-                .expect("validated port owner")
-                .component();
-            let slots = &descriptor_slots[component];
-            named.push((
-                BindingOwner::Port(id.clone()),
-                format!("port/{id}"),
-                RequiredBinding::Port {
-                    component: component.clone(),
-                    implementation: slots.implementation.clone(),
-                    port: slots.port_slot(id, port.bank())?,
-                },
-            ));
-        }
-        named.sort_by(|left, right| left.1.cmp(&right.1));
-        let mut entries = Vec::with_capacity(named.len());
-        let mut indices = BTreeMap::new();
-        let mut images = tinymap::HeapTinyMapBuilder::<BindingSlotIndex, _>::heap();
-        for (owner, id, binding) in named {
-            let key = images
-                .try_insert(OwnedBindingImage::new(id, binding.kind()))
-                .map_err(|_| CompileError::ResourceOverflow {
-                    enclave: enclave_id.clone(),
-                    resource: "bindings",
-                })?;
-            indices.insert(owner, key);
-            entries.push(binding);
-        }
-        Ok(LoweredBindings {
-            entries: entries.into_boxed_slice(),
-            indices,
-            images,
+            let slots = &descriptors[component];
+            // A declared reaction already supplies its argument order. Trigger-only
+            // dependencies do not add parameters to the method signature.
+            if let Some(declaration) = &slots.descriptor.declaration {
+                let method = &declaration.reactions[reaction.declaration_position() as usize];
+                return method
+                    .arguments
+                    .iter()
+                    .filter_map(|arg| {
+                        let path = declaration
+                            .field_path(reaction.reactor().path(), arg.name()?)
+                            .expect("validated field");
+                        if matches!(arg, compiler::ReactionArgument::Schedule(_)) || (matches!(arg,compiler::ReactionArgument::Read(_)|compiler::ReactionArgument::OptionalRead(_)) && declaration.fields.iter().any(|f|matches!(f,compiler::ReactorField::Logical(name,..) | compiler::ReactorField::Physical(name,..) if Some(name.as_str())==arg.name()))) {
+                            return Some(A::Action(
+                                inputs.action_indices[&compiler::ActionId::from_path(path)],
+                            ));
+                        }
+                        if matches!(arg, compiler::ReactionArgument::Presence(_)) {
+                            return Some(A::Presence(
+                                inputs.action_indices[&compiler::ActionId::from_path(path)],
+                            ));
+                        }
+                        let key = ports[&compiler::PortId::from_path(path)];
+                        match arg {
+                            compiler::ReactionArgument::Read(_)
+                            | compiler::ReactionArgument::OptionalRead(_) => Some(A::Input(key)),
+                            compiler::ReactionArgument::Write(_) => Some(A::Output(key)),
+                            _ => None,
+                        }
+                    })
+                    .collect();
+            }
+            let slot = slots.reaction_slot(id).expect("checked reaction slot");
+            let mut relations = slots
+                .descriptor
+                .relationships()
+                .iter()
+                .filter(|r| r.reaction == slot && r.kind != K::Scope)
+                .collect::<Vec<_>>();
+            relations.sort_by_key(|r| {
+                (
+                    match r.kind {
+                        K::Trigger => 0,
+                        K::Use => 1,
+                        _ => 2,
+                    },
+                    r.declaration_position,
+                )
+            });
+            let mut seen = Vec::new();
+            let mut arguments = Vec::new();
+            for r in relations {
+                if seen.contains(&r.target) {
+                    continue;
+                }
+                seen.push(r.target.clone());
+                let argument = match &r.target {
+                    T::Port(slot) => ports
+                        .iter()
+                        .find(|(id, _)| slots.matches_relative_path(id.path(), slot.path()))
+                        .map(|(id, key)| {
+                            if topology.port(id).expect("checked port").direction()
+                                == compiler::PortDirection::Input
+                            {
+                                A::Input(*key)
+                            } else {
+                                A::Output(*key)
+                            }
+                        }),
+                    T::Action(slot) => selection
+                        .actions
+                        .iter()
+                        .find(|(id, _)| slots.matches_relative_path(id.path(), slot.path()))
+                        .map(|(id, action)| {
+                            if matches!(action.kind(), compiler::ActionKind::Timer { .. }) {
+                                A::Presence(inputs.action_indices[*id])
+                            } else {
+                                A::Action(inputs.action_indices[*id])
+                            }
+                        }),
+                    T::Lifecycle(L::Reset) => continue,
+                    T::Lifecycle(lifecycle) => selection
+                        .actions
+                        .iter()
+                        .find(|(_, action)| {
+                            action.reactor() == reaction.reactor()
+                                && matches!(
+                                    (lifecycle, action.kind()),
+                                    (L::Startup, compiler::ActionKind::Startup)
+                                        | (L::Shutdown, compiler::ActionKind::Shutdown)
+                                )
+                        })
+                        .map(|(id, _)| A::Presence(inputs.action_indices[*id])),
+                    T::Mode(slot) => selection
+                        .modes
+                        .iter()
+                        .find(|(id, _)| slots.matches_relative_path(id.path(), slot.path()))
+                        .map(|(id, _)| {
+                            A::Mode(boomerang_runtime_types::image::ModeEffectImage {
+                                target: inputs.mode_indices[*id],
+                                transition: match r.mode_transition {
+                                    Some(compiler::ModeTransitionKind::History) => {
+                                        boomerang_runtime_types::image::TransitionKind::History
+                                    }
+                                    _ => boomerang_runtime_types::image::TransitionKind::Reset,
+                                },
+                            })
+                        }),
+                    T::Lexical(_) => None,
+                };
+                arguments.push(argument.unwrap_or(A::Unsupported));
+            }
+            arguments
         })
+        .collect()
+}
+
+/// Allocates the Enclave binding table from stable semantic owners.
+fn lower_bindings(
+    topology: &ApplicationTopology,
+    enclave_id: &compiler::StableEnclaveId,
+    selection: &CanonicalEnclaveSelection<'_>,
+    descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+    action_indices: &BTreeMap<compiler::ActionId, ActionIndex>,
+) -> Result<LoweredBindings, CompileError> {
+    let mut named = Vec::new();
+    let mut initializer_actions = BTreeMap::new();
+    for (id, action) in &selection.actions {
+        if !matches!(
+            action.kind(),
+            compiler::ActionKind::Logical { .. } | compiler::ActionKind::Physical { .. }
+        ) {
+            continue;
+        }
+        let component = topology
+            .reactor(action.reactor())
+            .expect("validated action owner")
+            .component();
+        let slots = &descriptor_slots[component];
+        let action_slot = slots.action_slot(id)?;
+        initializer_actions.insert(
+            (component.clone(), action_slot.clone()),
+            action_indices[*id],
+        );
+        named.push((
+            BindingOwner::Action((*id).clone()),
+            format!("action/{id}"),
+            RequiredBinding::Action {
+                component: component.clone(),
+                implementation: slots.implementation.clone(),
+                action: action_slot,
+            },
+        ));
     }
+    for (id, reactor) in &selection.reactors {
+        let component = reactor.component();
+        let slots = &descriptor_slots[component];
+        let declaration = slots.reactor_slot(id)?;
+        let initializer = declaration
+            .capabilities
+            .as_ref()
+            .map(|required| -> Result<_, CompileError> {
+                let actions = required
+                    .actions
+                    .iter()
+                    .map(|action| {
+                        let index = initializer_actions
+                            .get(&(component.clone(), action.clone()))
+                            .copied()
+                            .ok_or_else(|| CompileError::MissingInitializerAction {
+                                component: component.clone(),
+                                implementation: slots.implementation.clone(),
+                                reactor: declaration.id.clone(),
+                                action: action.clone(),
+                            })?;
+                        Ok(ResolvedInitializerAction {
+                            slot: action.clone(),
+                            index,
+                        })
+                    })
+                    .collect::<Result<Vec<_>, CompileError>>()?;
+                Ok(ResolvedInitializerCapabilities {
+                    source: required.source.clone(),
+                    actions,
+                    clock_control: required.clock_control,
+                    output_observer: required.output_observer,
+                })
+            })
+            .transpose()?;
+        named.push((
+            BindingOwner::State((*id).clone()),
+            format!("state/{id}"),
+            RequiredBinding::State {
+                component: component.clone(),
+                implementation: slots.implementation.clone(),
+                reactor: declaration.id.clone(),
+                initializer,
+            },
+        ));
+    }
+    for (id, reaction) in &selection.reactions {
+        let component = topology
+            .reactor(reaction.reactor())
+            .expect("validated reaction owner")
+            .component();
+        let slots = &descriptor_slots[component];
+        named.push((
+            BindingOwner::Reaction((*id).clone()),
+            format!("reaction/{id}"),
+            RequiredBinding::Reaction {
+                component: component.clone(),
+                implementation: slots.implementation.clone(),
+                reaction: slots.reaction_slot(id)?,
+            },
+        ));
+    }
+    for id in &selection.representatives {
+        let port = topology.port(id).expect("selected port representative");
+        let component = topology
+            .reactor(port.reactor())
+            .expect("validated port owner")
+            .component();
+        let slots = &descriptor_slots[component];
+        named.push((
+            BindingOwner::Port(id.clone()),
+            format!("port/{id}"),
+            RequiredBinding::Port {
+                component: component.clone(),
+                implementation: slots.implementation.clone(),
+                port: slots.port_slot(id, port.bank())?,
+            },
+        ));
+    }
+    named.sort_by(|left, right| left.1.cmp(&right.1));
+    let mut entries = Vec::with_capacity(named.len());
+    let mut indices = BTreeMap::new();
+    let mut images = tinymap::HeapTinyMapBuilder::<BindingSlotIndex, _>::heap();
+    for (owner, id, binding) in named {
+        let key = images
+            .try_insert(OwnedBindingImage::new(id, binding.kind()))
+            .map_err(|_| CompileError::ResourceOverflow {
+                enclave: enclave_id.clone(),
+                resource: "bindings",
+            })?;
+        indices.insert(owner, key);
+        entries.push(binding);
+    }
+    Ok(LoweredBindings {
+        entries: entries.into_boxed_slice(),
+        indices,
+        images,
+    })
 }

@@ -1,4 +1,6 @@
 //! Hosted shutdown export; no serialization or I/O runs in producer callbacks.
+// Enable producer registration on hosted worker threads through Cargo feature unification.
+use boomerang_hosted as _;
 use serde_json::{json, Value as Json};
 use std::io::{self, Write};
 use tracing_bounded::{CaptureHandle, LossCount, OwnedField, ProducerGuard, Value};

@@ -10,12 +10,15 @@
 //! between independently deployed runtime versions.
 //!
 //! Encoding uses caller-owned bounded storage and no allocation. This crate has
-//! no default features and uses only `core` itself, but its runtime dependency
-//! currently requires `std`. It owns no observation state, clock, executor, or
+//! no default features. It owns no observation state, clock, executor, or
 //! transport.
 
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
+
 /// Scheduler observation payload carried directly in scheduler telemetry records.
-pub use boomerang_runtime::ObservationSnapshot;
+pub use boomerang_runtime_types::observation::ObservationSnapshot;
 use serde::{Deserialize, Serialize};
 
 /// Maximum encoded size of one telemetry record.

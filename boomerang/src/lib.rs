@@ -1,84 +1,161 @@
 #![doc=include_str!("../README.md")]
 //!
-//! ## Example
+//! ## Hosted execution
 //!
-//! Build and run a Reactor with a startup reaction:
+//! Enable the `hosted` feature to run a topology on the host.
 //!
 //! ```rust
 //! use boomerang::prelude::*;
 //!
-//! struct State {
-//!     success: bool,
+//! #[derive(Reactor)]
+//! struct Hello(bool);
+//!
+//! #[reactions]
+//! impl Hello {
+//!     #[init]
+//!     fn new(_: ()) -> Self { Self(false) }
+//!
+//!     #[reaction(startup)]
+//!     fn start(&mut self) { self.0 = true; }
 //! }
 //!
-//! #[reactor(state = State)]
-//! fn HelloWorld() -> impl Reactor {
-//!     reaction! {
-//!         Startup (startup) {
-//!             println!("Hello World.");
-//!             state.success = true;
-//!             ctx.schedule_shutdown(None);
-//!         }
-//!     }
-//! }
-//!
-//! let config = runtime::Config::default().with_fast_forward(true);
-//! let (_, envs) = boomerang_util::runner::build_and_test_reactor(
-//!     HelloWorld(),
-//!     "hello_world",
-//!     State { success: false },
-//!     config,
-//! )
-//! .unwrap();
-//!
-//! assert!(envs[0]
-//!     .find_reactor_by_name("hello_world")
-//!     .and_then(|reactor| reactor.get_state::<State>())
-//!     .unwrap()
-//!     .success,
-//! );
+//! let mut app = TopologyBuilder::new("hello").unwrap();
+//! app.component::<Hello>("main", ()).unwrap();
+//! let run = app.finish().unwrap().run_logical(None).unwrap();
+//! assert!(run.state::<Hello>("main").unwrap().0);
 //! ```
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
-#![deny(unsafe_code)]
+#![deny(unsafe_code, missing_docs)]
 #![deny(clippy::all)]
+#![deny(clippy::missing_docs_in_private_items)]
+#![cfg_attr(not(feature = "builder"), no_std)]
 
-pub mod flatten_transposed;
-// Re-exports
+// Use the same absolute macro path inside the facade and in its doctests.
+extern crate self as boomerang;
+
 #[cfg(feature = "builder")]
-pub use boomerang_builder as builder;
-pub use boomerang_macros::{component, component_metadata, component_payload};
-pub use boomerang_runtime as runtime;
+pub mod plan;
+pub use boomerang_macros::{reaction_metadata, reactions, Interface, Reactor, Resources};
+use core::{
+    any::{Any, TypeId},
+    marker::PhantomData,
+};
+#[cfg(feature = "builder")]
+pub use plan::InvokeMethod;
+mod collections;
+pub use collections::*;
+mod capabilities;
+pub use capabilities::*;
+#[cfg(feature = "hosted")]
+mod hosted;
+#[cfg(feature = "hosted")]
+pub use boomerang_hosted::StopHandle;
+#[cfg(feature = "hosted")]
+#[doc(hidden)]
+pub use hosted::Registration;
+#[cfg(feature = "hosted")]
+pub use hosted::{CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions};
+#[cfg(feature = "builder")]
+mod metadata;
+#[cfg(feature = "builder")]
+pub mod topology;
+#[cfg(feature = "builder")]
+pub use topology::{ConfiguredGraph, TopologyBuilder};
 
-pub mod prelude {
-    //! Re-exported common types and traits for Boomerang
-
-    #[cfg(feature = "builder")]
-    pub use super::builder::{
-        Assembly, AssemblyError, AssemblyFqn, AssemblyModeKey, AssemblyReactorKey, BoundaryKind,
-        Contained, Input, InterPartitionEdge, InterPartitionPlan, Local, Logical, ModeEffectSpec,
-        ModeKind, Output, PartitionRoot, PartitionRootKind, Physical, PortBank, Reactor,
-        ReactorPlacement, RuntimeAssembly, TimerActionKey, TimerSpec, TransitionKind,
-        TypedActionKey, TypedPortKey,
-    };
-
-    pub use super::runtime::{self, action::ActionCommon, CommonContext, Duration, FromRefs, Tag};
-
-    pub use boomerang_macros::{
-        component, component_metadata, component_payload, reaction, reactor, reactor_ports, timer,
-    };
-
-    pub use crate::flatten_transposed::FlattenTransposedExt;
+/// Emit builder items when the facade includes the builder.
+#[doc(hidden)]
+#[cfg(feature = "builder")]
+#[macro_export]
+macro_rules! __builder_items { ($($items:item)*) => { $($items)* }; }
+/// Omit builder items from targets without the builder.
+#[doc(hidden)]
+#[cfg(not(feature = "builder"))]
+#[macro_export]
+macro_rules! __builder_items {
+    ($($items:item)*) => {};
 }
 
-/// Top-level error type for Boomerang
-#[derive(thiserror::Error, Debug)]
-pub enum BoomerangError {
-    #[cfg(feature = "builder")]
-    #[error(transparent)]
-    Assembly(#[from] builder::AssemblyError),
+// Expand against facade features, which can differ from the consumer's features.
+/// Emit factory registration code when the facade supports live execution.
+#[doc(hidden)]
+#[cfg(feature = "hosted")]
+#[macro_export]
+macro_rules! __hosted_items { ($($items:item)*) => { $($items)* }; }
+/// Omit live factory registration from other targets.
+#[doc(hidden)]
+#[cfg(not(feature = "hosted"))]
+#[macro_export]
+macro_rules! __hosted_items {
+    ($($items:item)*) => {};
+}
 
-    #[error(transparent)]
-    Runtime(#[from] runtime::RuntimeError),
+#[cfg(feature = "portable")]
+pub mod portable;
+
+/// Imports for generated schedules. Use the configured facade alias.
+#[doc(hidden)]
+#[cfg(feature = "portable")]
+pub mod __generated {
+    pub use boomerang_runtime as runtime;
+    pub use boomerang_runtime_types::image;
+    pub use tinymap::{IndexSpan, SliceRange, TinyMapRef};
+}
+
+#[doc(hidden)]
+pub mod check;
+mod resource;
+pub use resource::*;
+mod reactor;
+pub use reactor::*;
+
+#[cfg(any(feature = "hosted", feature = "portable"))]
+mod binding;
+mod schema;
+pub use schema::*;
+mod payload;
+pub use payload::*;
+
+#[cfg(feature = "builder")]
+pub use boomerang_builder as builder;
+
+/// Types shared by applications and execution adapters.
+///
+/// [`Tag`] identifies logical time and the microstep in every build.
+/// With `hosted`, use `Pacing` and `StorageLimits` to configure a run. Inspect `Run` after termination.
+/// With `portable`, the target supplies a `Clock` and identifies each execution with an `ExecutionEpoch`.
+pub mod runtime {
+    #[cfg(feature = "hosted")]
+    pub use crate::hosted::{run, Export, Pacing, PhysicalSender, Run, StorageLimits};
+    #[cfg(any(feature = "hosted", feature = "telemetry"))]
+    pub use boomerang_runtime::telemetry;
+    #[cfg(any(feature = "hosted", feature = "portable"))]
+    pub use boomerang_runtime::{error::ExecutionError, sched::machine::Terminal};
+    #[cfg(feature = "portable")]
+    pub use boomerang_runtime::{
+        execution::timing::Clock,
+        time::{ClockSample, ExecutionEpoch},
+    };
+    pub use boomerang_runtime_types::time::Tag;
+}
+
+/// Common declarations and reaction capabilities.
+///
+/// Import `boomerang::prelude::*` in a module that declares reactors.
+/// The `builder` feature adds topology construction. The `hosted` feature adds live compilation and run options.
+/// Use [`crate::runtime`] for platform types and execution status.
+pub mod prelude {
+    #[cfg(feature = "builder")]
+    pub use crate::{config_factory, Bank, ConfiguredGraph, TopologyBuilder};
+    pub use crate::{
+        reactions, BankInfo, Child, Deadline, DeadlineInfo, DirectOutcome, Error, Initialize,
+        Input, Inputs, Interface, Logical, Mode, Modes, Once, Out, Output, Outputs, Physical,
+        PhysicalClock, PortPayload, Presence, ReactionResult, Reactor, Resources, Schedule,
+        SchemaKey, Stop, Tag, Timer, Transition,
+    };
+    #[cfg(feature = "hosted")]
+    pub use crate::{
+        CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions, StopHandle,
+    };
 }

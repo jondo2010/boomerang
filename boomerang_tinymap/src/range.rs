@@ -74,6 +74,13 @@ impl<K: crate::Key> IndexSpan<K> {
         self.checked_end()
             .is_some_and(|end| key.index() >= self.start && key.index() < end)
     }
+
+    /// Iterates over this span's global keys without borrowing table values.
+    ///
+    /// Returns `None` when the span overflows or exceeds the key domain.
+    pub fn keys(self) -> Option<crate::Keys<K>> {
+        crate::Keys::from_span(self.start, self.len)
+    }
 }
 
 /// A checked start-plus-length range into a packed contiguous backing slice.

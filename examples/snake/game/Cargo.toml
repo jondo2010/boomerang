@@ -6,12 +6,15 @@ license.workspace = true
 publish = false
 
 [features]
-default = ["dynamic"]
-dynamic = ["boomerang/builder", "dep:rand"]
-metadata = ["boomerang/builder"]
-payload = ["dep:rand"]
+default = ["payload"]
+## Expose component declarations to the host compiler.
+metadata = ["boomerang/builder", "snake-keyboard/metadata"]
+## Compile the target payload implementation.
+payload = ["boomerang/portable", "snake-keyboard/payload"]
 
 [dependencies]
+document-features.workspace = true
+snake-keyboard = { path = "../keyboard", default-features = false }
+rand = "0.9"
 boomerang = { path = "../../../boomerang", default-features = false }
 crossterm = "0.29"
-rand = { version = "0.9", optional = true }

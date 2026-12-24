@@ -1,3 +1,5 @@
+//! Check runtime image construction, scheduler dependencies and resource limits.
+
 use super::CompileError;
 use crate::{
     compiler::{
@@ -17,12 +19,12 @@ use crate::{
         InitializerCapabilities, PortSlot, PortSlotId, ReactionSlot, ReactionSlotId, ReactorSlot,
         ReactorSlotId, COMPONENT_DESCRIPTOR_MACRO_ABI,
     },
-    runtime::image::{
-        ActionIndex, ActionTiming, BindingKind, BoundaryFailurePolicy, CodecPolicy,
-        CoordinationProjection, FederateIndex, ModeIndex, ReactionIndex, RecoveryPolicy,
-        RouteDirection, RouteIndex, RtiImage, RtiRouteIndex, ScopeIndex, SecurityPolicy,
-        TimingDomain, TimingPolicy, TransportPolicy,
-    },
+};
+use boomerang_runtime_types::image::{
+    ActionIndex, ActionTiming, BindingKind, BoundaryFailurePolicy, CodecPolicy,
+    CoordinationProjection, FederateIndex, ModeIndex, ReactionIndex, RecoveryPolicy,
+    RouteDirection, RouteIndex, RtiImage, RtiRouteIndex, ScopeIndex, SecurityPolicy, TimingDomain,
+    TimingPolicy, TransportPolicy,
 };
 
 fn federate_enclaves(
@@ -114,6 +116,7 @@ fn descriptor_with_external_effects(
                 source: None,
                 actions: vec![ActionSlotId::new(format!("{root}/pulse")).unwrap()],
                 clock_control: false,
+                output_observer: false,
             }),
             id: reactor.clone(),
             parent: None,
@@ -122,7 +125,9 @@ fn descriptor_with_external_effects(
         actions,
         reactions
             .iter()
-            .map(|reaction| ReactionSlot {
+            .enumerate()
+            .map(|(position, reaction)| ReactionSlot {
+                declaration_position: u32::try_from(position).unwrap(),
                 external_effect,
                 id: ReactionSlotId::new(format!("{root}/{reaction}")).unwrap(),
                 reactor: reactor.clone(),
@@ -147,7 +152,7 @@ fn ordered<T>(mut values: Vec<T>, reverse: bool) -> Vec<T> {
 #[derive(Clone, Copy)]
 enum DependencyCase {
     None,
-    ReactionCycle,
+    ActionFeedback,
     PortSelfCycle,
     MutuallyExclusiveModes,
     EncodedOrdering,
@@ -186,7 +191,7 @@ fn topology(
     }
     for reactor in ordered(
         vec![
-            Reactor::new(
+            Reactor::placed(
                 controller_reactor.clone(),
                 controller.clone(),
                 None,
@@ -195,7 +200,7 @@ fn topology(
                 Some(controller_group.clone()),
                 None,
             ),
-            Reactor::new(
+            Reactor::placed(
                 sensor_reactor.clone(),
                 sensor.clone(),
                 None,
@@ -232,7 +237,7 @@ fn topology(
     let startup = ActionId::new("vehicle/controller/startup").unwrap();
     let timer = ActionId::new("vehicle/controller/timer").unwrap();
     let ack = ActionId::new("vehicle/sensor/ack").unwrap();
-    let ns = crate::runtime::Duration::nanoseconds;
+    let ns = time::Duration::nanoseconds;
     for (id, reactor, kind, position, mode) in ordered(
         vec![
             (
@@ -356,7 +361,7 @@ fn topology(
             0,
         ),
     ];
-    if matches!(dependency_case, DependencyCase::ReactionCycle) {
+    if matches!(dependency_case, DependencyCase::ActionFeedback) {
         emit_relations.insert(
             1,
             ReactionRelation::new(
@@ -392,6 +397,7 @@ fn topology(
             controller_reactor.clone(),
             reset_active_relations,
             ReactionOptions {
+                declaration_position: 0,
                 mode: Some(active.clone()),
                 enabled_modes: vec![active.clone()],
                 reset_modes: vec![active.clone()],
@@ -431,6 +437,7 @@ fn topology(
             controller_reactor,
             timer_relations,
             ReactionOptions {
+                declaration_position: 0,
                 mode: Some(idle.clone()),
                 enabled_modes: vec![idle],
                 reset_modes: vec![],
@@ -470,6 +477,12 @@ fn topology(
             vec![],
             ReactionOptions::default(),
         ));
+    }
+    let mut positions = std::collections::BTreeMap::<ReactorId, u32>::new();
+    for (_, reactor, _, options) in &mut reactions {
+        let position = positions.entry(reactor.clone()).or_default();
+        options.declaration_position = *position;
+        *position += 1;
     }
     for (id, reactor, relations, options) in ordered(reactions, reverse) {
         topology
@@ -1004,7 +1017,7 @@ fn central_rti_projection_derives_accounting_from_lowered_event_capacity() {
 fn central_rti_projection_preserves_route_identity_and_delay() {
     let compiled = distributed_with(
         ConnectionSemantics::Logical {
-            after: Some(crate::runtime::Duration::milliseconds(5)),
+            after: Some(time::Duration::milliseconds(5)),
         },
         RecoveryPolicy::FailStop,
         false,
@@ -1144,9 +1157,9 @@ fn lowering_preserves_canonical_mode_transition_identity() {
         .with_view(|enclave| {
             assert_eq!(
                 enclave.reactions()[ReactionIndex::new(1)].mode_effect(),
-                Some(crate::runtime::CompiledModeEffectRef {
+                Some(boomerang_runtime_types::image::ModeEffectImage {
                     target: ModeIndex::new(1),
-                    transition: crate::runtime::TransitionKind::Reset,
+                    transition: boomerang_runtime_types::image::TransitionKind::Reset,
                 })
             );
         })
@@ -1262,8 +1275,93 @@ fn cross_enclave_connection_lowers_to_paired_scheduler_routes() {
 }
 
 #[test]
+fn local_route_companions_project_producers_and_destination_reactions() {
+    use crate::compiler::local::PortableOptions;
+    use boomerang_runtime_types::image::{LocalScheduleView, ReactorIndex};
+    let (compiled, companions) = deployment(false, false)
+        .lower_portable(&PortableOptions::default())
+        .unwrap();
+    let enclaves = federate_enclaves(&compiled, FederateIndex::new(0));
+    for (enclave, local) in enclaves.iter().zip(&companions) {
+        enclave
+            .with_view(|view| {
+                let checked = LocalScheduleView::new(view, local.image())
+                    .unwrap()
+                    .with_routes(local.route_image())
+                    .unwrap();
+                let route = RouteIndex::new(0);
+                let (reactions, reactors): (&[ReactionIndex], &[ReactorIndex]) =
+                    match checked.enclave().routes()[route].direction() {
+                        RouteDirection::Outbound => {
+                            (&[ReactionIndex::new(0), ReactionIndex::new(3)], &[])
+                        }
+                        RouteDirection::Inbound => {
+                            (&[ReactionIndex::new(0)], &[ReactorIndex::new(0)])
+                        }
+                    };
+                assert_eq!(checked.route_reactions(route), reactions);
+                assert_eq!(checked.route_reactors(route), reactors);
+            })
+            .unwrap();
+    }
+}
+
+#[test]
+fn route_projections_preserve_action_cycles_and_local_feedback_under_reordering() {
+    use crate::compiler::local::PortableOptions;
+    use boomerang_runtime_types::image::LocalScheduleView;
+    for reverse in [false, true] {
+        let (compiled, companions) = deployment_with_bounds(
+            reverse,
+            false,
+            true,
+            ConnectionSemantics::Logical {
+                after: Some(time::Duration::nanoseconds(2)),
+            },
+            [known_bounds(); 2],
+            DependencyCase::ActionFeedback,
+            RecoveryPolicy::FailStop,
+            false,
+        )
+        .lower_portable(&PortableOptions::default())
+        .unwrap();
+        let enclave = &federate_enclaves(&compiled, FederateIndex::new(0))[0];
+        let local = &companions[0];
+        enclave
+            .with_view(|view| {
+                let checked = LocalScheduleView::new(view, local.image())
+                    .unwrap()
+                    .with_routes(local.route_image())
+                    .unwrap();
+                let (outbound, _) = checked
+                    .enclave()
+                    .routes()
+                    .iter()
+                    .find(|(_, row)| row.direction() == RouteDirection::Outbound)
+                    .unwrap();
+                let (inbound, _) = checked
+                    .enclave()
+                    .routes()
+                    .iter()
+                    .find(|(_, row)| row.direction() == RouteDirection::Inbound)
+                    .unwrap();
+                assert_eq!(
+                    checked.route_reactions(outbound),
+                    &[ReactionIndex::new(0), ReactionIndex::new(3)]
+                );
+                assert_eq!(checked.route_reactions(inbound), &[ReactionIndex::new(5)]);
+                assert_eq!(
+                    checked.route_schedule().unwrap().routes[inbound].local_source,
+                    Some(outbound)
+                );
+            })
+            .unwrap();
+    }
+}
+
+#[test]
 fn same_enclave_zero_delay_connection_collapses_to_one_port_slot() {
-    for after in [None, Some(crate::runtime::Duration::ZERO)] {
+    for after in [None, Some(time::Duration::ZERO)] {
         let compiled = local_deployment(
             true,
             ConnectionSemantics::Logical { after },
@@ -1315,7 +1413,7 @@ fn delayed_same_enclave_connection_lowers_to_a_valid_route_pair() {
     let compiled = local_deployment(
         true,
         ConnectionSemantics::Logical {
-            after: Some(crate::runtime::Duration::nanoseconds(2)),
+            after: Some(time::Duration::nanoseconds(2)),
         },
         DependencyCase::None,
     )
@@ -1333,16 +1431,32 @@ fn delayed_same_enclave_connection_lowers_to_a_valid_route_pair() {
 }
 #[test]
 fn physical_connection_is_routed_and_breaks_same_tag_dependency() {
-    let compiled = local_deployment(
+    let (compiled, companions) = local_deployment(
         true,
         ConnectionSemantics::Physical { after: None },
         DependencyCase::None,
     )
-    .lower()
+    .lower_portable(&crate::compiler::local::PortableOptions::default())
     .unwrap();
     federate_enclaves(&compiled, FederateIndex::new(0))[0]
         .with_view(|enclave| {
             assert_eq!(enclave.routes().len(), 2);
+            let local = &companions[0];
+            let checked =
+                boomerang_runtime_types::image::LocalScheduleView::new(enclave, local.image())
+                    .unwrap()
+                    .with_routes(local.route_image())
+                    .unwrap();
+            for (key, row) in checked.enclave().routes().iter() {
+                assert!(checked.route_reactions(key).is_empty());
+                assert!(checked.route_actions(key).is_empty());
+                assert!(checked.route_upstream(key).is_empty());
+                assert_eq!(
+                    checked.route_reactors(key).is_empty(),
+                    row.direction() == RouteDirection::Outbound
+                );
+            }
+            let enclave = checked.enclave();
             assert!(enclave
                 .routes()
                 .values()
@@ -1368,7 +1482,7 @@ fn same_tag_reaction_dependencies_are_precomputed_before_slicing() {
             assert_eq!(enclave.reactions().len(), 6);
             assert_eq!(
                 enclave.reactions()[ReactionIndex::new(0)].dependency_level(),
-                1
+                0
             );
             assert_eq!(
                 enclave.reactions()[ReactionIndex::new(3)].dependency_level(),
@@ -1376,12 +1490,57 @@ fn same_tag_reaction_dependencies_are_precomputed_before_slicing() {
             );
             assert_eq!(
                 enclave.reactions()[ReactionIndex::new(5)].dependency_level(),
-                2
+                1
             );
             assert_eq!(enclave.required_bindings().len(), 15);
         })
         .unwrap();
 }
+#[test]
+fn inferred_parallel_lanes_respect_enclave_ownership_and_deadlines() {
+    use crate::compiler::local::{
+        PortableDeadline, PortableDeadlineMiss, PortableOptions, PortableReactionPolicy,
+    };
+
+    for (shared, deadline, expected) in [
+        (true, false, &[2][..]),
+        (true, true, &[1]),
+        (false, false, &[1, 1]),
+    ] {
+        let mut options = PortableOptions {
+            infer_parallel_lanes: true,
+            ..PortableOptions::default()
+        };
+        if deadline {
+            options.reactions.insert(
+                (
+                    ComponentInstanceId::new("vehicle/sensor").unwrap(),
+                    ReactionSlotId::new("Sensor/receive").unwrap(),
+                ),
+                PortableReactionPolicy {
+                    deadline: Some(PortableDeadline {
+                        relative_nanos: 100,
+                        on_miss: Some(PortableDeadlineMiss::Skip),
+                    }),
+                    ..PortableReactionPolicy::default()
+                },
+            );
+        }
+        let (_, companions) = local_deployment(
+            shared,
+            ConnectionSemantics::Physical { after: None },
+            DependencyCase::None,
+        )
+        .lower_portable(&options)
+        .unwrap();
+        let lanes: Vec<_> = companions
+            .iter()
+            .map(|local| local.capacities.active_invocations)
+            .collect();
+        assert_eq!(lanes, expected, "shared={shared}, deadline={deadline}");
+    }
+}
+
 #[test]
 fn modes_actions_lifecycle_and_scopes_are_fully_lowered() {
     let compiled = deployment(false, false).lower().unwrap();
@@ -1403,7 +1562,8 @@ fn modes_actions_lifecycle_and_scopes_are_fully_lowered() {
             assert_eq!(enclave.modes().len(), 2);
             assert_eq!(enclave.scopes().len(), 3);
             assert_eq!(
-                enclave.reactors()[crate::runtime::image::ReactorIndex::new(0)].initial_mode(),
+                enclave.reactors()[boomerang_runtime_types::image::ReactorIndex::new(0)]
+                    .initial_mode(),
                 Some(ModeIndex::new(1))
             );
             assert_eq!(
@@ -1419,7 +1579,8 @@ fn modes_actions_lifecycle_and_scopes_are_fully_lowered() {
                 BindingKind::Action
             );
             assert_eq!(enclave.actions()[ActionIndex::new(3)].binding(), None);
-            let port_binding = enclave.ports()[crate::runtime::image::PortIndex::new(0)].binding();
+            let port_binding =
+                enclave.ports()[boomerang_runtime_types::image::PortIndex::new(0)].binding();
             assert_eq!(
                 enclave.required_bindings()[port_binding].kind(),
                 BindingKind::Port
@@ -1450,21 +1611,46 @@ fn modes_actions_lifecycle_and_scopes_are_fully_lowered() {
         })
         .unwrap();
 }
+
 #[test]
-fn reaction_cycles_report_stable_reaction_identities() {
-    let error = local_deployment(
+fn local_companions_reuse_lowered_timers_modes_and_action_vectors() {
+    use crate::compiler::local::PortableOptions;
+    let (_compiled, companions) = local_deployment(
         true,
         ConnectionSemantics::Logical { after: None },
-        DependencyCase::ReactionCycle,
+        DependencyCase::ModeTransition,
+    )
+    .lower_portable(&PortableOptions::default())
+    .unwrap();
+    let local = &companions[0];
+    // Controller startup schedules pulse; pulse writes the sensor's input.
+    // The retained timer and reset-mode work have no path to the sensor.
+    for (reaction, expected) in [
+        (0, vec![0, 1]),
+        (1, vec![0]),
+        (2, vec![0]),
+        (3, vec![0, 1]),
+        (4, vec![0]),
+        (5, vec![1]),
+    ] {
+        let range = local.reaction_dependants[reaction];
+        let actual = local.dependants
+            [range.start() as usize..(range.start() + range.len()) as usize]
+            .iter()
+            .map(|r| r.as_u32())
+            .collect::<Vec<_>>();
+        assert_eq!(actual, expected, "reaction {reaction}");
+    }
+}
+#[test]
+fn action_feedback_crosses_tags_without_a_same_tag_cycle() {
+    local_deployment(
+        true,
+        ConnectionSemantics::Logical { after: None },
+        DependencyCase::ActionFeedback,
     )
     .lower()
-    .unwrap_err();
-    assert!(matches!(
-        error,
-        CompileError::ReactionCycle { reactions, .. }
-            if reactions.iter().any(|id| id.to_string() == "vehicle/controller/emit")
-                && reactions.iter().any(|id| id.to_string() == "vehicle/controller/start")
-    ));
+    .expect("action scheduling always advances the tag");
 }
 #[test]
 fn a_reaction_triggered_by_its_own_effect_reports_a_cycle() {

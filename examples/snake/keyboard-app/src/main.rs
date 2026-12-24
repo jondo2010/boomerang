@@ -5,40 +5,87 @@
 //!
 //! # Host compilation
 //!
-//! The build script declares the keyboard-to-display topology directly.
-//! It registers the keyboard and display descriptors from `snake-keyboard` against their owning payload exports.
-//! Both components share one local placement group in the `host` Federate.
-//! The optional Cargo adapter publishes image definitions and bindings under `OUT_DIR`.
-//! Cargo owns dependency resolution and compilation; the application requires no compiler wrapper or generated Cargo package.
+//! The build script and executable use the same typed reactors.
+//! The build script sets storage bounds and placement before code generation.
+//! Only the executable enables the input worker and binds native endpoints.
+//! The target dependency graph excludes the builder and code generator.
 //!
 //! # Runtime
 //!
 //! The executable links the `snake-keyboard` payload and the compiled runtime.
 //! Its target dependencies exclude the builder, code generator, and game payload.
-//! The checked-in main executes the generated Federate with fast-forward disabled and keep-alive enabled.
+//! The checked-in main executes the generated Federate with native pacing.
 //! The existing source-free keyboard action uses ordinary delivery without an added physical-input source policy.
 //! The keyboard worker enables raw terminal mode and sends key events to the display.
-//! Ctrl-C requests shutdown. The shutdown reaction stops the worker and joins its thread.
+//! Ctrl-C requests shutdown. The application stops the worker and joins its thread.
 //! The terminal guard restores terminal mode during teardown.
 //!
 //! Interactive verification is manual. Check all four arrow keys and Ctrl-C shutdown in a terminal.
 //! Confirm that normal terminal input resumes after shutdown.
 
-/// Generated image tables and bindings for the keyboard and display payloads.
-// The shared generator retains fallback fields across binding configurations.
-#[allow(clippy::needless_update)]
+use boomerang_hosted::{DeploymentRunner, ExecutionOptions, NativeClock, NativeLeaseStorage};
+use boomerang_runtime::{
+    error::{AdmissionError, ExecutionError},
+    execution::{
+        deployment::PrepareDeployment,
+        input::InputError,
+        setup::{ExecutionProfile, Pacing},
+    },
+    sched::lifecycle::StopRequest,
+    time::ExecutionEpoch,
+};
+use snake_keyboard::{display, keyboard};
+use std::time::Duration;
+#[allow(dead_code, irrefutable_let_patterns)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/boomerang.rs"));
 }
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    boomerang_runtime::execute_owned_federate_slice(
-        generated::FEDERATE,
-        &generated::FEDERATE_VIEW,
-        generated::generated_bindings(),
-        boomerang_runtime::Config::default()
-            .with_fast_forward(false)
-            .with_keep_alive(true),
+    let epoch = ExecutionEpoch(1);
+    let parts = generated::DeploymentParts::<NativeLeaseStorage<32>>::prepare(ExecutionProfile {
+        epoch,
+        pacing: Pacing::Native,
+        physical_mapping: true,
+        allow_execute_late: false,
+    })?;
+    let mut runner = DeploymentRunner::new(ExecutionOptions {
+        launcher: std::sync::Arc::new(snake_keyboard::SnakeLauncher),
+        ..Default::default()
+    });
+    let mut inputs = runner.add_prepared_deployment(parts, NativeClock::new(epoch))?;
+    let control = runner.handle();
+    let mut terminal = snake_keyboard::KeyboardInput::start(
+        move |key| {
+            if !inputs.is_ready() {
+                return false;
+            }
+            match inputs.submit_keyboard_action_Keyboard_2fkey_5fpress(snake_keyboard::Key(key)) {
+                Ok(()) => true,
+                Err(rejection) => !matches!(
+                    rejection.cause,
+                    InputError::Admission(AdmissionError::Capacity)
+                        | InputError::Payload(ExecutionError::Capacity { .. })
+                ),
+            }
+        },
+        move || {
+            !matches!(
+                control.stop(StopRequest::Graceful {
+                    delay: Duration::ZERO
+                }),
+                Err(ExecutionError::Capacity { .. })
+            )
+        },
     )?;
+    let report = runner.run();
+    terminal.stop();
+    if let Some(failure) = report.failure {
+        return Err(failure.as_ref().clone().into());
+    }
+    for (id, worker) in report.workers {
+        if !worker.joined {
+            return Err(format!("worker did not join: {}", id.as_str()).into());
+        }
+    }
     Ok(())
 }

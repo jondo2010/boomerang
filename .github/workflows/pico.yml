@@ -1,0 +1,41 @@
+name: Pico 2W example
+
+on:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      RUSTUP_TOOLCHAIN: "1.100.0"
+      TARGET: thumbv8m.main-none-eabihf
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: '1.100.0'
+          targets: ${{ env.TARGET }}
+      - name: Check linked firmware and resource budgets
+        run: |
+          check_firmware() {
+            python3 examples/pico/check_linked_memory.py "$1"
+            nm --defined-only "$1" > linked-symbols.txt
+            if grep -E '__rust_(alloc|dealloc|realloc)|__rg_' linked-symbols.txt; then
+              exit 1
+            fi
+          }
+
+          cargo build --locked --release --target "$TARGET" --manifest-path tests/authoring/device/Cargo.toml
+          check_firmware "tests/authoring/device/target/$TARGET/release/authoring-device"
+
+          manifest=examples/pico/Cargo.toml
+          firmware="examples/pico/target/$TARGET/release/pico"
+          cargo run -p cargo-boomerang -- boomerang resources --manifest-path "$manifest" --target "$TARGET" --release --locked
+          check_firmware "$firmware"
+          cargo build --locked --release --target "$TARGET" --manifest-path "$manifest" --features dual
+          check_firmware "$firmware"

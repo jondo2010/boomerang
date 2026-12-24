@@ -1,131 +1,56 @@
-#![doc=include_str!("../README.md")]
+#![doc = include_str!("../README.md")]
+//!
+//! ## Validate one reactor
+//!
+//! Application developers normally use the `boomerang` facade. A compiler integration
+//! can build a [`compiler::ReactorDeclaration`] directly or use [`authoring::project`].
+//! Both paths produce the same input for validation.
+//!
+//! This example declares a periodic timer and a reaction that it activates.
+//! The timer first fires after 10 milliseconds. It then fires every 20 milliseconds.
+//! Resolution checks the timer and its relationship to the reaction without executing any callback.
+//!
+//! ```
+//! use boomerang_builder::compiler::{
+//!     ReactionDeclaration, ReactionTrigger, ReactorDeclaration, ReactorField,
+//! };
+//!
+//! let sensor = ReactorDeclaration {
+//!     contract: "example.sensor".into(),
+//!     implementation: "Sensor".into(),
+//!     fields: vec![ReactorField::Periodic("tick".into(), 10_000_000, 20_000_000)],
+//!     reactions: vec![ReactionDeclaration {
+//!         name: "sample".into(),
+//!         triggers: vec![ReactionTrigger::Field("tick".into())],
+//!         arguments: vec![],
+//!         mutable: true,
+//!         priority: 0,
+//!         mode: None,
+//!         deadline: None,
+//!         external_effect: false,
+//!     }],
+//! };
+//!
+//! let component = sensor.resolve()?;
+//! let descriptor = component.descriptor();
+//! assert_eq!(descriptor.reaction_slots()[0].id.to_string(), "Sensor/sample");
+//! # Ok::<(), boomerang_builder::compiler::DeclarationError>(())
+//! ```
+//!
+//! [`compiler::ReactorDeclaration::resolve`] leaves storage bounds unknown.
+//! Use [`compiler::ReactorDeclaration::resolve_with_bounds`] to supply [`DescriptorBounds`]
+//! for a deployment with fixed memory limits.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 #![deny(unsafe_code)]
+#![deny(missing_docs)]
 #![deny(clippy::all)]
+#![deny(clippy::missing_docs_in_private_items)]
 
-mod action;
-mod assembly;
-/// Target-neutral application compiler models.
+pub mod authoring;
 pub mod compiler;
-mod connection;
 mod descriptor;
-mod fqn;
-mod inter_partition;
-mod port;
-mod reaction;
-mod reactor;
-#[cfg(test)]
-pub mod tests;
-
-mod macro_support;
-pub use macro_support::{CapabilityReactor, Reactor, ReactorPorts};
-
-pub mod plantuml;
-
-pub use action::*;
-pub use assembly::*;
+pub use boomerang_runtime_types::image::TransitionKind;
 pub use compiler::{ModeTransitionKind, PortDirection};
 pub use descriptor::*;
-pub use fqn::*;
-pub use inter_partition::*;
-pub use port::{
-    AssemblyPortKey, Contained, Input, Local, Output, PortBank, PortSpec, PortTag, PortType,
-    TypedPortKey,
-};
-pub use reaction::*;
-pub use reactor::*;
-
-pub use boomerang_runtime::TransitionKind;
-use boomerang_runtime::{self as runtime};
-
-#[derive(thiserror::Error, Debug)]
-pub enum AssemblyError {
-    #[error("Duplicate Port Definition: {}.{}", reactor_name, port_name)]
-    DuplicatePortDefinition {
-        reactor_name: String,
-        port_name: String,
-    },
-
-    #[error("Duplicate Action Definition: {}.{}", reactor_name, action_name)]
-    DuplicateActionDefinition {
-        reactor_name: String,
-        action_name: String,
-    },
-
-    #[error("Duplicate Mode Definition: {}.{}", reactor_name, mode_name)]
-    DuplicateModeDefinition {
-        reactor_name: String,
-        mode_name: String,
-    },
-
-    #[error("Multiple initial modes defined for reactor {reactor_name}")]
-    MultipleInitialModes { reactor_name: String },
-
-    #[error("ActionKey not found: {}", 0)]
-    ActionKeyNotFound(AssemblyActionKey),
-
-    #[error("ReactorKey not found: {}", 0)]
-    ReactorKeyNotFound(AssemblyReactorKey),
-
-    #[error("PortKey not found: {}", 0)]
-    PortKeyNotFound(AssemblyPortKey),
-
-    #[error("ReactionKey not found: {}", 0)]
-    ReactionKeyNotFound(AssemblyReactionKey),
-
-    #[error("A Port named '{0}' was not found.")]
-    NamedPortNotFound(String),
-
-    #[error("A Reaction named '{0}' was not found.")]
-    NamedReactionNotFound(String),
-
-    #[error("An Action named '{0}' was not found.")]
-    NamedActionNotFound(String),
-
-    #[error("A Reactor named '{0}' was not found.")]
-    NamedReactorNotFound(String),
-
-    #[error("Inconsistent Assembly State: {}", what)]
-    InconsistentAssemblyState {
-        what: String,
-        // sub_error: String, //Option<AssemblyError>,
-    },
-
-    #[error("A cycle in the Reaction graph was found: {what:?}.")]
-    ReactionGraphCycle { what: Vec<AssemblyReactionKey> },
-
-    #[error("A cycle in the Reactor graph was found.")]
-    ReactorGraphCycle { what: AssemblyReactorKey },
-
-    #[error("Error binding ports ({source_key:?}->{target_key:?}): {what}")]
-    PortConnectionError {
-        source_key: AssemblyPortKey,
-        target_key: AssemblyPortKey,
-        what: String,
-    },
-
-    #[error("Port connection length mismatch: {from} -> {to}")]
-    PortConnectionLengthMismatch { from: usize, to: usize },
-
-    #[error("Error declaring Reaction: {0}")]
-    ReactionDeclarationError(String),
-
-    #[error("Invalid fully-qualified name: {0}")]
-    InvalidFqn(String),
-
-    #[error("Internal Error: {0}")]
-    InternalError(String),
-
-    #[error(transparent)]
-    IoError(#[from] std::io::Error),
-
-    #[error("ReplayKey already exists: {}", 0)]
-    ReplayKeyAlreadyExists(AssemblyActionKey),
-}
-
-impl From<std::convert::Infallible> for AssemblyError {
-    fn from(_: std::convert::Infallible) -> Self {
-        unreachable!()
-    }
-}

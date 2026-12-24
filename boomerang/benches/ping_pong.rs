@@ -1,5 +1,3 @@
-#![allow(dead_code)]
-
 //! Copyright (C) 2021 TU Dresden
 //!
 //! Micro-benchmark from the Savina benchmark suite.
@@ -10,101 +8,116 @@
 use boomerang::prelude::*;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
 #[cfg(not(windows))]
-use pprof::criterion::{Output, PProfProfiler};
+use pprof::criterion::{Output as ProfileOutput, PProfProfiler};
 
-#[derive(Debug)]
+#[derive(Default, Interface)]
+struct PingPorts {
+    start: Input<()>,
+    pong: Input<()>,
+    ping: Output<()>,
+    finished: Output<()>,
+}
+
+#[derive(Default, Resources)]
+struct Actions {
+    serve: Logical<()>,
+}
+
+#[derive(Reactor)]
+#[reactor(interface = PingPorts, resources = Actions, config = usize)]
 struct Ping {
     count: usize,
     pings_left: usize,
 }
 
+#[reactions]
 impl Ping {
+    #[init]
     fn new(count: usize) -> Self {
         Self {
             count,
             pings_left: 0,
         }
     }
-}
 
-#[reactor(state = Ping)]
-fn PingReactor(
-    #[input] in_start: (),
-    #[input] in_pong: (),
-    #[output] out_ping: (),
-    #[output] out_finished: (),
-) -> impl Reactor {
-    let serve = ctx.add_action::<(), Logical>("serve", None)?;
-
-    reaction! {
-        InStart (in_start) serve {
-            // reset local state
-            state.pings_left = state.count;
-            // start execution
-            ctx.schedule_action(&mut serve, (), None);
-        }
+    #[reaction(start)]
+    fn start(&mut self, mut serve: Schedule<()>) -> ReactionResult {
+        self.pings_left = self.count;
+        serve.now(())?;
+        Ok(())
     }
 
-    reaction! {
-        Serve (serve) -> out_ping {
-            *out_ping = Some(());
-            state.pings_left -= 1;
-        }
+    #[reaction(serve)]
+    fn serve(&mut self, #[write(ping)] mut ping: Out<()>) -> ReactionResult {
+        ping.set(())?;
+        self.pings_left -= 1;
+        Ok(())
     }
 
-    reaction! {
-        InPong (in_pong) serve -> out_finished {
-            if state.pings_left == 0 {
-                *out_finished = Some(());
-            } else {
-                ctx.schedule_action(&mut serve, (), None);
-            }
+    #[reaction(pong)]
+    fn reply(
+        &self,
+        mut serve: Schedule<()>,
+        #[write(finished)] mut finished: Out<()>,
+    ) -> ReactionResult {
+        if self.pings_left == 0 {
+            finished.set(())?;
+        } else {
+            serve.now(())?;
         }
+        Ok(())
     }
 }
 
-#[derive(Default, Debug)]
+#[derive(Default, Interface)]
+struct Ports {
+    input: Input<()>,
+    output: Output<()>,
+}
+
+#[derive(Reactor)]
+#[reactor(interface = Ports)]
 struct Pong {
     count: usize,
 }
 
-#[reactor(state = Pong)]
-fn PongReactor(#[input] in_ping: (), #[output] out_pong: ()) -> impl Reactor {
-    reaction! {
-        InPing (in_ping) -> out_pong {
-            *out_pong = Some(());
-            state.count += 1;
-        }
+#[reactions]
+impl Pong {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self { count: 0 }
+    }
+
+    #[reaction(input)]
+    fn reply(&mut self, mut output: Out<()>) -> ReactionResult {
+        self.count += 1;
+        output.set(())
     }
 }
 
-#[reactor]
-fn Main(count: usize) -> impl Reactor {
-    let ping = ctx.add_child_reactor(PingReactor(), "ping", Ping::new(count), false)?;
-    let pong = ctx.add_child_reactor(PongReactor(), "pong", Pong::default(), false)?;
+#[derive(Reactor)]
+#[reactor(interface = Ports)]
+struct Main;
 
-    ctx.connect_port(ping.out_ping, pong.in_ping, None, false)?;
-    ctx.connect_port(pong.out_pong, ping.in_pong, None, false)?;
-
-    reaction! {
-        Startup (startup) -> ping.in_start {
-            *ping_in_start = Some(());
-        }
+#[reactions]
+impl Main {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
     }
 
-    reaction! {
-        Done (ping.out_finished) {
-            ctx.schedule_shutdown(None);
-        }
+    #[reaction(startup)]
+    fn start(&self, mut output: Out<()>) -> ReactionResult {
+        output.set(())
+    }
+
+    #[reaction(input)]
+    fn done(&self, stop: Stop) -> ReactionResult {
+        stop.request()
     }
 }
 
 fn bench(c: &mut Criterion) {
-    #[cfg(feature = "parallel")]
-    {
-        eprintln!("Parallel runtime is enabled, expect poor performance.");
-    }
-
     let mut group = c.benchmark_group("ping_pong");
 
     for count in [100, 10_000, 1_000_000].into_iter() {
@@ -113,33 +126,24 @@ fn bench(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, &count| {
             b.iter_batched(
                 || {
-                    let mut assembly = Assembly::new();
-                    let reactor = Main(count);
-                    let _reactor = reactor
-                        .build("main", (), None, None, None, false, &mut assembly)
+                    let mut app = TopologyBuilder::new("ping-pong").unwrap();
+                    let main = app.component::<Main>("main", ()).unwrap();
+                    let ping = app.component::<Ping>("ping", count).unwrap();
+                    let pong = app.component::<Pong>("pong", ()).unwrap();
+                    app.connect(&main.ports.output, &ping.ports.start).unwrap();
+                    app.connect(&ping.ports.ping, &pong.ports.input).unwrap();
+                    app.connect(&pong.ports.output, &ping.ports.pong).unwrap();
+                    app.connect(&ping.ports.finished, &main.ports.input)
                         .unwrap();
-                    let config = runtime::Config::default().with_fast_forward(true);
-                    let runtime_assembly = assembly.into_runtime_assembly(&config).unwrap();
-                    let (enclave_key, enclave) = runtime_assembly.into_enclaves().next().unwrap();
-                    runtime::Scheduler::new(enclave_key, enclave, config, None)
+                    let graph = app.finish().unwrap();
+                    graph.compile().unwrap()
                 },
-                |mut sched| {
-                    sched.try_event_loop().unwrap();
-
-                    // validate the end state
-                    let env = sched.into_env();
-                    let ping = env
-                        .find_reactor_by_name("main/ping")
-                        .and_then(|reactor| reactor.get_state::<Ping>())
-                        .unwrap();
+                |compiled| {
+                    let run = compiled.run_logical(None).unwrap();
+                    let ping = run.state::<Ping>("ping").unwrap();
                     assert_eq!(ping.count, count);
                     assert_eq!(ping.pings_left, 0);
-
-                    let pong = env
-                        .find_reactor_by_name("main/pong")
-                        .and_then(|reactor| reactor.get_state::<Pong>())
-                        .unwrap();
-                    assert_eq!(pong.count, count);
+                    assert_eq!(run.state::<Pong>("pong").unwrap().count, count);
                 },
                 BatchSize::SmallInput,
             );
@@ -151,7 +155,8 @@ fn criterion_config() -> Criterion {
     let mut criterion = Criterion::default();
     #[cfg(not(windows))]
     if std::env::var_os("BOOMERANG_PROFILE").is_some() {
-        criterion = criterion.with_profiler(PProfProfiler::new(5000, Output::Flamegraph(None)));
+        criterion =
+            criterion.with_profiler(PProfProfiler::new(5000, ProfileOutput::Flamegraph(None)));
     }
     criterion
 }

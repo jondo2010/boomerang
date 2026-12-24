@@ -12,6 +12,10 @@
 #![deny(unsafe_code)]
 #![deny(clippy::all)]
 
+#[cfg(feature = "hosted-tracing")]
+mod options;
+#[cfg(feature = "hosted-tracing")]
+pub use options::{RunnerDiagnostics, RunnerOptions};
 #[cfg(feature = "runner")]
 pub mod runner;
 /// Optional hosted scheduler telemetry sampling and publication.

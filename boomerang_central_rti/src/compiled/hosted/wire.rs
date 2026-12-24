@@ -1,7 +1,7 @@
 //! Conversion at the admitted typed channel boundary; serialization belongs to the portable codec.
 use super::*;
 use boomerang_federated::wire::{Message, Session};
-use boomerang_runtime::image::RtiRouteImage;
+use boomerang_runtime_types::image::RtiRouteImage;
 
 /// Borrows the compiler's original member and route tables for exact wire admission.
 pub type WireContract<'a> =

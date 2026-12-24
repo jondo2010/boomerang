@@ -1,3 +1,5 @@
+//! Enclave declarations and root reactors.
+
 use crate::compiler::{ReactorId, StableEnclaveId};
 
 /// Scheduler and logical-time domain.

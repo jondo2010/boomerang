@@ -1,3 +1,5 @@
+//! Bank indices and width constraints.
+
 /// Validated structural metadata for one member of a bank declaration.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct BankMember {

@@ -6,7 +6,7 @@ use crate::compiler::{BindingSlotId, ContractId, ModeTransitionKind, PortDirecti
 mod fingerprint;
 
 /// Macro ABI understood by descriptors emitted from this crate version.
-pub use boomerang_runtime::binding::COMPONENT_DESCRIPTOR_MACRO_ABI;
+pub use boomerang_runtime_types::binding::COMPONENT_DESCRIPTOR_MACRO_ABI;
 
 /// Marker for stable reactor binding slots.
 pub enum ReactorSlotMarker {}
@@ -55,6 +55,8 @@ pub struct InitializerCapabilities {
     pub actions: Vec<ActionSlotId>,
     /// Explicit manual clock write authority.
     pub clock_control: bool,
+    /// Export only this reactor instance's directly declared output effects.
+    pub output_observer: bool,
 }
 
 /// Stable reactor slot and its structural parent.
@@ -91,6 +93,10 @@ pub struct ActionSlot {
 /// Stable reaction slot owned by one reactor slot.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ReactionSlot {
+    /// Reactor-local source position, including reactions inside modes.
+    ///
+    /// Positions must be unique and contiguous, starting at zero.
+    pub declaration_position: u32,
     /// Whether the reaction performs a declared external effect.
     pub external_effect: bool,
     /// Stable implementation-local identity.
@@ -238,6 +244,12 @@ impl Default for DescriptorBounds {
 /// Invalid structure supplied while constructing a component descriptor.
 #[derive(Clone, Debug, Eq, PartialEq, thiserror::Error)]
 pub enum DescriptorBuildError {
+    /// Reaction positions do not describe one complete source order within their reactor.
+    #[error("reaction declaration positions in `{reactor}` must be unique contiguous ordinals starting at zero")]
+    InvalidReactionOrder {
+        /// Reactor whose reaction positions contain a duplicate or gap.
+        reactor: ReactorSlotId,
+    },
     /// An initializer declaration has invalid source or action ownership.
     #[error("invalid initializer capabilities for `{reactor}`: {reason}")]
     InvalidCapabilities {
@@ -279,6 +291,8 @@ pub enum DescriptorBuildError {
 /// Canonically ordered, validated structural descriptor for one component implementation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ComponentDescriptor {
+    /// Explicit reaction callback signatures and configured timing.
+    pub(crate) declaration: Option<std::sync::Arc<crate::compiler::ReactorDeclaration>>,
     /// Stable external contract identity.
     contract_id: ContractId,
     /// Stable external contract version.
@@ -491,6 +505,25 @@ impl ComponentDescriptor {
         validate_reactor_owners!(&reaction_slots, "reaction");
         validate_reactor_owners!(&mode_slots, "mode");
         validate_reactor_owners!(&state_slots, "state");
+        let mut positions = std::collections::BTreeMap::<&ReactorSlotId, Vec<u32>>::new();
+        for slot in &reaction_slots {
+            positions
+                .entry(&slot.reactor)
+                .or_default()
+                .push(slot.declaration_position);
+        }
+        for (reactor, mut positions) in positions {
+            positions.sort_unstable();
+            if positions
+                .iter()
+                .copied()
+                .ne(0..u32::try_from(positions.len()).unwrap_or(u32::MAX))
+            {
+                return Err(DescriptorBuildError::InvalidReactionOrder {
+                    reactor: reactor.clone(),
+                });
+            }
+        }
         for slot in &mode_slots {
             if let Some(parent) = &slot.parent {
                 if mode_slots
@@ -579,6 +612,7 @@ impl ComponentDescriptor {
         let placement_groups = placement_groups.into_boxed_slice();
         let enclaves = enclaves.into_boxed_slice();
         Ok(Self {
+            declaration: None,
             contract_id,
             contract_version,
             macro_abi,
@@ -595,47 +629,9 @@ impl ComponentDescriptor {
             bounds,
         })
     }
-
-    /// Constructs a descriptor whose literals and structure were validated by the reactor macro.
-    #[doc(hidden)]
-    #[allow(clippy::too_many_arguments)]
-    pub fn __from_macro(
-        contract: &'static str,
-        contract_version: u64,
-        macro_abi: u32,
-        reactor_slots: Vec<ReactorSlot>,
-        port_slots: Vec<PortSlot>,
-        action_slots: Vec<ActionSlot>,
-        reaction_slots: Vec<ReactionSlot>,
-        mode_slots: Vec<ModeSlot>,
-        state_slots: Vec<StateSlot>,
-        codec_slots: Vec<CodecSlot>,
-        relationships: Vec<DescriptorRelationship>,
-        placement_groups: Vec<DescriptorPlacementGroup>,
-        enclaves: Vec<DescriptorEnclave>,
-        bounds: DescriptorBounds,
-    ) -> Self {
-        let contract_id = ContractId::new(contract).expect("reactor macro validated contract text");
-        Self::try_new(
-            contract_id,
-            contract_version,
-            macro_abi,
-            reactor_slots,
-            port_slots,
-            action_slots,
-            reaction_slots,
-            mode_slots,
-            state_slots,
-            codec_slots,
-            relationships,
-            placement_groups,
-            enclaves,
-            bounds,
-        )
-        .expect("reactor macro generated a valid component descriptor")
-    }
 }
 
+/// Reject adjacent equal identifiers in a sorted slot list.
 fn reject_duplicate_slots<T, I>(
     slots: &[T],
     kind: &'static str,
@@ -654,220 +650,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[derive(Default)]
-    struct Parts {
-        reactors: Vec<ReactorSlot>,
-        ports: Vec<PortSlot>,
-        actions: Vec<ActionSlot>,
-        reactions: Vec<ReactionSlot>,
-        modes: Vec<ModeSlot>,
-        states: Vec<StateSlot>,
-        /// Payload codecs supplied to the descriptor builder.
-        codecs: Vec<CodecSlot>,
-        relationships: Vec<DescriptorRelationship>,
-        groups: Vec<DescriptorPlacementGroup>,
-        enclaves: Vec<DescriptorEnclave>,
-    }
-
-    fn reactor() -> ReactorSlot {
-        ReactorSlot {
-            capabilities: None,
-            id: ReactorSlotId::new("Root").unwrap(),
-            parent: None,
-        }
-    }
-
-    fn port(name: &str) -> PortSlot {
-        PortSlot {
-            id: PortSlotId::new(format!("Root/{name}")).unwrap(),
-            reactor: ReactorSlotId::new("Root").unwrap(),
-            direction: PortDirection::Input,
-        }
-    }
-
-    fn build(
-        ports: Vec<PortSlot>,
-        reactions: Vec<ReactionSlot>,
-        relationships: Vec<DescriptorRelationship>,
-    ) -> Result<ComponentDescriptor, DescriptorBuildError> {
-        build_parts(Parts {
-            reactors: vec![reactor()],
-            ports,
-            reactions,
-            relationships,
-            ..Parts::default()
-        })
-    }
-
-    fn build_parts(parts: Parts) -> Result<ComponentDescriptor, DescriptorBuildError> {
-        ComponentDescriptor::try_new(
-            ContractId::new("example.contract").unwrap(),
-            1,
-            COMPONENT_DESCRIPTOR_MACRO_ABI,
-            parts.reactors,
-            parts.ports,
-            parts.actions,
-            parts.reactions,
-            parts.modes,
-            parts.states,
-            parts.codecs,
-            parts.relationships,
-            parts.groups,
-            parts.enclaves,
-            DescriptorBounds::default(),
-        )
-    }
-
-    #[test]
-    fn canonical_types_and_local_deployment_slots_are_preserved() {
-        let root = ReactorSlotId::new("Root").unwrap();
-        let relation = DescriptorRelationship {
-            reaction: ReactionSlotId::new("Root/r").unwrap(),
-            kind: DescriptorRelationshipKind::Mode,
-            target: DescriptorRelationshipTarget::Mode(ModeSlotId::new("Root/m").unwrap()),
-            mode_transition: Some(ModeTransitionKind::Reset),
-            declaration_position: 0,
-        };
-        let descriptor = build_parts(Parts {
-            reactors: vec![reactor()],
-            reactions: vec![ReactionSlot {
-                external_effect: false,
-                id: relation.reaction.clone(),
-                reactor: root.clone(),
-            }],
-            modes: vec![ModeSlot {
-                id: ModeSlotId::new("Root/m").unwrap(),
-                reactor: root.clone(),
-                parent: None,
-                initial: true,
-            }],
-            relationships: vec![relation],
-            groups: vec![
-                DescriptorPlacementGroup {
-                    id: PlacementGroupSlotId::new("z").unwrap(),
-                    parent: None,
-                },
-                DescriptorPlacementGroup {
-                    id: PlacementGroupSlotId::new("a").unwrap(),
-                    parent: None,
-                },
-            ],
-            enclaves: vec![
-                DescriptorEnclave {
-                    id: EnclaveSlotId::new("z").unwrap(),
-                    root: root.clone(),
-                },
-                DescriptorEnclave {
-                    id: EnclaveSlotId::new("a").unwrap(),
-                    root,
-                },
-            ],
-            ..Parts::default()
-        })
-        .unwrap();
-        assert_eq!(
-            descriptor.port_slots().first().map(|slot| slot.direction),
-            None
-        );
-        assert_eq!(
-            descriptor.relationships()[0].mode_transition,
-            Some(ModeTransitionKind::Reset)
-        );
-        assert_eq!(descriptor.placement_groups()[0].id.to_string(), "a");
-        assert_eq!(descriptor.enclaves()[0].id.to_string(), "a");
-    }
-
-    #[test]
-    fn duplicate_slots_and_dangling_relations_are_rejected() {
-        assert!(matches!(
-            build(vec![port("a"), port("a")], vec![], vec![]),
-            Err(DescriptorBuildError::DuplicateSlot { kind: "port", .. })
-        ));
-
-        let missing_reaction = ReactionSlotId::new("Root/missing").unwrap();
-        let relation = DescriptorRelationship {
-            reaction: missing_reaction,
-            kind: DescriptorRelationshipKind::Trigger,
-            target: DescriptorRelationshipTarget::Lifecycle(DescriptorLifecycle::Startup),
-            mode_transition: None,
-            declaration_position: 0,
-        };
-        assert!(matches!(
-            build(vec![], vec![], vec![relation]),
-            Err(DescriptorBuildError::DanglingRelation { .. })
-        ));
-
-        let reaction = ReactionSlot {
-            external_effect: false,
-            id: ReactionSlotId::new("Root/reaction").unwrap(),
-            reactor: ReactorSlotId::new("Root").unwrap(),
-        };
-        let relation = DescriptorRelationship {
-            reaction: reaction.id.clone(),
-            kind: DescriptorRelationshipKind::Use,
-            target: DescriptorRelationshipTarget::Port(PortSlotId::new("Root/missing").unwrap()),
-            mode_transition: None,
-            declaration_position: 0,
-        };
-        assert!(matches!(
-            build(vec![], vec![reaction], vec![relation]),
-            Err(DescriptorBuildError::DanglingRelation { .. })
-        ));
-    }
-
-    #[test]
-    fn dangling_structural_references_are_rejected() {
-        let missing_reactor = ReactorSlotId::new("Missing").unwrap();
-        macro_rules! dangling {
-            ($kind:literal, $field:ident: $value:expr) => {
-                let mut parts = Parts {
-                    reactors: vec![reactor()],
-                    ..Parts::default()
-                };
-                parts.$field = $value;
-                assert!(matches!(
-                    build_parts(parts),
-                    Err(DescriptorBuildError::DanglingReference {
-                        owner_kind: $kind,
-                        ..
-                    })
-                ));
-            };
-        }
-        dangling!("reactor", reactors: vec![ReactorSlot { capabilities: None, id: ReactorSlotId::new("Root").unwrap(), parent: Some(missing_reactor.clone()) }]);
-        dangling!("port", ports: vec![PortSlot { id: PortSlotId::new("Root/p").unwrap(), reactor: missing_reactor.clone(), direction: PortDirection::Input }]);
-        dangling!("action", actions: vec![ActionSlot { id: ActionSlotId::new("Root/a").unwrap(), reactor: missing_reactor.clone() }]);
-        dangling!("reaction", reactions: vec![ReactionSlot { external_effect: false, id: ReactionSlotId::new("Root/r").unwrap(), reactor: missing_reactor.clone() }]);
-        dangling!("mode", modes: vec![ModeSlot { id: ModeSlotId::new("Root/m").unwrap(), reactor: missing_reactor.clone(), parent: None, initial: false }]);
-        dangling!("state", states: vec![StateSlot { id: StateSlotId::new("Root/s").unwrap(), reactor: missing_reactor.clone() }]);
-        dangling!("mode", modes: vec![ModeSlot { id: ModeSlotId::new("Root/m").unwrap(), reactor: ReactorSlotId::new("Root").unwrap(), parent: Some(ModeSlotId::new("Root/missing").unwrap()), initial: false }]);
-        dangling!("placement group", groups: vec![DescriptorPlacementGroup { id: PlacementGroupSlotId::new("group").unwrap(), parent: Some(PlacementGroupSlotId::new("missing").unwrap()) }]);
-        dangling!("Enclave", enclaves: vec![DescriptorEnclave { id: EnclaveSlotId::new("enclave").unwrap(), root: missing_reactor }]);
-    }
-    #[test]
-    fn initializer_capabilities_reject_missing_or_duplicate_action_slots() {
-        for actions in [
-            vec![ActionSlotId::new("Root/missing").unwrap()],
-            vec![ActionSlotId::new("Root/sample").unwrap(); 2],
-        ] {
-            let mut root = reactor();
-            root.capabilities = Some(InitializerCapabilities {
-                source: Some("plant".into()),
-                actions,
-                clock_control: false,
-            });
-            assert!(build_parts(Parts {
-                reactors: vec![root],
-                actions: vec![ActionSlot {
-                    id: ActionSlotId::new("Root/sample").unwrap(),
-                    reactor: ReactorSlotId::new("Root").unwrap()
-                }],
-                ..Parts::default()
-            })
-            .is_err());
-        }
-    }
-}
+mod tests;

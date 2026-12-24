@@ -1,0 +1,24 @@
+[package]
+name = "boomerang_embassy"
+description = "Allocation-free Embassy adapter for bounded Boomerang applications."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+
+[features]
+## Enable no optional features.
+default = []
+
+[dependencies]
+document-features.workspace = true
+boomerang_runtime = { path = "../boomerang_runtime", version = "0.3.0", default-features = false }
+embassy-sync = { version = "0.8.0", default-features = false }
+embassy-time = { version = "0.5.1", default-features = false }
+boomerang_runtime_types = { path = "../boomerang_runtime_types", version = "0.3.0", default-features = false }
+tinymap.workspace = true
+
+[dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+embassy-time = { version = "0.5.1", features = ["mock-driver", "generic-queue-8"] }

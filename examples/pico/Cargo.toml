@@ -1,0 +1,51 @@
+[package]
+name = "pico"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+resolver = "2"
+
+[features]
+default = []
+## Run the deployment on both processor cores.
+dual = ["dep:embassy-sync", "dep:static_cell"]
+
+[[bin]]
+name = "pico"
+test = false
+bench = false
+
+[dependencies]
+document-features = "0.2"
+boomerang = { path = "../../boomerang", default-features = false, features = ["portable"] }
+boomerang_runtime = { path = "../../boomerang_runtime", default-features = false }
+boomerang_runtime_types = { path = "../../boomerang_runtime_types", default-features = false }
+boomerang_embassy = { path = "../../boomerang_embassy", default-features = false }
+tinymap = { package = "boomerang_tinymap", path = "../../boomerang_tinymap", default-features = false }
+embassy-rp = { version = "=0.10.0", default-features = false, features = ["rt", "rp235xa", "time-driver", "executor-thread", "critical-section-impl"] }
+embassy-executor = { version = "=0.10.0", default-features = false, features = ["executor-thread"] }
+embassy-time = { version = "=0.5.1", default-features = false }
+embassy-sync = { version = "=0.8.0", default-features = false, optional = true }
+cortex-m-rt = "=0.7.7"
+cortex-m = "=0.7.10"
+panic-halt = "=1.0.0"
+static_cell = { version = "=2.1.1", optional = true }
+
+[build-dependencies]
+boomerang = { path = "../../boomerang" }
+boomerang_builder = { path = "../../boomerang_builder" }
+boomerang_codegen = { path = "../../boomerang_codegen", features = ["cargo-build"] }
+boomerang_runtime_types = { path = "../../boomerang_runtime_types", default-features = false }
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1
+debug = 2
+panic = "abort"
+
+[package.metadata.boomerang.resources]
+flash = ["0x10000000:0x400000"]
+ram = ["0x20000000:0x80000", "0x20080000:0x1000", "0x20081000:0x1000"]

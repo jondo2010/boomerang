@@ -1,9 +1,5 @@
 //! Terminal mode and worker thread for the keyboard physical action.
 
-use boomerang::runtime::{
-    context::{PreparedAction, SendContext, TrySendError, TryShutdownError},
-    AsyncActionRef,
-};
 use crossterm::{
     event::{self, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers},
     terminal,
@@ -25,7 +21,11 @@ pub struct KeyboardInput {
 }
 
 impl KeyboardInput {
-    pub fn start(send_ctx: SendContext, action: AsyncActionRef<KeyEvent>) -> std::io::Result<Self> {
+    /// Enable raw mode before the deployment starts. Retry backpressure until cancellation.
+    pub fn start(
+        mut submit: impl FnMut(KeyEvent) -> bool + Send + 'static,
+        mut shutdown: impl FnMut() -> bool + Send + 'static,
+    ) -> std::io::Result<Self> {
         terminal::enable_raw_mode()?;
         let mut input = Self {
             raw_terminal: true,
@@ -52,20 +52,13 @@ impl KeyboardInput {
                                 (KeyCode::Char('c'), modifiers)
                                     if modifiers.contains(KeyModifiers::CONTROL) =>
                                 {
-                                    request_shutdown_until_stopped(&send_ctx, &stop_requested);
+                                    retry(&stop_requested, &mut shutdown);
                                     break;
                                 }
                                 (
                                     KeyCode::Left | KeyCode::Right | KeyCode::Up | KeyCode::Down,
                                     _,
-                                ) => {
-                                    let prepared = send_ctx
-                                        .prepare_action(&action, key, None)
-                                        .map_err(std::io::Error::other)?;
-                                    if !send_until_stopped(prepared, &stop_requested) {
-                                        break;
-                                    }
-                                }
+                                ) if !retry(&stop_requested, || submit(key)) => break,
                                 _ => {}
                             }
                         }
@@ -73,7 +66,7 @@ impl KeyboardInput {
                     })();
                     if let Err(error) = result {
                         tracing::error!(%error, "keyboard input failed");
-                        request_shutdown_until_stopped(&send_ctx, &stop_requested);
+                        retry(&stop_requested, &mut shutdown);
                     }
                 })?,
         );
@@ -92,28 +85,13 @@ impl KeyboardInput {
     }
 }
 
-/// Retry delivery of a key without changing its prepared timestamp or payload.
-fn send_until_stopped(mut prepared: PreparedAction<KeyEvent>, stop_requested: &AtomicBool) -> bool {
-    while !stop_requested.load(Ordering::Relaxed) {
-        match prepared.try_send() {
-            Ok(()) => return true,
-            Err(TrySendError::Closed(_)) => return false,
-            Err(TrySendError::Full(retry)) => prepared = retry,
+/// Retry a key or shutdown request until the worker accepts it or the application stops.
+fn retry(stop: &AtomicBool, mut attempt: impl FnMut() -> bool) -> bool {
+    while !stop.load(Ordering::Acquire) {
+        if attempt() {
+            return true;
         }
         std::thread::park_timeout(Duration::from_millis(1));
-    }
-    false
-}
-
-fn request_shutdown_until_stopped(sender: &SendContext, stop_requested: &AtomicBool) -> bool {
-    // Do not block a worker that the shutdown reaction must join.
-    while !stop_requested.load(Ordering::Relaxed) {
-        match sender.try_shutdown(None) {
-            Ok(()) => return true,
-            Err(TryShutdownError::Closed) => return false,
-            Err(TryShutdownError::Full) => {}
-        }
-        std::thread::sleep(Duration::from_millis(1));
     }
     false
 }
@@ -123,69 +101,39 @@ impl Drop for KeyboardInput {
         self.stop();
     }
 }
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use boomerang::runtime::{Enclave, EnclaveKey};
-
+    fn cancel<T: Copy + Send + 'static>(value: T) {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        assert!(tx.try_send(value).is_ok());
+        let stop = Arc::new(AtomicBool::new(false));
+        let flag = stop.clone();
+        let (full, waiting) = std::sync::mpsc::sync_channel(1);
+        let (done, result) = std::sync::mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let sent = retry(&flag, || match tx.try_send(value) {
+                Err(std::sync::mpsc::TrySendError::Full(_)) => {
+                    let _ = full.try_send(());
+                    false
+                }
+                _ => true,
+            });
+            done.send(sent).unwrap();
+        });
+        waiting.recv_timeout(Duration::from_secs(1)).unwrap();
+        stop.store(true, Ordering::Release);
+        let observed = result.recv_timeout(Duration::from_secs(1));
+        drop(rx);
+        worker.join().unwrap();
+        assert_eq!(observed, Ok(false));
+    }
     #[test]
     fn stopping_input_cancels_shutdown_to_a_full_scheduler_mailbox() {
-        let enclave = Enclave::with_event_q_size(1);
-        let sender = enclave.create_send_context(EnclaveKey::default());
-        sender.try_shutdown(None).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = stop.clone();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let accepted = request_shutdown_until_stopped(&sender, &worker_stop);
-            done_tx.send(accepted).unwrap();
-        });
-        std::thread::sleep(Duration::from_millis(20));
-        stop.store(true, Ordering::Relaxed);
-        let result = done_rx.recv_timeout(Duration::from_secs(1));
-        // Release even a broken blocking sender before failing the assertion.
-        drop(enclave);
-        worker.join().unwrap();
-        assert_eq!(result, Ok(false));
+        cancel(());
     }
-
     #[test]
     fn stopping_input_cancels_a_typed_send_to_a_full_scheduler_mailbox() {
-        use boomerang::runtime::{Action, Config, Scheduler};
-        let mut enclave = Enclave::with_event_q_size(1);
-        let key =
-            enclave.insert_action(|key| Action::<KeyEvent>::new("key", key, None, false).boxed());
-        let action = enclave.create_async_action_ref::<KeyEvent>(key);
-        let sender = enclave.create_send_context(EnclaveKey::default());
-        let mut scheduler = Scheduler::new(EnclaveKey::default(), enclave, Config::default(), None);
-        scheduler.startup();
-        let key = KeyEvent::new(KeyCode::Left, KeyModifiers::NONE);
-        sender
-            .prepare_action(&action, key, None)
-            .unwrap()
-            .try_send()
-            .unwrap();
-        let prepared = sender.prepare_action(&action, key, None).unwrap();
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = stop.clone();
-        let (full_tx, full_rx) = std::sync::mpsc::channel();
-        let (done_tx, done_rx) = std::sync::mpsc::channel();
-        let worker = std::thread::spawn(move || {
-            let Err(TrySendError::Full(prepared)) = prepared.try_send() else {
-                panic!("mailbox must be full");
-            };
-            full_tx.send(()).unwrap();
-            done_tx
-                .send(send_until_stopped(prepared, &worker_stop))
-                .unwrap();
-        });
-        full_rx.recv().unwrap();
-        stop.store(true, Ordering::Relaxed);
-        let result = done_rx.recv_timeout(Duration::from_secs(1));
-        // Close the mailbox before joining, in case the sender blocks.
-        drop(scheduler);
-        worker.join().unwrap();
-        assert_eq!(result, Ok(false));
+        cancel(KeyEvent::new(KeyCode::Left, KeyModifiers::NONE));
     }
 }

@@ -1,7 +1,10 @@
+//! Track membership, logical time and lifecycle events for the compiled federation.
+mod lifecycle;
 use super::*;
-use boomerang_runtime::image::{
+use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, RecoveryPolicy, RtiImageView, SecurityPolicy, TimingPolicy,
 };
+use lifecycle::{Feedback, Lifecycle};
 use tinymap::TinySecondaryMap;
 
 /// A compiled coordination resource budget could not be allocated or was exhausted.
@@ -43,6 +46,12 @@ struct MemberState {
     dnet: Option<WireTag>,
     /// Greatest completed tag.
     completed: Option<WireTag>,
+    /// Initialization has completed on this member.
+    ready: bool,
+    /// Shutdown evidence for positive-delay return paths.
+    feedback: Feedback,
+    /// Frozen local boundary pending a common stop decision.
+    stop_floor: Option<WireTag>,
     /// Tags delivered but not yet covered by destination completion.
     in_transit: Vec<WireTag>,
     /// Current revision explicitly participating in terminal quiescence.
@@ -55,6 +64,9 @@ struct MemberState {
 impl MemberState {
     /// Earliest possible work, including payloads not yet reflected in local publications.
     fn earliest(&self) -> WireTag {
+        if self.stopped {
+            return WireTag::FOREVER;
+        }
         let published = match self.publication {
             None => WireTag::NEVER,
             Some((_, next)) => next.unwrap_or(WireTag::FOREVER),
@@ -81,6 +93,8 @@ pub struct CompiledRti<'a> {
     states: TinySecondaryMap<FederateIndex, MemberState>,
     /// Shared immutable coordination identity.
     identity: CoordinationIdentity,
+    /// Membership-only clients retain their existing idle protocol.
+    lifecycle: Lifecycle,
     /// First terminal session failure.
     failure: Option<String>,
 }
@@ -119,6 +133,7 @@ impl<'a> CompiledRti<'a> {
             view,
             states,
             identity,
+            lifecycle: Lifecycle::Membership,
             failure: None,
         })
     }
@@ -245,13 +260,39 @@ impl<'a> CompiledRti<'a> {
                 "request outside admitted member lifecycle",
             ));
         }
+        if matches!(request, RtiRequest::Ready) {
+            return self.ready(member);
+        }
+        if state.feedback == Feedback::Closed && !matches!(request, RtiRequest::Stopped) {
+            return Err(CentralRtiError::new("execution after feedback closure"));
+        }
+        if self.lifecycle == Lifecycle::Initializing {
+            return Err(CentralRtiError::new(
+                "execution before all members are ready",
+            ));
+        }
+        if matches!(self.lifecycle, Lifecycle::Preparing { .. }) && state.stop_floor.is_some() {
+            return Err(CentralRtiError::new("execution after stop snapshot"));
+        }
+        if self.lifecycle != Lifecycle::Membership
+            && matches!(request, RtiRequest::ConfirmIdle { .. } | RtiRequest::Stop)
+        {
+            return Err(CentralRtiError::new(
+                "unexpected idle stop during coordinated execution",
+            ));
+        }
         let mut deliveries = Vec::new();
         match request {
+            RtiRequest::RequestStop { delay_nanos } => return self.request_stop(delay_nanos),
+            RtiRequest::StopReady { floor } => return self.stop_ready(member, floor),
+            // Stopping withdraws the last candidate. Recheck grants for downstream work.
+            RtiRequest::Stopped => deliveries = self.stopped(member)?,
+            RtiRequest::Ready => unreachable!(),
             RtiRequest::Publish {
                 revision,
                 next_event,
             } => {
-                if next_event.is_some_and(|tag| !finite(tag))
+                if next_event.is_some_and(|tag| !finite(tag) || self.lifecycle.excludes(tag))
                     || state.publication.is_some_and(|(old, next)| {
                         revision < old || (revision == old && next != next_event)
                     })
@@ -266,10 +307,12 @@ impl<'a> CompiledRti<'a> {
                 self.states[member].publication = Some((revision, next_event));
                 if changed {
                     self.states[member].idle_request = None;
+                    self.observe_drain_publication(member, next_event, &mut deliveries);
                 }
             }
             RtiRequest::Complete { tag } => {
                 if !finite(tag)
+                    || self.lifecycle.excludes(tag)
                     || state.granted.is_none_or(|granted| tag > granted)
                     || state.completed.is_some_and(|completed| tag < completed)
                 {
@@ -309,6 +352,7 @@ impl<'a> CompiledRti<'a> {
                     route.delay_nanos(),
                 )?;
                 if !finite(tag)
+                    || self.lifecycle.excludes(tag)
                     || state.idle.is_some()
                     || tag < lower
                     || (state.completed.is_some() && route.delay_nanos() == 0 && tag == lower)
@@ -326,7 +370,8 @@ impl<'a> CompiledRti<'a> {
                     ));
                 }
                 let target = route.target();
-                if self.states[target].stopped
+                if self.states[target].feedback == Feedback::Closed
+                    || self.states[target].stopped
                     || self.states[target].idle.is_some()
                     || self.states[target]
                         .completed
@@ -335,6 +380,9 @@ impl<'a> CompiledRti<'a> {
                     return Err(CentralRtiError::new(
                         "payload reached a completed or stopped destination",
                     ));
+                }
+                if self.states[target].feedback == Feedback::Idle {
+                    self.states[target].feedback = Feedback::Open;
                 }
                 if let Err(position) = self.states[target].in_transit.binary_search(&tag) {
                     let capacity = self.view.image().members()[target].in_transit_capacity();
@@ -497,7 +545,7 @@ impl<'a> CompiledRti<'a> {
         let Some((revision, Some(requested))) = state.publication else {
             return Ok(None);
         };
-        if state.stopped || state.idle.is_some() {
+        if state.stopped || state.idle.is_some() || self.lifecycle.excludes(requested) {
             return Ok(None);
         }
         let mut completed_horizon = WireTag::FOREVER;
@@ -525,6 +573,10 @@ impl<'a> CompiledRti<'a> {
         let horizon = predecessor(incoming)?
             .max(completed_horizon)
             .max(state.granted.unwrap_or(WireTag::NEVER));
+        let horizon = match self.lifecycle {
+            Lifecycle::Draining(stop) => horizon.min(predecessor(stop)?),
+            _ => horizon,
+        };
         if horizon < requested
             || (state.granted_revision == Some(revision)
                 && state.granted.is_some_and(|old| horizon <= old))
@@ -567,6 +619,219 @@ fn subtract_delay(tag: WireTag, nanos: u64) -> Result<WireTag, CentralRtiError> 
             })
         }
         _ => Ok(tag),
+    }
+}
+
+impl<'a> CompiledRti<'a> {
+    /// Require initialized members and coordinate reaction-requested graceful stop.
+    /// Use this constructor with the hosted Federate runner.
+    /// Each cycle must have a positive total logical delay.
+    pub fn coordinated(
+        view: RtiImageView<'a>,
+        identity: CoordinationIdentity,
+    ) -> Result<Self, CentralRtiError> {
+        let mut rti = Self::from_image(view, identity)?;
+        let image = rti.view.image();
+        for member in image.members().keys() {
+            // The compiler records the shortest nonempty return path for each cycle member.
+            if let Some(path) = image
+                .transitive_incoming(member)
+                .iter()
+                .find(|edge| edge.source() == member)
+            {
+                if path.delay_nanos() == 0 {
+                    return Err(CentralRtiError::new(
+                        "zero-delay feedback requires constructive coordination",
+                    ));
+                }
+                rti.states[member].feedback = Feedback::Open;
+            }
+        }
+        rti.lifecycle = Lifecycle::Initializing;
+        Ok(rti)
+    }
+
+    /// Send a decision to every connection in roster order.
+    fn broadcast(&self, reply: RtiReply) -> Vec<RtiDelivery> {
+        self.states
+            .keys()
+            .map(|member| RtiDelivery {
+                member,
+                reply: reply.clone(),
+            })
+            .collect()
+    }
+
+    /// Release execution once, after the last member has initialized.
+    fn ready(&mut self, member: FederateIndex) -> Result<Vec<RtiDelivery>, CentralRtiError> {
+        if self.lifecycle != Lifecycle::Initializing || self.states[member].ready {
+            return Err(CentralRtiError::new("unexpected member readiness"));
+        }
+        self.states[member].ready = true;
+        if self.states.values().all(|state| state.ready) {
+            self.lifecycle = Lifecycle::Running;
+            Ok(self.broadcast(RtiReply::Start))
+        } else {
+            Ok(Vec::new())
+        }
+    }
+
+    /// Concurrent requests participate in the same snapshot.
+    fn request_stop(&mut self, delay_nanos: u64) -> Result<Vec<RtiDelivery>, CentralRtiError> {
+        match &mut self.lifecycle {
+            Lifecycle::Running => {
+                self.lifecycle = Lifecycle::Preparing { delay_nanos };
+                Ok(self.broadcast(RtiReply::PrepareStop))
+            }
+            Lifecycle::Preparing {
+                delay_nanos: current,
+            } => {
+                *current = (*current).min(delay_nanos);
+                Ok(Vec::new())
+            }
+            _ => Err(CentralRtiError::new("unexpected stop request")),
+        }
+    }
+
+    /// All earlier payloads precede their sender's floor on the ordered connection.
+    /// Include every unretired destination tag, even when the receiver paused first.
+    fn stop_ready(
+        &mut self,
+        member: FederateIndex,
+        floor: WireTag,
+    ) -> Result<Vec<RtiDelivery>, CentralRtiError> {
+        let Lifecycle::Preparing { delay_nanos } = self.lifecycle else {
+            return Err(CentralRtiError::new("unexpected member stop floor"));
+        };
+        let state = &self.states[member];
+        if !finite(floor)
+            || state.stop_floor.is_some()
+            || state.completed.is_some_and(|tag| floor <= tag)
+        {
+            return Err(CentralRtiError::new("invalid member stop floor"));
+        }
+        self.states[member].stop_floor = Some(floor);
+        let mut tag = WireTag::ZERO;
+        for peer in self.states.values() {
+            let Some(safe) = peer.stop_floor else {
+                return Ok(Vec::new());
+            };
+            tag = tag.max(safe);
+            if let Some(&pending) = peer.in_transit.last() {
+                tag = tag.max(successor(pending)?);
+            }
+        }
+        // Apply the delay once after accounting for every member and in-transit delivery.
+        let tag = tag
+            .checked_delay(crate::WireDelay::from_nanos(delay_nanos))
+            .ok_or_else(|| CentralRtiError::new("stop delay overflow"))?;
+        self.lifecycle = Lifecycle::Draining(tag);
+        Ok(self.broadcast(RtiReply::CommitStop { tag }))
+    }
+
+    /// Only a fresh publication after the stop decision can establish drain evidence.
+    fn observe_drain_publication(
+        &mut self,
+        member: FederateIndex,
+        next: Option<WireTag>,
+        replies: &mut Vec<RtiDelivery>,
+    ) {
+        let state = &mut self.states[member];
+        if !matches!(self.lifecycle, Lifecycle::Draining(_)) || state.feedback == Feedback::Acyclic
+        {
+            return;
+        }
+        // An idle report can cross a delivery. Require completion before a new idle report.
+        if next.is_none() && state.in_transit.is_empty() {
+            state.feedback = Feedback::Idle;
+            self.close_feedback(member, replies);
+        } else {
+            state.feedback = Feedback::Open;
+        }
+    }
+
+    /// An idle publication is reversible until all possible upstream work has drained.
+    /// A peer outside the cycle can still feed it until that peer stops or drains its own cycle.
+    fn close_feedback(&mut self, changed: FederateIndex, replies: &mut Vec<RtiDelivery>) {
+        let image = self.view.image();
+        // The downstream table excludes the sender, which can itself be the last peer to drain.
+        for target in
+            std::iter::once(changed).chain(image.affected_downstream(changed).iter().copied())
+        {
+            if self.states[target].feedback != Feedback::Idle {
+                continue;
+            }
+            if image.transitive_incoming(target).iter().all(|edge| {
+                let peer = &self.states[edge.source()];
+                peer.stopped || matches!(peer.feedback, Feedback::Idle | Feedback::Closed)
+            }) {
+                self.states[target].feedback = Feedback::Closed;
+                replies.push(RtiDelivery {
+                    member: target,
+                    reply: RtiReply::InputsClosed,
+                });
+            }
+        }
+    }
+
+    /// Terminal acknowledgment waits for every scheduler and all in-transit obligations.
+    fn stopped(&mut self, member: FederateIndex) -> Result<Vec<RtiDelivery>, CentralRtiError> {
+        let image = self.view.image();
+        let inputs_closed = match self.states[member].feedback {
+            Feedback::Acyclic => image
+                .direct_incoming(member)
+                .iter()
+                .all(|edge| self.states[edge.source()].stopped),
+            Feedback::Open | Feedback::Idle => false,
+            Feedback::Closed => true,
+        };
+        if !matches!(self.lifecycle, Lifecycle::Draining(_))
+            || !self.states[member].in_transit.is_empty()
+            || !inputs_closed
+        {
+            return Err(CentralRtiError::new("member stopped with unresolved input"));
+        }
+        self.states[member].stopped = true;
+        if self.states.values().all(|peer| peer.stopped) {
+            return Ok(self.broadcast(RtiReply::Stopped));
+        }
+        let mut replies = Vec::new();
+        for target in image.members().keys() {
+            let incoming = image.direct_incoming(target);
+            if self.states[target].feedback == Feedback::Acyclic
+                && incoming.iter().any(|edge| edge.source() == member)
+                && incoming
+                    .iter()
+                    .all(|edge| self.states[edge.source()].stopped)
+            {
+                replies.push(RtiDelivery {
+                    member: target,
+                    reply: RtiReply::InputsClosed,
+                });
+            }
+        }
+        self.close_feedback(member, &mut replies);
+        Ok(replies)
+    }
+}
+
+/// Least representable exclusive boundary after a finite delivery.
+fn successor(tag: WireTag) -> Result<WireTag, CentralRtiError> {
+    let WireTag::Finite {
+        offset_ns,
+        microstep,
+    } = tag
+    else {
+        return Err(CentralRtiError::new("nonfinite pending delivery"));
+    };
+    match microstep.checked_add(1) {
+        Some(next) => Ok(WireTag::finite(offset_ns, next)),
+        None => Ok(WireTag::finite(
+            offset_ns
+                .checked_add(1)
+                .ok_or_else(|| CentralRtiError::new("stop boundary overflow"))?,
+            0,
+        )),
     }
 }
 

@@ -1,8 +1,14 @@
 #![doc=include_str!("../README.md")]
+#![cfg_attr(not(any(test, feature = "conformance")), no_std)]
 #![deny(unsafe_code)]
-#![deny(clippy::all)]
+#![deny(clippy::all, clippy::missing_docs_in_private_items)]
+
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
 
 pub mod protocol;
+pub mod reports;
 
 pub use protocol::{WireDelay, WireTag};
 

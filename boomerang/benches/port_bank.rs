@@ -1,9 +1,7 @@
-#![allow(dead_code)]
-
 use boomerang::prelude::*;
 use criterion::{criterion_group, criterion_main, BatchSize, BenchmarkId, Criterion, Throughput};
 #[cfg(not(windows))]
-use pprof::criterion::{Output, PProfProfiler};
+use pprof::criterion::{Output as ProfileOutput, PProfProfiler};
 
 #[derive(Clone, Copy, Debug)]
 enum Topology {
@@ -22,81 +20,96 @@ impl Topology {
     }
 }
 
-#[derive(Default)]
+#[derive(Interface, Default)]
+struct Ports {
+    inputs: Bank<Input<u64>>,
+    outputs: Bank<Output<u64>>,
+}
+
+#[derive(Resources, Default)]
+struct Actions {
+    tick: Logical<()>,
+}
+
 struct BenchState {
     remaining: usize,
+    width: usize,
     checksum: u64,
 }
 
-#[reactor(state = BenchState)]
-fn BankBench(width: usize, iterations: usize, topology: Topology) -> impl Reactor {
-    let tick = ctx.add_action::<(), Logical>("tick", None)?;
-    let (src_width, dst_width) = match topology {
-        Topology::Zip => (width, width),
-        Topology::Broadcast => (1, width),
-        Topology::Cartesian => (width, width),
-    };
-
-    let outputs = ctx.add_output_bank::<u64>("out", src_width)?;
-    let inputs = ctx.add_input_bank::<u64>("in", dst_width)?;
-
-    match topology {
-        Topology::Zip => {
-            ctx.connect_ports(outputs.iter(), inputs.iter(), None, false)?;
+impl Case {
+    fn sources(&self) -> usize {
+        match self.topology {
+            Topology::Broadcast => 1,
+            _ => self.width,
         }
-        Topology::Broadcast => {
-            let source = outputs.get(0).expect("output bank is non-empty");
-            ctx.connect_broadcast(source, inputs.iter(), None, false)?;
-        }
-        Topology::Cartesian => {
-            ctx.connect_cartesian(outputs.iter(), inputs.iter(), None, false)?;
+    }
+}
+
+impl Reactor for BenchState {
+    type Config = Case;
+    type Resources = Actions;
+    type Interface = Ports;
+
+    fn configure(_: &Case) -> Result<Actions, Error> {
+        Ok(Actions::default())
+    }
+
+    fn interface(case: &Case) -> Result<Ports, Error> {
+        Ok(Ports {
+            inputs: Bank::new(case.width, |_| Input::default()),
+            outputs: Bank::new(case.sources(), |_| Output::default()),
+        })
+    }
+}
+
+#[reactions]
+impl BenchState {
+    #[init]
+    fn new(case: Case) -> Self {
+        Self {
+            remaining: case.iterations,
+            width: case.sources(),
+            checksum: 0,
         }
     }
 
-    ctx.add_reaction(Some("startup"))
-        .with_startup_trigger()
-        .with_effect(tick)
-        .with_reaction_fn(move |ctx, state, (_startup, mut tick)| {
-            state.remaining = iterations;
-            state.checksum = 0;
-            ctx.schedule_action(&mut tick, (), None);
-        })
-        .finish()?;
+    #[reaction(startup)]
+    fn start(&self, mut tick: Schedule<()>) -> ReactionResult {
+        tick.now(())?;
+        Ok(())
+    }
 
-    ctx.add_reaction(Some("tick"))
-        .with_trigger(tick)
-        .with_effect(outputs)
-        .with_reaction_fn(|ctx, state, (mut tick, mut outputs)| {
-            for (idx, mut out) in outputs.iter_mut().enumerate() {
-                *out = Some(idx as u64);
-            }
+    #[reaction(tick)]
+    fn publish(
+        &mut self,
+        mut tick: Schedule<()>,
+        #[write(outputs)] mut outputs: Outputs<u64>,
+        stop: Stop,
+    ) -> ReactionResult {
+        for i in 0..self.width {
+            outputs.set(i, i as u64)?;
+        }
+        self.remaining -= 1;
+        if self.remaining == 0 {
+            stop.request()?;
+        } else {
+            tick.now(())?;
+        }
+        Ok(())
+    }
 
-            if state.remaining == 0 {
-                ctx.schedule_shutdown(None);
-                return;
-            }
-
-            state.remaining -= 1;
-            if state.remaining == 0 {
-                ctx.schedule_shutdown(None);
-            } else {
-                ctx.schedule_action(&mut tick, (), None);
-            }
-        })
-        .finish()?;
-
-    ctx.add_reaction(Some("inputs"))
-        .with_trigger(inputs)
-        .with_reaction_fn(|_ctx, state, (inputs,)| {
-            let sum = inputs
-                .iter()
-                .filter_map(|port| port.as_ref().copied())
-                .sum::<u64>();
-            state.checksum = state.checksum.wrapping_add(sum);
-        })
-        .finish()?;
+    #[reaction]
+    fn receive(&mut self, #[trigger(inputs)] inputs: Inputs<u64>) {
+        let sum = inputs
+            .enumerate_present()
+            .map(|(_, value)| *value)
+            .sum::<u64>();
+        self.checksum = self.checksum.wrapping_add(sum);
+    }
 }
 
+#[derive(Clone, Copy)]
 struct Case {
     topology: Topology,
     width: usize,
@@ -161,26 +174,27 @@ fn bench(c: &mut Criterion) {
         group.bench_with_input(id, &case, |b, case| {
             b.iter_batched(
                 || {
-                    let mut assembly = Assembly::new();
-                    let reactor = BankBench(case.width, case.iterations, case.topology);
-                    let _reactor = reactor
-                        .build(
-                            "main",
-                            BenchState::default(),
-                            None,
-                            None,
-                            None,
-                            false,
-                            &mut assembly,
-                        )
-                        .unwrap();
-                    let config = runtime::Config::default().with_fast_forward(true);
-                    let runtime_assembly = assembly.into_runtime_assembly(&config).unwrap();
-                    let (enclave_key, enclave) = runtime_assembly.into_enclaves().next().unwrap();
-                    runtime::Scheduler::new(enclave_key, enclave, config, None)
+                    let mut app = TopologyBuilder::new("port-bank").unwrap();
+                    let bank = app.component::<BenchState>("main", *case).unwrap();
+                    for (i, output) in bank.ports.outputs.iter().enumerate() {
+                        match case.topology {
+                            Topology::Zip => app.connect(output, &bank.ports.inputs[i]).unwrap(),
+                            Topology::Broadcast | Topology::Cartesian => {
+                                for input in &bank.ports.inputs {
+                                    app.connect(output, input).unwrap();
+                                }
+                            }
+                        }
+                    }
+                    let graph = app.finish().unwrap();
+                    graph.compile().unwrap()
                 },
-                |mut sched| {
-                    sched.try_event_loop().unwrap();
+                |compiled| {
+                    let run = compiled.run_logical(None).unwrap();
+                    let state = run.state::<BenchState>("main").unwrap();
+                    assert_eq!(state.remaining, 0);
+                    let n = case.sources() as u64;
+                    assert_eq!(state.checksum, n * (n - 1) / 2 * case.iterations as u64);
                 },
                 BatchSize::SmallInput,
             );
@@ -192,7 +206,8 @@ fn criterion_config() -> Criterion {
     let mut criterion = Criterion::default();
     #[cfg(not(windows))]
     if std::env::var_os("BOOMERANG_PROFILE").is_some() {
-        criterion = criterion.with_profiler(PProfProfiler::new(100, Output::Flamegraph(None)));
+        criterion =
+            criterion.with_profiler(PProfProfiler::new(100, ProfileOutput::Flamegraph(None)));
     }
     criterion
 }

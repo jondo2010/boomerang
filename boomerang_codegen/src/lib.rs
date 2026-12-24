@@ -4,38 +4,29 @@
 //! The application supplies topology, deployment configuration, target facts, and implementation selections.
 //! The compiler performs no package discovery, environment access, filesystem access, or process execution.
 //!
-//! # Dependency configuration
+//! # Share an application between hosted execution and Cargo
 //!
-//! The default feature set is empty.
-//! Enable `cargo-build` on the build dependency to publish generated source through Cargo's `OUT_DIR`.
-//! The target application requires `boomerang_runtime`, `boomerang_tinymap` under the alias `tinymap`, and its selected component payloads.
-//! Central RTI target packages also require `boomerang_central_rti` and `boomerang_federated`.
-//! Keep `boomerang_builder` and `boomerang_codegen` in build dependencies unless application code uses their APIs directly.
+//! Import `boomerang::prelude::*` in the shared component module.
+//! Use the same reactor declarations, reaction methods and topology function in both builds.
+//! The hosted executable enables `boomerang/hosted` and starts with `TopologyBuilder::new`.
+//! The build script enables `boomerang/builder` and starts with `TopologyBuilder::with_bounds`.
+//! Pass the finished graph to [`Application::from_authored`] for components in the target crate.
+//! Use [`Application::from_authored_in`] for components in a separate library.
+//! Both paths retain the selected implementations and child configurations.
 //!
-//! Use Cargo resolver 2 or newer to isolate build dependencies from normal dependencies.
-//! For component dependencies, enable metadata features in build dependencies.
-//! Enable payload features in normal dependencies.
-//! Set `default-features = false` where default features introduce implementation dependencies into the host build.
-//! Cargo aliases determine Rust paths; [`ImplementationId`] determines semantic implementation identity.
+//! Use [`Compilation::local_application`] for a local schedule.
+//! Use [`Application::compile_deployment`] for explicit placements.
+//! Enable `cargo-build` on the build dependency to publish artifacts in Cargo's `OUT_DIR`.
+//! Use Cargo resolver 2 or newer to isolate build dependencies.
+//! On portable targets, disable the default features of `boomerang` and enable `portable`.
+//! See `examples/deployment` for the member, transport and scheduler dependencies.
 //!
-//! A single-package application must not depend on itself in build dependencies.
-//! Share its component declaration through a declarative macro or source file.
-//! Invoke `boomerang::component_metadata!` from the build script.
-//! Invoke `boomerang::component_payload!` from the target application.
-//! Keep implementation helpers and reaction bodies inside the declaration so metadata emission omits them.
-//! Imports, attributes, and dependencies outside the declaration must also respect host/target isolation.
-//! The checked-in `boomerang_codegen/tests/fixtures/native` application demonstrates this arrangement.
-//! From the repository root, run:
+//! # Explicit descriptor compilation
 //!
-//! ```sh
-//! cargo run --manifest-path boomerang_codegen/tests/fixtures/native/Cargo.toml --locked
-//! ```
-//!
-//! # Compilation contract
-//!
+//! [`HostedDeployment`] derives placements and network bindings from Enclave assignments.
 //! [`DeploymentConfiguration`] supplies the deployment name, placements, federate configurations, coordination selection, and boundary bindings.
-//! Register each implementation with [`register_component!`].
-//! Use [`Compilation::register`] for explicit descriptors or custom payload exports.
+//! Register each implementation with [`Compilation::register`].
+//! Use [`register_component!`] only for modules that follow its namespace convention.
 //! Supply its host descriptor and target payload module path independently.
 //! Select an implementation for every component instance with [`Compilation::select`].
 //! Multiple instances can select the same registration.
@@ -55,11 +46,10 @@
 //! The fingerprint includes the macro ABI version; emitters must retain this compatibility check.
 //! Missing target exports and incompatible payloads fail during target compilation.
 //! Each reaction binding associates its image-owned `BindingSlotIndex` directly with a payload adapter export.
-//! Payload macros own state downcasts, reference extraction, declaration order, and generic parameters.
 //! This compiler retains instance indices, routes, and initializer capability mappings.
-//! Each compilation owns its implementation catalog.
-//! Compilation moves topology, deployment selections, and descriptors through resolution and lowering.
-//! Codegen prepares expected descriptor fingerprints before lowering consumes the catalog.
+//! The application owns its topology, descriptors and component selections.
+//! Each deployment borrows these inputs during resolution and lowering.
+//! Registration records the expected descriptor fingerprints.
 //! Rendering uses these fingerprints and payload paths without descriptor access.
 //! Component selections contain catalog identities, and Rust export paths stay in a codegen side table.
 //! Lowering resolves initializer actions to descriptor-local payload slots and image-owned action indices.
@@ -100,7 +90,7 @@
 //! )?;
 //! compilation.select(first_instance, implementation.clone())?;
 //! compilation.select(second_instance, implementation)?;
-//! cargo.compile(compilation, &mut std::io::stdout())?;
+//! cargo.output_file("controller.rs")?.compile(compilation, &mut std::io::stdout())?;
 //! ```
 //!
 //! `CargoBuild::from_env` requires `TARGET` and `OUT_DIR`.
@@ -113,7 +103,8 @@
 //! Directive values must not contain newlines or NUL characters.
 //! Environment names must be portable identifiers.
 //!
-//! The adapter owns `OUT_DIR/boomerang.rs` and its temporary publication files.
+//! `output_file("controller.rs")` selects `OUT_DIR/controller.rs` and its optional `controller-resources.x` linker fragment.
+//! The default source filename is `boomerang.rs`. Each artifact owns its own files and publication temporaries.
 //! It writes complete source to a temporary file in the same directory before atomic replacement.
 //! Identical bytes preserve the final file's modification time.
 //! On failure, the adapter removes prior final output.
@@ -122,69 +113,84 @@
 //! It replaces final symlinks without writing through them.
 //! The adapter never invokes Cargo or maintains a compilation cache.
 //!
-//! # Application execution
+//! # Post-link resource checks
 //!
-//! Include generated source in a module to isolate its imports:
+//! `Compilation::with_resource_manifest("crate::Application")` selects target measurement metadata.
+//! Define that alias with concrete clock and signal types. Use it for application construction.
+//! `CargoBuild::compile_portable` publishes the ELF information-section linker fragment automatically.
 //!
-//! ```rust,ignore
-//! mod generated { include!(concat!(env!("OUT_DIR"), "/boomerang.rs")); }
+//! Pure compilation consumers must retain `.boomerang.resources` with a non-loadable `INFO` linker section.
+//! The inspector supports linked ELF and hosted Mach-O artifacts.
+//! It rejects loadable ELF metadata.
 //!
-//! fn main() -> Result<(), Box<dyn std::error::Error>> {
-//!     boomerang_runtime::execute_owned_federate_slice_with_observations(
-//!         generated::FEDERATE,
-//!         &generated::FEDERATE_VIEW,
-//!         generated::generated_bindings(),
-//!         boomerang_runtime::Config::default().with_fast_forward(true),
-//!         &[],
-//!     )?;
-//!     Ok(())
-//! }
-//! ```
+//! Run `cargo boomerang resources --artifact ARTIFACT --flash START:SIZE --ram START:SIZE` after the final link.
+//! The command writes JSON to stdout. Failed budgets produce JSON and a nonzero exit status.
+//! The Cargo tool owns artifact parsing and budget policy.
 //!
-//! Generated definitions expose immutable `FEDERATE` and `FEDERATE_VIEW` tables and a callable `generated_bindings` constructor.
-//! Inclusion starts no reactions.
-//! The application owns `main`, runtime configuration, physical inputs, clocks, transport, and coordinated startup.
-//! [`render::BindingConfiguration`] maps component instances to installed physical source keys and records manual-clock installation.
-//! Install the matching runtime physical-input configuration and clock before execution.
-//! For distributed coordination, `generated_bindings` accepts RTI client bindings and a sink and returns a `Result`.
-//! Central RTI compilations also expose immutable coordination tables, identity, codec, and wire admission helpers.
-//! [`DeploymentInputs::compile_coordination`] emits these definitions without local scheduler tables or payload bindings.
-//! This target-neutral API uses the same builder validation and lowering as selected-federate compilation.
-//! Both compilation paths reject unsupported generated-backend capabilities before source publication.
-//! The generated central RTI backend requires `tcp` transport and `serde-json` payload capabilities.
-//! It requires reliable ordered framing, canonical bounded codecs, propagated stop, best-effort timing, no security, and fail-stop recovery.
-//! Runtime selection and startup validation remain application policy.
-//! [`DeploymentInputs::lower`] and identity hashing remain independent of generated-backend capability restrictions.
-//! Each RTI package owns its Cargo target and toolchain independently from the member targets.
-//! [`coordination::coordination_fingerprint`] identifies shared semantics; local image and artifact fingerprints remain distinct.
-//! The application owns RTI process startup and runtime configuration.
-//! With `cargo-build`, `cargo_build::CargoBuild::compile_coordination` publishes the same fixed `OUT_DIR/boomerang.rs` file.
+//! Missing board regions leave physical memory bounds unchecked. Total stack bounds require separate evidence.
+//!
+//! # Portable distributed artifacts
+//!
+//! [`Application::from_authored`] imports registrations and selections from the shared graph.
+//! For explicit descriptors, register components on one [`Application`] and use [`Application::select_instance`].
+//! Use [`Application::compile_deployment`] for a typed plan. Pass its Federate handles to member generation.
+//! Use [`Application::compile_portable`] for low-level configurations with named members.
+//! Borrow the resulting [`PortableDeployment`] for each member and the coordinator.
+//! Select the `postcard` payload codec.
+//! Each member includes its own Enclave schedules and typed endpoints. All three artifact
+//! roles use `boomerang_runtime_types`, `boomerang_federated` and `tinymap`.
+//! Member storage preparation requires `boomerang_runtime`. It starts no network traffic.
+//!
+//! Use [`PortableDeployment::generate_hosted_federate`] to add `HostedParts` and the TCP runner bindings.
+//! Enable the `federated` feature of `boomerang_hosted` in the member executable.
+//! [`PortableDeployment::generate_federate`] keeps the generated member independent of hosted execution.
 //!
 //! # Diagnostics
 //!
 //! [`CompilationError`] exposes a [`Stage`], [`DiagnosticCode`], and [`Diagnostic`].
 //! Context identifies the deployment and relevant component, implementation, or boundary when available.
 //! [`std::error::Error::source`] retains original builder and I/O errors when available.
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
+#![deny(clippy::missing_docs_in_private_items)]
+
+mod application;
 #[cfg(feature = "cargo-build")]
 pub mod cargo_build;
 mod compilation;
 pub mod coordination;
 mod diagnostic;
+mod hosted;
 pub mod render;
+pub use application::{Application, Member, PortableDeployment};
 pub use compilation::*;
 pub use diagnostic::*;
+pub use hosted::HostedDeployment;
 
 /// A parsed Rust module path to payload exports. This is not a semantic identity.
 #[derive(Clone)]
 pub struct PayloadExports {
     /// Parsed target-side Rust namespace used to reference concrete payload exports.
     pub(crate) path: syn::Path,
+    /// Shared authoring contracts in place of explicit payload symbols.
+    pub(crate) authored: Option<AuthoredExport>,
 }
+
+/// Target references for a component with shared authoring contracts.
+#[derive(Clone)]
+struct AuthoredExport {
+    /// Rust path to the public authoring API.
+    facade: syn::Path,
+    /// Target configuration expressions by component instance.
+    configs: std::collections::BTreeMap<boomerang_builder::compiler::ComponentInstanceId, String>,
+}
+
 impl PayloadExports {
     /// Parse a Cargo-native path such as `crate::controller::__boomerang::payload`.
     /// Generic arguments, expressions, macros, and trailing source are rejected.
     /// The namespace must export a `Payload` marker that implements
-    /// [`ComponentPayload`](boomerang_runtime::binding::ComponentPayload).
+    /// `ComponentPayload`.
     pub fn new(path: impl AsRef<str>) -> Result<Self, CompilationError> {
         let path = path.as_ref();
         let parsed = syn::parse_str::<syn::Path>(path).ok().filter(|path| {
@@ -201,7 +207,10 @@ impl PayloadExports {
                 format!("invalid payload export path '{path}'"),
             )
         })?;
-        Ok(Self { path })
+        Ok(Self {
+            path,
+            authored: None,
+        })
     }
 }
 
@@ -221,7 +230,9 @@ pub use boomerang_builder::compiler::ImplementationId;
 ///
 /// Returns a registration result containing the implementation identity for [`Compilation::select`].
 /// The metadata path resolves in the host build. The payload path remains target-side tokens.
-/// Both paths identify public component modules, without generated namespace suffixes.
+/// The host module must provide `__boomerang::metadata::descriptor()`.
+/// The target module must export its callbacks under `__boomerang::payload`.
+/// For other layouts, pass the descriptor and the exact callback path to [`Compilation::register`].
 /// The macro evaluates the compilation and identity expressions once.
 /// Validation returns [`CompilationError`] without returning from the enclosing function.
 /// Identity errors retain their original cause through [`std::error::Error::source`].
@@ -239,7 +250,7 @@ macro_rules! register_component {
         (|| -> ::core::result::Result<$crate::ImplementationId, $crate::CompilationError> {
             let compilation = &mut $compilation;
             let implementation = $crate::ImplementationId::new($implementation)?;
-            use $metadata as component_metadata;
+            use $metadata as host_module;
             let payload = $crate::PayloadExports::new(::core::concat!(
                 ::core::stringify!($payload),
                 "::__boomerang::payload"
@@ -247,7 +258,7 @@ macro_rules! register_component {
             compilation
                 .register(
                     implementation.clone(),
-                    component_metadata::__boomerang::metadata::descriptor(),
+                    host_module::__boomerang::metadata::descriptor(),
                     payload,
                 )
                 .map(|()| implementation)

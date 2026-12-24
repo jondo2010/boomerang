@@ -1,3 +1,5 @@
+//! Mode hierarchy and initial mode selection.
+
 use crate::compiler::{ModeId, ReactorId};
 
 /// Mode owned by one reactor in the structural application hierarchy.

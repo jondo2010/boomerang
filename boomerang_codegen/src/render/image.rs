@@ -1,98 +1,106 @@
+//! Render immutable scheduler tables from compiled images.
+
+use super::indices::{ImageKey, KeySpace};
 use boomerang_builder::compiler::FederateSlice;
-use boomerang_runtime::{
-    image::{
-        ActionTiming, BankInfoImage, BindingKind, EnclaveImage, LevelReactionImage,
-        LifecycleReactionImage, RouteDirection, StorageBounds, TimerStartupImage, TimingDomain,
-    },
+use boomerang_runtime_types::image::{
+    ActionTiming, BankInfoImage, BindingKind, EnclaveImage, LevelReactionImage,
+    LifecycleReactionImage, RouteDirection, StorageBounds, TimerStartupImage, TimingDomain,
     TransitionKind,
 };
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use tinymap::{IndexSpan, SliceRange};
 
-pub(super) fn render_enclave_image(index: usize, image: &EnclaveImage<'_>) -> TokenStream {
+/// Emit immutable runtime tables under an enclave-specific prefix.
+pub(super) fn render_enclave_image(
+    index: usize,
+    image: &EnclaveImage<'_>,
+    keys: &KeySpace,
+) -> TokenStream {
     let prefix = format!("E{index}");
     let mut tokens = TokenStream::new();
-    tokens.extend(render_reactors(&prefix, image));
-    tokens.extend(render_actions(&prefix, image));
-    tokens.extend(render_ports(&prefix, image));
-    tokens.extend(render_reactions(&prefix, image));
-    tokens.extend(render_modes(&prefix, image));
-    tokens.extend(render_scopes(&prefix, image));
+    tokens.extend(render_reactors(&prefix, image, keys));
+    tokens.extend(render_actions(&prefix, image, keys));
+    tokens.extend(render_ports(&prefix, image, keys));
+    tokens.extend(render_reactions(&prefix, image, keys));
+    tokens.extend(render_modes(&prefix, image, keys));
+    tokens.extend(render_scopes(&prefix, image, keys));
     tokens.extend(render_level_reactions(
+        keys,
         &format!("{prefix}_REACTION_TRIGGERS"),
         image.reaction_triggers,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_REACTION_USE_PORTS"),
-        format_ident!("PortIndex"),
-        image.reaction_use_ports.iter().map(|value| value.as_u32()),
+        keys,
+        image.reaction_use_ports,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_REACTION_EFFECT_PORTS"),
-        format_ident!("PortIndex"),
-        image
-            .reaction_effect_ports
-            .iter()
-            .map(|value| value.as_u32()),
+        keys,
+        image.reaction_effect_ports,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_REACTION_ACTIONS"),
-        format_ident!("ActionIndex"),
-        image.reaction_actions.iter().map(|value| value.as_u32()),
+        keys,
+        image.reaction_actions,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_REACTION_MODES"),
-        format_ident!("ModeIndex"),
-        image.reaction_modes.iter().map(|value| value.as_u32()),
+        keys,
+        image.reaction_modes,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_SCOPE_DESCENDANTS"),
-        format_ident!("ScopeIndex"),
-        image.scope_descendants.iter().map(|value| value.as_u32()),
+        keys,
+        image.scope_descendants,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_SCOPE_LOGICAL_ACTIONS"),
-        format_ident!("ActionIndex"),
-        image
-            .scope_logical_actions
-            .iter()
-            .map(|value| value.as_u32()),
+        keys,
+        image.scope_logical_actions,
     ));
     tokens.extend(render_timer_startups(
+        keys,
         &format!("{prefix}_SCOPE_TIMER_STARTUPS"),
         image.scope_timer_startups,
     ));
     tokens.extend(render_level_reactions(
+        keys,
         &format!("{prefix}_SCOPE_RESET_REACTIONS"),
         image.scope_reset_reactions,
     ));
     tokens.extend(render_lifecycle_reactions(
+        keys,
         &format!("{prefix}_SCOPE_STARTUP_REACTIONS"),
         image.scope_startup_reactions,
     ));
     tokens.extend(render_lifecycle_reactions(
+        keys,
         &format!("{prefix}_SCOPE_SHUTDOWN_REACTIONS"),
         image.scope_shutdown_reactions,
     ));
     tokens.extend(render_timer_startups(
+        keys,
         &format!("{prefix}_STARTUP_ACTIONS"),
         image.startup_actions,
     ));
     tokens.extend(render_timer_startups(
+        keys,
         &format!("{prefix}_TIMER_STARTUP_ACTIONS"),
         image.timer_startup_actions,
     ));
     tokens.extend(render_lifecycle_reactions(
+        keys,
         &format!("{prefix}_SHUTDOWN_REACTIONS"),
         image.shutdown_reactions,
     ));
     tokens.extend(render_indices(
         &format!("{prefix}_SHUTDOWN_ACTIONS"),
-        format_ident!("ActionIndex"),
-        image.shutdown_actions.iter().map(|value| value.as_u32()),
+        keys,
+        image.shutdown_actions,
     ));
-    tokens.extend(render_routes(&prefix, image));
+    tokens.extend(render_routes(&prefix, image, keys));
     tokens.extend(render_required_bindings(&prefix, image));
     let image_name = format_ident!("{prefix}_IMAGE");
     let enclave_id = image.enclave_id.as_str();
@@ -178,23 +186,21 @@ pub(super) fn render_federate(slice: &FederateSlice<'_>) -> TokenStream {
             };
     }
 }
-fn render_reactors(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+/// Emit reactor rows with references in the selected key namespace.
+fn render_reactors(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_REACTORS");
     let len = image.reactors.len();
     let values = image.reactors.values().map(|value| {
-        let state_binding = value.state_binding().as_u32();
-        let state_slot = value.state_slot().as_u32();
-        let root_scope = value.root_scope().as_u32();
+        let state_binding = keys.key(value.state_binding());
+        let state_slot = keys.key(value.state_slot());
+        let root_scope = keys.key(value.root_scope());
         let modes = index_span(value.modes());
-        let initial_mode = optional_index(
-            format_ident!("ModeIndex"),
-            value.initial_mode().map(|value| value.as_u32()),
-        );
+        let initial_mode = keys.optional(value.initial_mode());
         let bank = optional_bank(value.bank());
         quote!(ReactorImage::new(
-            BindingSlotIndex::new(#state_binding),
-            StateSlotIndex::new(#state_slot),
-            ScopeIndex::new(#root_scope),
+            #state_binding,
+            #state_slot,
+            #root_scope,
             #modes,
             #initial_mode,
             #bank,
@@ -204,21 +210,18 @@ fn render_reactors(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
 }
 
 /// Renders the immutable action table for one enclave.
-fn render_actions(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_actions(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_ACTIONS");
     let len = image.actions.len();
     let values = image.actions.values().map(|value| {
-        let scope = value.scope().as_u32();
-        let storage_slot = value.storage_slot().as_u32();
+        let scope = keys.key(value.scope());
+        let storage_slot = keys.key(value.storage_slot());
         let timing = action_timing(value.timing());
         let triggers = slice_range(value.triggers());
-        let binding = optional_index(
-            format_ident!("BindingSlotIndex"),
-            value.binding().map(|value| value.as_u32()),
-        );
+        let binding = keys.optional(value.binding());
         quote!(ActionImage::new(
-            ScopeIndex::new(#scope),
-            ActionSlotIndex::new(#storage_slot),
+            #scope,
+            #storage_slot,
             #timing,
             #triggers,
             #binding,
@@ -228,41 +231,41 @@ fn render_actions(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
 }
 
 /// Renders the immutable port table for one enclave.
-fn render_ports(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_ports(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_PORTS");
     let len = image.ports.len();
     let values = image.ports.values().map(|value| {
-        let scope = value.scope().as_u32();
+        let scope = keys.key(value.scope());
         let triggers = slice_range(value.triggers());
-        let binding = value.binding().as_u32();
+        let binding = keys.key(value.binding());
         quote!(PortImage::new(
-            ScopeIndex::new(#scope),
+            #scope,
             #triggers,
-            BindingSlotIndex::new(#binding),
+            #binding,
         ))
     });
     quote!(static #name: [PortImage; #len] = [#(#values),*];)
 }
 
 /// Renders the immutable reaction table for one enclave.
-fn render_reactions(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_reactions(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_REACTIONS");
     let len = image.reactions.len();
     let values = image.reactions.values().map(|value| {
-        let reactor = value.reactor().as_u32();
-        let scope = value.scope().as_u32();
+        let reactor = keys.key(value.reactor());
+        let scope = keys.key(value.scope());
         let level = value.dependency_level();
-        let binding = value.binding().as_u32();
+        let binding = keys.key(value.binding());
         let use_ports = slice_range(value.use_ports());
         let effect_ports = slice_range(value.effect_ports());
         let actions = slice_range(value.actions());
         let enabled_modes = slice_range(value.enabled_modes());
         let external_effect = value.external_effect();
         let base = quote!(ReactionImage::new(
-            ReactorIndex::new(#reactor),
-            ScopeIndex::new(#scope),
+            #reactor,
+            #scope,
             #level,
-            BindingSlotIndex::new(#binding),
+            #binding,
             #use_ports,
             #effect_ports,
             #actions,
@@ -271,10 +274,10 @@ fn render_reactions(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
         value.mode_effect().map_or_else(
             || base.clone(),
             |effect| {
-                let target = effect.target.as_u32();
+                let target = keys.key(effect.target);
                 let transition = transition(effect.transition);
-                quote!(#base.with_mode_effect(boomerang_runtime::CompiledModeEffectRef {
-                    target: ModeIndex::new(#target),
+                quote!(#base.with_mode_effect(ModeEffectImage {
+                    target: #target,
                     transition: #transition,
                 }))
             },
@@ -284,34 +287,28 @@ fn render_reactions(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
 }
 
 /// Renders the immutable mode table for one enclave.
-fn render_modes(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_modes(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_MODES");
     let len = image.modes.len();
     let values = image.modes.values().map(|value| {
-        let reactor = value.reactor().as_u32();
-        let scope = value.scope().as_u32();
+        let reactor = keys.key(value.reactor());
+        let scope = keys.key(value.scope());
         quote!(ModeImage::new(
-            ReactorIndex::new(#reactor),
-            ScopeIndex::new(#scope),
+            #reactor,
+            #scope,
         ))
     });
     quote!(static #name: [ModeImage; #len] = [#(#values),*];)
 }
 
 /// Renders the immutable scope table for one enclave.
-fn render_scopes(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_scopes(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_SCOPES");
     let len = image.scopes.len();
     let values = image.scopes.values().map(|value| {
-        let parent = optional_index(
-            format_ident!("ScopeIndex"),
-            value.parent().map(|value| value.as_u32()),
-        );
-        let reactor = value.reactor().as_u32();
-        let mode = optional_index(
-            format_ident!("ModeIndex"),
-            value.mode().map(|value| value.as_u32()),
-        );
+        let parent = keys.optional(value.parent());
+        let reactor = keys.key(value.reactor());
+        let mode = keys.optional(value.mode());
         let descendants = slice_range(value.descendants());
         let logical_actions = slice_range(value.logical_actions());
         let timer_startups = slice_range(value.timer_startups());
@@ -320,7 +317,7 @@ fn render_scopes(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
         let shutdown_reactions = slice_range(value.shutdown_reactions());
         quote!(ScopeImage::new(
             #parent,
-            ReactorIndex::new(#reactor),
+            #reactor,
             #mode,
             #descendants,
             #logical_actions,
@@ -334,18 +331,18 @@ fn render_scopes(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
 }
 
 /// Renders the immutable route table for one enclave.
-fn render_routes(prefix: &str, image: &EnclaveImage<'_>) -> TokenStream {
+fn render_routes(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> TokenStream {
     let name = format_ident!("{prefix}_ROUTES");
     let len = image.routes.len();
     let values = image.routes.values().map(|value| {
         let boundary = value.boundary().as_str();
-        let local_port = value.local_port().as_u32();
+        let local_port = keys.key(value.local_port());
         let direction = route_direction(value.direction());
         let domain = timing_domain(value.timing_domain());
         let delay = value.delay_nanos();
         quote!(RouteImage::new(
             BoundaryId::new(#boundary),
-            PortIndex::new(#local_port),
+            #local_port,
             #direction,
             #domain,
             #delay,
@@ -367,51 +364,60 @@ fn render_required_bindings(prefix: &str, image: &EnclaveImage<'_>) -> TokenStre
 }
 
 /// Renders a static level-reaction slice.
-fn render_level_reactions(name: &str, values: &[LevelReactionImage]) -> TokenStream {
+fn render_level_reactions(
+    keys: &KeySpace,
+    name: &str,
+    values: &[LevelReactionImage],
+) -> TokenStream {
     let name = format_ident!("{name}");
     let len = values.len();
     let values = values.iter().map(|value| {
         let level = value.level();
-        let reaction = value.reaction().as_u32();
-        quote!(LevelReactionImage::new(#level, ReactionIndex::new(#reaction)))
+        let reaction = keys.key(value.reaction());
+        quote!(LevelReactionImage::new(#level, #reaction))
     });
     quote!(static #name: [LevelReactionImage; #len] = [#(#values),*];)
 }
 
 /// Renders a static timer-startup slice.
-fn render_timer_startups(name: &str, values: &[TimerStartupImage]) -> TokenStream {
+fn render_timer_startups(keys: &KeySpace, name: &str, values: &[TimerStartupImage]) -> TokenStream {
     let name = format_ident!("{name}");
     let len = values.len();
     let values = values.iter().map(|value| {
-        let action = value.action().as_u32();
+        let action = keys.key(value.action());
         let delay = value.logical_delay_nanos();
-        quote!(TimerStartupImage::new(ActionIndex::new(#action), #delay))
+        quote!(TimerStartupImage::new(#action, #delay))
     });
     quote!(static #name: [TimerStartupImage; #len] = [#(#values),*];)
 }
 
 /// Renders a static lifecycle-reaction slice.
-fn render_lifecycle_reactions(name: &str, values: &[LifecycleReactionImage]) -> TokenStream {
+fn render_lifecycle_reactions(
+    keys: &KeySpace,
+    name: &str,
+    values: &[LifecycleReactionImage],
+) -> TokenStream {
     let name = format_ident!("{name}");
     let len = values.len();
     let values = values.iter().map(|value| {
         let level = value.reaction().level();
-        let reaction = value.reaction().reaction().as_u32();
-        let action = value.action().as_u32();
+        let reaction = keys.key(value.reaction().reaction());
+        let action = keys.key(value.action());
         quote!(LifecycleReactionImage::new(
-            LevelReactionImage::new(#level, ReactionIndex::new(#reaction)),
-            ActionIndex::new(#action),
+            LevelReactionImage::new(#level, #reaction),
+            #action,
         ))
     });
     quote!(static #name: [LifecycleReactionImage; #len] = [#(#values),*];)
 }
 
 /// Renders a static slice of one dense key type.
-fn render_indices(name: &str, ty: syn::Ident, values: impl Iterator<Item = u32>) -> TokenStream {
+fn render_indices<K: ImageKey>(name: &str, keys: &KeySpace, values: &[K]) -> TokenStream {
     let name = format_ident!("{name}");
-    let values = values.collect::<Vec<_>>();
+    let ty = format_ident!("{}", K::TYPE);
     let len = values.len();
-    quote!(static #name: [#ty; #len] = [#(#ty::new(#values)),*];)
+    let values = values.iter().map(|&value| keys.key(value));
+    quote!(static #name: [#ty; #len] = [#(#values),*];)
 }
 
 /// Renders packed-slice coordinates as a generated Rust constructor.
@@ -426,11 +432,6 @@ fn index_span<K: tinymap::Key>(value: IndexSpan<K>) -> TokenStream {
     let start = proc_macro2::Literal::usize_unsuffixed(value.start());
     let len = proc_macro2::Literal::usize_unsuffixed(value.len());
     quote!(IndexSpan::new(#start, #len))
-}
-
-/// Renders an optional dense key constructor.
-fn optional_index(ty: syn::Ident, value: Option<u32>) -> TokenStream {
-    value.map_or_else(|| quote!(None), |value| quote!(Some(#ty::new(#value))))
 }
 
 /// Renders optional bank metadata.
@@ -516,7 +517,7 @@ fn binding_kind(value: BindingKind) -> TokenStream {
 /// Renders a mode-transition variant.
 fn transition(value: TransitionKind) -> TokenStream {
     match value {
-        TransitionKind::Reset => quote!(boomerang_runtime::TransitionKind::Reset),
-        TransitionKind::History => quote!(boomerang_runtime::TransitionKind::History),
+        TransitionKind::Reset => quote!(TransitionKind::Reset),
+        TransitionKind::History => quote!(TransitionKind::History),
     }
 }

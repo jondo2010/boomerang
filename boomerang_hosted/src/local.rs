@@ -1,0 +1,238 @@
+//! Prepare a bounded schedule before the application constructs reactor state.
+use crate::{
+    dynamic::{LiveJournal, LiveLanes},
+    NativeClock, RunOutcome,
+};
+/// Runs native batches with growable command journals.
+type LocalDriver = BatchEngine<NativeClock, (), LiveJournal, LiveLanes>;
+use boomerang_runtime::{
+    error::ExecutionError,
+    execution::{
+        application::{
+            Application, ApplicationInstance, ApplicationResources, InitializationContext,
+        },
+        driver::{BatchEngine, Bindings, DriverStep},
+        failure::{DeterministicSignal, WaitRegistration},
+        input::LiveInputBinding,
+        setup::*,
+    },
+    sched::{admission::LiveGate, lifecycle::StopRequest},
+    storage::scheduler::{InlineSchedulerStorage, SchedulerStorage},
+    time::ExecutionEpoch,
+};
+use boomerang_runtime_types::image::LocalScheduleView;
+
+/// Local application preparation failure.
+#[derive(Debug, thiserror::Error)]
+pub enum LocalError {
+    /// The compiled schedule or binding registry failed validation.
+    #[error("invalid local schedule: {0}")]
+    Setup(String),
+    /// The runtime rejected the requested execution configuration.
+    #[error(transparent)]
+    Execution(#[from] ExecutionError),
+}
+/// The runtime owns the live bindings and the borrowed schedule for one native run.
+type LocalApplication<'i, S, B> =
+    ApplicationInstance<'i, S, NativeClock, DeterministicSignal, LiveGate<'i>, B, LocalDriver>;
+
+/// Reserve native workers and scheduler resources before the first reactor initializer.
+pub struct PreparedLocal<'i, S: SchedulerStorage = InlineSchedulerStorage<64, 64>> {
+    /// The machine and gate borrow the local schedule.
+    resources: ApplicationResources<'i, S, LiveGate<'i>>,
+    /// Native batch lanes and their clock.
+    driver: LocalDriver,
+}
+impl<'i> PreparedLocal<'i> {
+    /// Validate the schedule and configure graceful shutdown before state initialization.
+    pub fn new(
+        image: LocalScheduleView<'i>,
+        registry: &impl BindingRegistry,
+        pacing: Pacing,
+        timeout: Option<core::time::Duration>,
+    ) -> Result<Self, LocalError> {
+        let storage = InlineSchedulerStorage::new(&image)?;
+        Self::with_storage(image, registry, pacing, timeout, storage)
+    }
+}
+impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
+    /// Check all domains before constructing application state.
+    pub fn with_storage(
+        image: LocalScheduleView<'i>,
+        registry: &impl BindingRegistry,
+        pacing: Pacing,
+        timeout: Option<core::time::Duration>,
+        storage: S,
+    ) -> Result<Self, LocalError> {
+        Self::with_width(image, registry, pacing, timeout, storage, 1)
+    }
+    /// Reserve live lanes before constructing any reactor state.
+    pub fn with_width(
+        image: LocalScheduleView<'i>,
+        registry: &impl BindingRegistry,
+        pacing: Pacing,
+        timeout: Option<core::time::Duration>,
+        storage: S,
+        width: usize,
+    ) -> Result<Self, LocalError> {
+        let caps = &image.local().capacities;
+        if width == 0 || width > caps.active_invocations as usize {
+            return Err(ExecutionError::Capacity {
+                resource: "live callback width",
+            }
+            .into());
+        }
+        let lanes = LiveLanes::new(width, caps.commands_per_invocation as usize)?;
+        let epoch = ExecutionEpoch(1);
+        let profile = ExecutionProfile {
+            epoch,
+            pacing,
+            physical_mapping: pacing == Pacing::Native,
+            allow_execute_late: false,
+        };
+        let clock = NativeClock::new(epoch);
+        let gate = LiveGate::new(image.reborrow(), epoch)?;
+
+        let diagnostics = crate::diagnostics();
+        let enclave = image.enclave().enclave_id();
+        let prepared = Prepared::new(image, profile, registry, false)
+            .inspect_err(|_| {
+                diagnostics.emit(
+                    enclave.as_str(),
+                    epoch,
+                    boomerang_runtime::diagnostics::Event::Failure("setup"),
+                )
+            })
+            .map_err(|e| LocalError::Setup(format!("{e:?}")))?;
+        let mut resources = ApplicationResources::new(prepared, storage, gate)
+            .map_err(|e| LocalError::Setup(format!("{e:?}")))?
+            .with_diagnostics(diagnostics);
+        resources.stop_when_idle(timeout)?;
+        Ok(Self {
+            resources,
+            driver: BatchEngine::with_lanes(clock, lanes)?,
+        })
+    }
+
+    /// Attach an observer before the first turn.
+    pub fn observe(&mut self, observer: boomerang_runtime::telemetry::Observer) {
+        self.resources.observe(observer);
+    }
+
+    /// Return the epoch for payload storage.
+    pub fn epoch(&self) -> ExecutionEpoch {
+        self.resources.profile().epoch
+    }
+
+    /// Validate the prepared gate before the factory constructs reactor states.
+    fn initialize<B: Bindings<()>, E: From<ExecutionError>>(
+        self,
+        factory: impl FnOnce(&InitializationContext) -> Result<B, E>,
+    ) -> Result<LocalApplication<'i, S, B>, E> {
+        self.resources.try_initialize(
+            self.driver,
+            DeterministicSignal::default(),
+            factory,
+            E::from,
+        )
+    }
+
+    /// Initialize reactor states after preflight. Run with native input until termination or an unresolved wait.
+    pub fn execute_with_inputs<
+        B: Bindings<()> + LiveInputBinding<Value = V, Rows = crate::PayloadRows<V>>,
+        V,
+        E: From<ExecutionError>,
+    >(
+        self,
+        factory: impl FnOnce(&InitializationContext) -> Result<B, E>,
+        inbox: crate::LocalInbox<V>,
+        actions: Vec<boomerang_runtime_types::image::ActionIndex>,
+    ) -> Result<(RunOutcome, B), E> {
+        let app = self.initialize(factory)?;
+        run_with_inputs(app, inbox, actions).map_err(E::from)
+    }
+
+    /// Drive a schedule with caller-supplied bindings.
+    pub fn execute<B: Bindings<()>>(self, bindings: B) -> Result<(RunOutcome, B), ExecutionError> {
+        let mut app = self.initialize(|_| Ok::<_, ExecutionError>(bindings))?;
+        Ok((crate::run(&mut app)?, app.into_bindings()))
+    }
+}
+
+/// Drive a live application with interruptible physical waits.
+/// The inbox drops before the application on failure so producers can exit during cleanup.
+fn run_with_inputs<
+    S: SchedulerStorage,
+    B: Bindings<()> + LiveInputBinding<Value = V, Rows = crate::PayloadRows<V>>,
+    V,
+>(
+    mut app: LocalApplication<'_, S, B>,
+    mut inbox: crate::LocalInbox<V>,
+    actions: Vec<boomerang_runtime_types::image::ActionIndex>,
+) -> Result<(RunOutcome, B), ExecutionError> {
+    if actions.is_empty() && !inbox.has_control() {
+        return Ok((crate::run(&mut app)?, app.into_bindings()));
+    }
+    app.register_producers()?;
+    let scope = app.platform_scope();
+    app.with_input(|gate, clock, pool| inbox.start(actions, gate, clock, pool, scope))?;
+    let mut open = true;
+    let mut wait = None;
+    loop {
+        // The final commit precedes the terminal driver turn.
+        if app.stopped() {
+            open = false;
+        }
+        if open && app.policy().accepts_input() {
+            use crate::ingress::InboxStatus;
+            match app.with_input(|gate, clock, pool| {
+                inbox.service(gate, clock, pool, wait.take(), scope)
+            }) {
+                InboxStatus::Open => {}
+                InboxStatus::Stop => app.stop(StopRequest::Graceful {
+                    delay: std::time::Duration::ZERO,
+                })?,
+                InboxStatus::Closed => {
+                    open = false;
+                    app.retire_producers();
+                }
+            }
+        }
+        match app.step()? {
+            DriverStep::Terminal(t) => return Ok((RunOutcome::Terminal(t), app.into_bindings())),
+            DriverStep::Continue => {}
+            DriverStep::Pending {
+                registration: WaitRegistration::Ready,
+                ..
+            } => continue,
+            DriverStep::Pending {
+                wait: w,
+                registration,
+            } => {
+                if open
+                    && app.policy().accepts_input()
+                    && !w.effects
+                    && !w.routes
+                    && !w.capacity
+                    && !w.lifecycle
+                {
+                    wait = Some(
+                        w.physical_release
+                            .map(|release| app.clock().deadline(release))
+                            .transpose()?,
+                    );
+                } else if let Some(release) = crate::runner::physical_release(&w) {
+                    app.clock().wait_in(release, scope)?;
+                } else {
+                    return Ok((
+                        RunOutcome::Pending {
+                            wait: w,
+                            registration,
+                        },
+                        app.into_bindings(),
+                    ));
+                }
+            }
+        }
+    }
+}

@@ -3,20 +3,12 @@
 //! Run `cargo run -p snake-app` from the repository root in an interactive terminal.
 //! Use the arrow keys to turn. Use Ctrl-C to stop the game.
 //!
-//! # Host compilation and runtime dependencies
+//! # Host compilation
 //!
-//! `build.rs` declares the application topology directly.
-//! The build script selects metadata from the owning `snake-game` and `snake-keyboard` crates.
-//! Those additive component features enable the builder API without the game implementation or terminal worker.
-//! The game enables its optional `rand` dependency only through `dynamic` or `payload`.
-//! Crossterm supplies portable key-event signature types in every component lane.
-//!
-//! `build.rs` uses `CargoBuild` to compile that metadata and publish Rust definitions in Cargo's `OUT_DIR`.
-//! It registers each descriptor against its owning crate's public payload exports.
-//! Cargo compiles the payload dependencies for the application target.
-//!
-//! The target uses `boomerang_runtime` and typed bindings. It does not link the topology, builder, or code generator.
-//! Cargo owns compilation and dependency resolution. The application requires no compiler wrapper or generated Cargo package.
+//! The build script and executable use the same typed reactors.
+//! The build script sets storage bounds and placement before code generation.
+//! Only the executable enables the input worker and binds native endpoints.
+//! The target dependency graph excludes the builder and code generator.
 //!
 //! # Topology and execution policy
 //!
@@ -24,13 +16,19 @@
 //! The keyboard sends typed key events to the game.
 //! Its `ready` output starts rendering and game pacing after raw terminal initialization.
 //!
-//! The executable uses `execute_owned_federate_slice_with_observations` with fast-forward disabled and keep-alive enabled.
+//! The executable uses native pacing on two deployment workers.
 //! The existing source-free keyboard action uses ordinary delivery without an added physical-input source policy.
 //! Explicit logical actions preserve the game clock and food timer.
 //!
-//! Ctrl-C requests shutdown. The shutdown reaction stops the polling worker.
+//! Ctrl-C requests shutdown. The application stops the polling worker.
 //! It joins the worker thread. It restores terminal mode.
 //!
+//! # Diagnostics
+//!
+//! Use `--trace` for reaction events or `--bounded-trace` for a capture at shutdown.
+//! Redirect stderr to a file to keep diagnostics off the game display.
+//!
+
 //! # Optional telemetry
 //!
 //! Enable the `telemetry` feature to publish scheduler observations through the hosted UDP exporter.
@@ -61,47 +59,99 @@
 //! With `telemetry`, the regression also checks both UDP sources, scheduler activity, and final stopped snapshots.
 //! Non-Unix hosts do not run the pseudo-terminal regression.
 
-/// Generated image tables and typed component bindings from host metadata.
-// The shared generator retains fallback fields across binding configurations.
-#[allow(clippy::needless_update)]
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
+
+use boomerang_hosted::{DeploymentRunner, ExecutionOptions, NativeClock, NativeLeaseStorage};
+use boomerang_runtime::{
+    error::{AdmissionError, ExecutionError},
+    execution::{
+        deployment::PrepareDeployment,
+        input::InputError,
+        setup::{ExecutionProfile, Pacing},
+    },
+    sched::lifecycle::StopRequest,
+    time::ExecutionEpoch,
+};
+use snake_game::game;
+use snake_keyboard::keyboard;
+use std::time::Duration;
+#[allow(dead_code, irrefutable_let_patterns)]
 mod generated {
     include!(concat!(env!("OUT_DIR"), "/boomerang.rs"));
 }
-
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    #[cfg(feature = "telemetry")]
-    let exporter = boomerang_util::telemetry::TelemetryExporter::from_environment(
-        *blake3::hash(include_bytes!(concat!(env!("OUT_DIR"), "/boomerang.rs"))).as_bytes(),
-        generated::FEDERATE_VIEW.id().as_str(),
-        0,
-        generated::FEDERATE_VIEW.enclave_views().map(|enclave| {
-            boomerang_telemetry::SourceIdentity {
-                role: boomerang_telemetry::SourceRole::Federate,
-                federate_id: Some(generated::FEDERATE_VIEW.id().as_str()),
-                enclave_id: Some(enclave.enclave_id().as_str()),
-            }
-        }),
-    )?;
-    #[cfg(feature = "telemetry")]
-    let observations = exporter.as_ref().map_or_else(Vec::new, |exporter| {
-        let span = generated::FEDERATE_VIEW.enclaves();
-        // The validated span uses deployment-wide Enclave keys, including its start offset.
-        (span.start()..span.checked_end().expect("validated Enclave span"))
-            .map(boomerang_runtime::image::EnclaveIndex::from)
-            .zip(exporter.observation_handles())
-            .collect::<Vec<_>>()
-    });
+    let options = boomerang_util::RunnerOptions::from_cli();
     #[cfg(not(feature = "telemetry"))]
-    let observations = [];
-
-    boomerang_runtime::execute_owned_federate_slice_with_observations(
-        generated::FEDERATE,
-        &generated::FEDERATE_VIEW,
-        generated::generated_bindings(),
-        boomerang_runtime::Config::default()
-            .with_fast_forward(false)
-            .with_keep_alive(true),
-        &observations,
+    let _diagnostics = options.start()?;
+    let epoch = ExecutionEpoch(1);
+    let parts = generated::DeploymentParts::<NativeLeaseStorage<32>>::prepare(ExecutionProfile {
+        epoch,
+        pacing: Pacing::Native,
+        physical_mapping: true,
+        allow_execute_late: false,
+    })?;
+    #[cfg(feature = "telemetry")]
+    let diagnostics = options.start_with_telemetry(
+        || Ok(*blake3::hash(include_bytes!(concat!(env!("OUT_DIR"), "/boomerang.rs"))).as_bytes()),
+        "host",
+        0,
+        ["keyboard", "snake"]
+            .into_iter()
+            .map(|id| boomerang_telemetry::SourceIdentity {
+                role: boomerang_telemetry::SourceRole::Federate,
+                federate_id: Some("host"),
+                enclave_id: Some(id),
+            }),
     )?;
+    #[cfg(feature = "telemetry")]
+    let parts = {
+        let mut parts = parts;
+        if let Some([keyboard, snake]) = diagnostics.observation_handles()? {
+            parts.keyboard.execution_resources.observe(keyboard.into());
+            parts.snake.execution_resources.observe(snake.into());
+        }
+        parts
+    };
+    let mut runner = DeploymentRunner::new(ExecutionOptions {
+        launcher: std::sync::Arc::new(snake_keyboard::SnakeLauncher),
+        ..Default::default()
+    });
+    let mut inputs = runner.add_prepared_deployment(parts, NativeClock::new(epoch))?;
+    let control = runner.handle();
+    let mut terminal = snake_keyboard::KeyboardInput::start(
+        move |key| {
+            if !inputs.is_ready() {
+                return false;
+            }
+            match inputs.submit_keyboard_action_Keyboard_2fkey_5fpress(snake_keyboard::Key(key)) {
+                Ok(()) => true,
+                Err(rejection) => !matches!(
+                    rejection.cause,
+                    InputError::Admission(AdmissionError::Capacity)
+                        | InputError::Payload(ExecutionError::Capacity { .. })
+                ),
+            }
+        },
+        move || {
+            !matches!(
+                control.stop(StopRequest::Graceful {
+                    delay: Duration::ZERO
+                }),
+                Err(ExecutionError::Capacity { .. })
+            )
+        },
+    )?;
+    let report = runner.run();
+    terminal.stop();
+    if let Some(failure) = report.failure {
+        return Err(failure.as_ref().clone().into());
+    }
+    for (id, worker) in report.workers {
+        if !worker.joined {
+            return Err(format!("worker did not join: {}", id.as_str()).into());
+        }
+    }
     Ok(())
 }

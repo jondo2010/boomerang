@@ -1,3 +1,5 @@
+//! Reports capacity, length and key range errors.
+
 use thiserror::Error;
 
 /// Errors returned when a TinyMap operation cannot satisfy its input contract.

@@ -3,3 +3,6 @@ authors = ["John Hughes"]
 language = "en"
 src = "src"
 title = "Boomerang Documentation"
+
+[output.html.redirect]
+"/replay.html" = "diagnostics.html"

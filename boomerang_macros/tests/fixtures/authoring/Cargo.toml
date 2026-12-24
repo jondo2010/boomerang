@@ -1,0 +1,39 @@
+[package]
+name = "authoring-diagnostics"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+document-features = "0.2"
+rx = { package = "boomerang", path = "../../../../boomerang", default-features = false }
+
+[features]
+## Exercise compile-time declaration checks.
+static-errors = []
+## Bind an unrelated Rust type.
+unrelated-type = []
+## Use an unsupported reaction return type.
+bad-return = []
+## Declare an invalid direct effect.
+bad-effect = []
+## Attempt to retain a capability after its callback returns.
+escape = []
+## Attempt to transfer a capability across the callback boundary.
+transfer = []
+## Declare conflicting parameter bindings.
+conflicting = []
+## Refer to a handler that has no implementation.
+missing-handler = []
+## Refer to an invalid resource path.
+invalid-path = []
+## Declare an invalid initializer.
+invalid-init = []
+## Declare the same name twice.
+duplicate = []
+## Use an owned receiver for a reaction.
+owned-self = []
+## Exercise multiple diagnostics in one declaration.
+multiple-errors = []
+
+[workspace]

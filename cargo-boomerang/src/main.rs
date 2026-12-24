@@ -1,12 +1,19 @@
-//! Telemetry monitor for Boomerang applications.
+#![deny(clippy::missing_docs_in_private_items)]
+//! Resource inspection and telemetry tools for Boomerang applications.
 //!
 //! Build application packages with ordinary Cargo commands.
 //! Enable the `monitor` feature to receive telemetry with `cargo boomerang monitor`.
+
+//!
+//! ## Feature flags
+#![doc = document_features::document_features!()]
 
 #[cfg(feature = "monitor")]
 use std::{io::IsTerminal, net::SocketAddr, num::NonZeroUsize, time::Duration};
 
 use anyhow::Result;
+use std::process::ExitCode;
+mod resources;
 #[cfg(feature = "monitor")]
 use boomerang_monitor::{serve, serve_dashboard, MonitorOptions, ReceiverConfig};
 #[cfg(not(feature = "monitor"))]
@@ -25,27 +32,29 @@ struct CargoCli {
 /// Installed Cargo plugins supported by this binary.
 #[derive(Subcommand)]
 enum CargoCommand {
-    /// Receive telemetry from Boomerang applications.
+    /// Inspect resources or receive telemetry from Boomerang applications.
     ///
     /// Build application packages with ordinary Cargo commands.
     /// Enable the `monitor` Cargo feature to receive telemetry.
     Boomerang(BoomerangArgs),
 }
 
-/// Receive telemetry from Boomerang applications.
+/// Inspect resources or receive telemetry from Boomerang applications.
 ///
 /// Build application packages with ordinary Cargo commands.
 /// Enable the `monitor` Cargo feature to receive telemetry.
 #[derive(Args)]
 struct BoomerangArgs {
-    /// Telemetry operation. Enable the `monitor` Cargo feature to receive telemetry.
+    /// Resource or telemetry operation.
     #[command(subcommand)]
     command: BoomerangCommand,
 }
 
-/// Telemetry operations.
+/// Application tooling operations.
 #[derive(Subcommand)]
 enum BoomerangCommand {
+    /// Build and inspect linked resources with Cargo package and artifact discovery.
+    Resources(resources::ResourceArgs),
     /// Receive framework telemetry and print the completed monitor snapshot.
     #[cfg(feature = "monitor")]
     Monitor {
@@ -71,27 +80,34 @@ enum BoomerangCommand {
     Unavailable(Vec<String>),
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
     let CargoCommand::Boomerang(BoomerangArgs { command }) = CargoCli::parse().command;
-    #[cfg(feature = "monitor")]
-    {
-        run(command)
+    let error_code = if matches!(&command, BoomerangCommand::Resources(_)) {
+        2
+    } else {
+        1
+    };
+    match run(command) {
+        Ok(true) => ExitCode::SUCCESS,
+        Ok(false) => ExitCode::from(1),
+        Err(error) => {
+            eprintln!("cargo boomerang: {error:#}");
+            ExitCode::from(error_code)
+        }
     }
-    #[cfg(not(feature = "monitor"))]
-    {
-        let BoomerangCommand::Unavailable(arguments) = command;
-        CargoCli::command()
+}
+
+/// Run the selected command. Return false if a resource check fails.
+fn run(command: BoomerangCommand) -> Result<bool> {
+    match command {
+        BoomerangCommand::Resources(args) => resources::run(args),
+        #[cfg(not(feature = "monitor"))]
+        BoomerangCommand::Unavailable(arguments) => CargoCli::command()
             .error(
                 clap::error::ErrorKind::InvalidSubcommand,
                 format!("unrecognized subcommand '{}'", arguments[0]),
             )
-            .exit();
-    }
-}
-
-#[cfg(feature = "monitor")]
-fn run(command: BoomerangCommand) -> Result<()> {
-    match command {
+            .exit(),
         #[cfg(feature = "monitor")]
         BoomerangCommand::Monitor {
             listen,
@@ -125,20 +141,25 @@ fn run(command: BoomerangCommand) -> Result<()> {
                     serve_dashboard(&options)?;
                 }
             }
+            Ok(true)
         }
     }
-    Ok(())
 }
 
 #[cfg(feature = "monitor")]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// Select how the monitor displays received samples.
 enum MonitorPresentation {
+    /// Refresh the terminal dashboard in place.
     Dashboard,
+    /// Print each sample in Rust debug format.
     Debug,
+    /// Emit samples as JSON.
     Json,
 }
 
 #[cfg(feature = "monitor")]
+/// Resolve the requested output mode and terminal capabilities.
 fn monitor_presentation(
     json: bool,
     no_interactive: bool,
@@ -155,6 +176,7 @@ fn monitor_presentation(
 }
 
 #[cfg(feature = "monitor")]
+/// Parse the interval that ends the monitor session after inactivity.
 fn parse_idle_timeout(value: &str) -> Result<Duration, String> {
     let duration = humantime::parse_duration(value).map_err(|error| error.to_string())?;
     if duration.is_zero() {

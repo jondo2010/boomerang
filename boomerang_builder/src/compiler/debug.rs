@@ -6,7 +6,7 @@ use petgraph::prelude::DiGraphMap;
 
 use super::{
     Action, ApplicationTopology, BankMember, Connection, Enclave, Mode, PlacementGroup, Port,
-    PortId, Reaction, ReactionRelation, ReactionRelationTarget, Reactor, ReactorId, StablePath,
+    Reaction, ReactionRelation, ReactionRelationTarget, Reactor, ReactorId, StablePath,
     StablePathSegment,
 };
 /// Returns the stable family path for a scalar declaration or validated bank member.
@@ -60,60 +60,44 @@ fn grouped<'a, Id>(
     groups.into_values().collect()
 }
 
-impl ApplicationTopology {
-    /// Returns stable reactor ranges grouped by explicit typed bank segments.
-    ///
-    /// Scalar declarations have no last identity. Bank declarations return their canonical first
-    /// and last member identities without exposing any runtime or construction-order key. A
-    /// singleton bank returns its sole identity as both first and last.
-    pub fn reactors_debug_grouped(&self) -> Vec<(&ReactorId, Option<&ReactorId>)> {
-        grouped(
-            self.reactors()
-                .map(|(id, reactor)| (id, id.path(), reactor.bank())),
-        )
+/// Return the endpoints of each scalar declaration or bank in stable order.
+pub(super) fn ranges<'a, Id>(
+    declarations: impl Iterator<Item = (&'a Id, &'a StablePath, Option<BankMember>)>,
+) -> Vec<(&'a Id, Option<&'a Id>)> {
+    grouped(declarations)
         .into_iter()
         .map(|group| group.range())
         .collect()
-    }
+}
 
-    /// Returns stable port ranges grouped by explicit typed bank segments.
-    ///
-    /// A singleton bank returns its sole identity as both first and last.
-    pub fn ports_debug_grouped(&self) -> Vec<(&PortId, Option<&PortId>)> {
-        grouped(self.ports().map(|(id, port)| (id, id.path(), port.bank())))
-            .into_iter()
-            .map(|group| group.range())
-            .collect()
-    }
-
-    /// Builds the structural parent graph using one stable representative per reactor bank.
-    pub fn build_reactor_graph_grouped(&self) -> DiGraphMap<&ReactorId, ()> {
-        let groups = grouped(
-            self.reactors()
-                .map(|(id, reactor)| (id, id.path(), reactor.bank())),
-        );
-        let mut representatives = BTreeMap::new();
-        for group in &groups {
-            let representative = group.members[0];
-            for member in &group.members {
-                representatives.insert(*member, representative);
-            }
+/// Collapse each reactor bank to its first member before adding parent edges.
+pub(super) fn reactor_graph(topology: &ApplicationTopology) -> DiGraphMap<&ReactorId, ()> {
+    let groups = grouped(
+        topology
+            .reactors()
+            .map(|(id, reactor)| (id, id.path(), reactor.bank())),
+    );
+    let mut representatives = BTreeMap::new();
+    for group in &groups {
+        let representative = group.members[0];
+        for member in &group.members {
+            representatives.insert(*member, representative);
         }
-
-        let mut graph = DiGraphMap::new();
-        for group in groups {
-            let representative = group.members[0];
-            graph.add_node(representative);
-            if let Some(parent) = self
-                .reactor(representative)
-                .expect("grouped reactor identity must resolve")
-                .parent()
-            {
-                graph.add_edge(representatives[parent], representative, ());
-            }
-        }
-        graph
     }
+
+    let mut graph = DiGraphMap::new();
+    for group in groups {
+        let representative = group.members[0];
+        graph.add_node(representative);
+        if let Some(parent) = topology
+            .reactor(representative)
+            .expect("grouped reactor identity must resolve")
+            .parent()
+        {
+            graph.add_edge(representatives[parent], representative, ());
+        }
+    }
+    graph
 }
 
 /// Formats one canonical stable identity using its public text representation.
@@ -154,6 +138,8 @@ fn bank_member(member: Option<BankMember>) -> Option<String> {
 struct ReactorDebug<'a>(
     /// Structural reactor record.
     &'a Reactor,
+    /// Membership, if this is a placed graph.
+    Option<&'a super::ReactorPlacement>,
 );
 
 impl fmt::Debug for ReactorDebug<'_> {
@@ -163,10 +149,13 @@ impl fmt::Debug for ReactorDebug<'_> {
             .field("component", &Canonical(self.0.component()))
             .field("parent", &self.0.parent().map(ToString::to_string))
             .field("bank", &bank_member(self.0.bank()))
-            .field("enclave", &Canonical(self.0.enclave()))
+            .field("enclave", &self.1.map(|m| Canonical(m.enclave())))
             .field(
                 "placement_group",
-                &self.0.placement_group().map(ToString::to_string),
+                &self
+                    .1
+                    .and_then(|m| m.placement_group())
+                    .map(ToString::to_string),
             )
             .field("scope_mode", &self.0.scope_mode().map(ToString::to_string))
             .finish()
@@ -385,9 +374,20 @@ impl fmt::Debug for ComponentDebug<'_> {
     }
 }
 
+/// Adapt a formatting closure for use as a debug field.
+fn debug_with<F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result>(render: F) -> impl fmt::Debug {
+    struct Render<F>(F);
+    impl<F: Fn(&mut fmt::Formatter<'_>) -> fmt::Result> fmt::Debug for Render<F> {
+        fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+            (self.0)(formatter)
+        }
+    }
+    Render(render)
+}
+
 impl fmt::Debug for ApplicationTopology {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let components = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let components = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -396,7 +396,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let reactors = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let reactors = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -418,6 +418,7 @@ impl fmt::Debug for ApplicationTopology {
                                         ReactorDebug(
                                             self.reactor(id)
                                                 .expect("grouped reactor identity must resolve"),
+                                            self.membership(id),
                                         )
                                     })
                                     .collect(),
@@ -427,7 +428,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let actions = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let actions = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -436,7 +437,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let ports = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let ports = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -464,7 +465,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let reactions = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let reactions = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -473,7 +474,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let connections = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let connections = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -482,7 +483,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let modes = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let modes = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -491,7 +492,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let enclaves = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let enclaves = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(
@@ -500,7 +501,7 @@ impl fmt::Debug for ApplicationTopology {
                 )
                 .finish()
         });
-        let placement_groups = crate::runtime::fmt_utils::from_fn(|formatter| {
+        let placement_groups = debug_with(|formatter| {
             formatter
                 .debug_map()
                 .entries(

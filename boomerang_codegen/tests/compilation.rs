@@ -132,12 +132,13 @@ fn duplicates_fail_without_replacing_the_original_selection() {
 #[test]
 fn incompatible_contract_and_version_retain_builder_error() {
     for (contract, version) in [("wrong", 1), ("example.controller", 2)] {
-        let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
+        let mut draft = TopologyDraft::new("app").unwrap();
+        let topology = draft.records();
         topology
             .add_component(ComponentInstance::new("first", contract, version).unwrap())
             .unwrap();
         let mut c = Compilation::new(
-            topology.finish().unwrap(),
+            draft.finish().unwrap(),
             configuration(),
             FederateId::new("local").unwrap(),
             target(),
@@ -211,13 +212,74 @@ fn lowering_errors_preserve_component_and_original_builder_error() {
 }
 
 #[test]
-fn missing_manual_clock_reports_the_component_and_binding() {
-    let original = controller::__boomerang::metadata::descriptor();
+fn unsupported_services_fail_before_emission() {
+    for (manual_clock, source) in [(true, false), (false, true), (true, true)] {
+        for portable in [true, false] {
+            let mut c = compilation();
+            let mut config = render::BindingConfiguration {
+                manual_clock,
+                ..Default::default()
+            };
+            if source {
+                config
+                    .sources
+                    .insert(ComponentInstanceId::new("first").unwrap(), 0);
+            }
+            c.binding_configuration(config);
+            let error = if portable {
+                c.compile_portable(PortableOptions::default()).err()
+            } else {
+                c.compile().err()
+            }
+            .expect("unsupported host services");
+            assert!(error.to_string().contains("clock or source"), "{error}");
+        }
+    }
+}
+
+fn physical_controller() -> explicit::Definition {
+    use explicit::*;
+    Definition {
+        root: "Controller",
+        contract: "example.physical",
+        bounds: [16, 1024, 512, 256],
+        ports: &[],
+        modes: &[],
+        actions: vec![Action(
+            "pulse",
+            ActionKind::Physical {
+                minimum_delay: None,
+            },
+            None,
+        )],
+        bodies: vec![body("tick", "pulse")],
+    }
+}
+
+#[test]
+fn unsupported_initializers_identify_the_component_and_binding() {
+    for (clock_control, output_observer, action) in [
+        (true, false, false),
+        (false, true, false),
+        (true, true, false),
+        (false, false, true),
+    ] {
+        reject_initializer(clock_control, output_observer, action);
+    }
+}
+
+fn reject_initializer(clock_control: bool, output_observer: bool, action: bool) {
+    let original = physical_controller().descriptor();
     let mut reactors = original.reactor_slots().to_vec();
     reactors[0].capabilities = Some(boomerang_builder::InitializerCapabilities {
         source: None,
-        actions: vec![],
-        clock_control: true,
+        actions: if action {
+            vec![original.action_slots()[0].id.clone()]
+        } else {
+            vec![]
+        },
+        clock_control,
+        output_observer,
     });
     let descriptor = boomerang_builder::ComponentDescriptor::try_new(
         original.contract_id().clone(),
@@ -236,10 +298,10 @@ fn missing_manual_clock_reports_the_component_and_binding() {
         original.bounds(),
     )
     .unwrap();
-    let mut topology = TopologyBuilder::new("app").unwrap();
+    let mut topology = TopologyDraft::new("app").unwrap();
     let enclave = topology.enclave("first").unwrap();
     topology
-        .component("first", controller::definition(), &enclave)
+        .component("first", physical_controller(), &enclave)
         .unwrap();
     let mut c = Compilation::new(
         topology.finish().unwrap(),

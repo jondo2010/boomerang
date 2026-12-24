@@ -17,7 +17,9 @@ mod serde_impl;
 /// A unique set of keys.
 #[derive(Clone)]
 pub struct KeySet<K: Key> {
+    /// A set bit marks the corresponding key as present.
     data: FixedBitSet,
+    /// Restricts indexing to the declared key type.
     _k: PhantomData<K>,
 }
 
@@ -78,8 +80,11 @@ impl<K: Key + core::fmt::Display> core::fmt::Display for KeySet<K> {
 }
 
 pub struct Iter<'a, K: Key> {
+    /// Yields the indices of set bits.
     inner: Ones<'a>,
+    /// Number of set bits at iterator creation.
     count: usize,
+    /// Specifies the key type for the returned indices.
     _k: PhantomData<K>,
 }
 

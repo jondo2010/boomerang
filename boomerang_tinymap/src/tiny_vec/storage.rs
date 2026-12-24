@@ -1,3 +1,5 @@
+//! Provides inline, borrowed and heap storage for vectors.
+
 use core::mem::MaybeUninit;
 
 #[cfg(feature = "alloc")]
@@ -5,6 +7,7 @@ use alloc::vec::Vec;
 
 /// Inline fixed-capacity storage for a [`super::TinyVecBuilder`].
 pub struct InlineStorage<T, const N: usize> {
+    /// Inline slots with an initialized prefix.
     slots: [MaybeUninit<T>; N],
 }
 
@@ -25,6 +28,7 @@ impl<T, const N: usize> Default for InlineStorage<T, N> {
 
 /// Caller-provided fixed-capacity storage for a [`super::TinyVecBuilder`].
 pub struct BorrowedStorage<'a, T> {
+    /// Caller-owned slots with an initialized prefix.
     slots: &'a mut [MaybeUninit<T>],
 }
 
@@ -41,6 +45,7 @@ impl<'a, T> BorrowedStorage<'a, T> {
 /// only when the crate's `alloc` feature is enabled.
 #[cfg(feature = "alloc")]
 pub struct HeapStorage<T> {
+    /// Owns the initialized elements and spare heap capacity.
     values: Vec<T>,
 }
 
@@ -51,6 +56,7 @@ impl<T> HeapStorage<T> {
         Self { values: Vec::new() }
     }
 
+    /// Transfers the underlying allocation without copying elements.
     pub(crate) fn into_vec(self) -> Vec<T> {
         self.values
     }
@@ -65,10 +71,15 @@ impl<T> Default for HeapStorage<T> {
 
 /// Private access to the backing slots used by the builder.
 pub(crate) trait Storage<T> {
+    /// Returns the maximum number of elements this storage accepts.
     fn capacity(&self) -> usize;
+    /// Initializes the next slot after the live prefix.
     fn write_slot(&mut self, index: usize, value: T);
+    /// Destroys the last live element.
     fn drop_slot(&mut self, index: usize);
+    /// Borrows the specified initialized prefix.
     fn values(&self, initialized: usize) -> &[T];
+    /// Borrows the specified initialized prefix for mutation.
     fn values_mut(&mut self, initialized: usize) -> &mut [T];
 }
 

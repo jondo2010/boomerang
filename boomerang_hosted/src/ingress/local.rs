@@ -1,0 +1,243 @@
+//! Live producers rendezvous with the owner. Only the owner touches borrowed
+//! schedule metadata or grows the payload and admission domains.
+use crate::{NativeClock, PayloadRows};
+use boomerang_runtime::diagnostics::{rejection, Event, Scope};
+use boomerang_runtime::{
+    execution::timing::Clock,
+    sched::admission::{AdmissionExt, LiveGate, NativeInput},
+    storage::PayloadPool,
+};
+use boomerang_runtime_types::image::ActionIndex;
+use crossbeam_channel::{bounded, never, select_biased, Receiver, SendError, Sender, TrySendError};
+use std::time::{Duration, Instant};
+
+/// Cloneable control for one live execution. A handle keeps an idle execution awake.
+/// Transfer it to a worker during initialization. Reactions use their ordered stop capability.
+#[derive(Clone)]
+pub struct StopHandle(Sender<()>);
+
+impl StopHandle {
+    /// Queue graceful shutdown without waiting for the execution owner.
+    /// Repeated requests coalesce. A closed execution rejects further requests.
+    pub fn request(&self) -> Result<(), boomerang_runtime::error::ExecutionError> {
+        match self.0.try_send(()) {
+            Ok(()) | Err(TrySendError::Full(())) => Ok(()),
+            Err(TrySendError::Disconnected(())) => {
+                Err(boomerang_runtime::error::ExecutionError::Platform)
+            }
+        }
+    }
+}
+
+/// Tells the execution owner whether to continue input service.
+pub(crate) enum InboxStatus {
+    /// The owner can poll again after an input, disconnect or timeout.
+    Open,
+    /// Both input and control receivers are absent.
+    Closed,
+    /// A producer requested graceful shutdown.
+    Stop,
+}
+
+/// Pairs a destination ordinal and payload with an admission reply channel.
+struct Request<V>(usize, V, Sender<Result<(), V>>);
+
+/// A producer for one action in one execution.
+pub struct LocalSender<V>(usize, Sender<Request<V>>);
+impl<V> Clone for LocalSender<V> {
+    fn clone(&self) -> Self {
+        Self(self.0, self.1.clone())
+    }
+}
+impl<V> LocalSender<V> {
+    /// Wait for admission on a producer thread. Never call from a reactor callback.
+    pub fn send(&self, value: V) -> Result<(), V> {
+        let (tx, rx) = bounded(1);
+        if let Err(SendError(Request(_, value, _))) = self.1.send(Request(self.0, value, tx)) {
+            return Err(value);
+        }
+        rx.recv().expect("owner completes each accepted rendezvous")
+    }
+}
+/// Takes a reserved sample once after all factories return.
+type InitialValue<V> = Box<dyn FnOnce() -> Option<V> + Send>;
+
+/// Per-execution endpoints. Dropping the receiver releases blocked producers.
+pub struct LocalInbox<V> {
+    /// Source for producer handles before startup.
+    sender: Option<Sender<Request<V>>>,
+    /// Receives input requests on the execution owner.
+    receiver: Option<Receiver<Request<V>>>,
+    /// Source for stop handles before startup.
+    stop: Option<StopHandle>,
+    /// Receives shutdown requests independently of input traffic.
+    control: Option<Receiver<()>>,
+    /// Maps producer ordinals to validated action indices.
+    destinations: Vec<ActionIndex>,
+    /// Reserved samples in registration order.
+    initial: Vec<(usize, InitialValue<V>)>,
+}
+impl<V> Default for LocalInbox<V> {
+    fn default() -> Self {
+        let (tx, rx) = bounded(0);
+        Self {
+            sender: Some(tx),
+            receiver: Some(rx),
+            stop: None,
+            control: None,
+            destinations: Vec::new(),
+            initial: Vec::new(),
+        }
+    }
+}
+impl<V> LocalInbox<V> {
+    /// Reserve one stop request independently of input capacity before execution.
+    pub fn stop_handle(&mut self) -> StopHandle {
+        self.stop
+            .get_or_insert_with(|| {
+                let (tx, rx) = bounded(1);
+                self.control = Some(rx);
+                StopHandle(tx)
+            })
+            .clone()
+    }
+
+    /// Reports whether a shutdown receiver exists.
+    pub(crate) fn has_control(&self) -> bool {
+        self.control.is_some()
+    }
+
+    /// Register a destination ordinal before binding the validated image.
+    pub fn sender(&self, index: usize) -> LocalSender<V> {
+        LocalSender(
+            index,
+            self.sender.as_ref().expect("before execution").clone(),
+        )
+    }
+    /// Reserve one input from an initializer. The callback must never wait for execution.
+    pub fn initial(&mut self, index: usize, value: impl FnOnce() -> Option<V> + Send + 'static) {
+        self.initial.push((index, Box::new(value)));
+    }
+    /// Binds destinations and admits reserved samples before startup.
+    pub(crate) fn start(
+        &mut self,
+        actions: Vec<ActionIndex>,
+        gate: &mut LiveGate<'_>,
+        clock: &NativeClock,
+        pool: &mut PayloadPool<V, PayloadRows<V>>,
+        scope: Scope<'_>,
+    ) -> Result<(), boomerang_runtime::error::ExecutionError> {
+        use boomerang_runtime::error::ExecutionError;
+        self.destinations = actions;
+        self.sender.take();
+        self.stop.take();
+        // All factories finished. Abort before startup if a reserved sample is missing.
+        for (index, take) in std::mem::take(&mut self.initial) {
+            let value = take().ok_or_else(|| {
+                scope.record(Event::Failure("initial_input"));
+                ExecutionError::Invocation
+            })?;
+            self.admit(index, value, gate, clock, pool, scope)
+                .map_err(|_| ExecutionError::Capacity {
+                    resource: "initial physical input",
+                })?;
+        }
+        Ok(())
+    }
+    /// Handles one channel event or timeout with priority for shutdown.
+    pub(crate) fn service(
+        &mut self,
+        gate: &mut LiveGate<'_>,
+        clock: &NativeClock,
+        pool: &mut PayloadPool<V, PayloadRows<V>>,
+        wait: Option<Option<Instant>>,
+        scope: Scope<'_>,
+    ) -> InboxStatus {
+        if self.receiver.is_none() && self.control.is_none() {
+            return InboxStatus::Closed;
+        }
+        if wait.is_some() {
+            scope.record(Event::Lifecycle("waiting_for_input"));
+        }
+        let timeout = match wait {
+            None => Duration::ZERO,
+            Some(None) => Duration::MAX,
+            Some(Some(end)) => end.saturating_duration_since(Instant::now()),
+        };
+        // Disable a disconnected lane so it cannot mask a wake on the other lane.
+        let no_control = never();
+        let no_input = never();
+        select_biased! {
+            recv(self.control.as_ref().unwrap_or(&no_control)) -> stop => {
+                self.control = None;
+                if stop.is_ok() {
+                    return InboxStatus::Stop;
+                }
+            }
+            recv(self.receiver.as_ref().unwrap_or(&no_input)) -> request => match request {
+                Ok(Request(index, value, reply)) => {
+                    let _ = reply.send(self.admit(index, value, gate, clock, pool,scope));
+                }
+                Err(_) => self.receiver = None,
+            },
+            default(timeout) => {}
+        }
+        InboxStatus::Open
+    }
+    /// Publishes a timestamped input or returns the rejected payload.
+    fn admit(
+        &self,
+        index: usize,
+        value: V,
+        gate: &mut LiveGate<'_>,
+        clock: &NativeClock,
+        pool: &mut PayloadPool<V, PayloadRows<V>>,
+        scope: Scope<'_>,
+    ) -> Result<(), V> {
+        let Some(&action) = self.destinations.get(index) else {
+            return Err(value);
+        };
+        let reject = |reason| scope.record(Event::Rejected { action, reason });
+        if !pool.reserve_payloads(1) || gate.ensure_free().is_err() {
+            reject("capacity");
+            return Err(value);
+        }
+        let token = match gate.reserve(action) {
+            Ok(token) => token,
+            Err(error) => {
+                reject(rejection(error));
+                return Err(value);
+            }
+        };
+        let payload = match pool.insert(value) {
+            Ok(handle) => handle,
+            Err((_, value)) => {
+                gate.cancel(token).expect("unused reservation");
+                reject("capacity");
+                return Err(value);
+            }
+        };
+        let payload = match clock.clone().sample() {
+            Ok(capture) => match gate.publish(
+                token,
+                NativeInput {
+                    action,
+                    capture,
+                    payload,
+                },
+            ) {
+                Ok(()) => return Ok(()),
+                Err((error, input)) => {
+                    reject(rejection(error));
+                    input.payload
+                }
+            },
+            Err(_) => {
+                reject("clock");
+                payload
+            }
+        };
+        gate.cancel(token).expect("unpublished reservation");
+        Err(pool.take(payload).expect("producer owns rejected payload"))
+    }
+}

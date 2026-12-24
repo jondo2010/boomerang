@@ -1,5 +1,5 @@
 use super::*;
-use boomerang_runtime::{SchedulerLifecycle, SchedulerPhase};
+use boomerang_runtime_types::observation::{SchedulerLifecycle, SchedulerPhase};
 use boomerang_telemetry::{
     CodecError, EncoderError, ExporterHealth, RecordGroup, SourceIdentity, SourceRole,
     TelemetryIdentity, TelemetryRecord, TelemetryValue, MAX_DATAGRAM_BYTES,

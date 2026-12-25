@@ -25,7 +25,7 @@ thiserror.workspace = true
 stable_deref_trait = { version = "1.2", default-features = false }
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 boomerang_builder.workspace = true
 stable_deref_trait = { version = "1.2", default-features = false, features = ["alloc"] }
 

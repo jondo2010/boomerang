@@ -49,7 +49,7 @@ boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry", "
 boomerang = { path = ".", features = ["hosted"] }
 anyhow.workspace = true
 boomerang_runtime = { path = "../boomerang_runtime", default-features = false }
-criterion = "0.5"
+criterion = "0.8"
 serde = { workspace = true }
 tracing-subscriber = { workspace = true }
 tracing-tracy = { workspace = true }
@@ -58,7 +58,7 @@ tracing-tracy = { workspace = true }
 # Deps for Snake example
 [target.'cfg(not(windows))'.dev-dependencies]
 termcolor = { version = "1.2" }
-rand = { version = "0.9" }
+rand = { version = "0.10" }
 pprof = { version = "0.15", features = ["criterion", "flamegraph"] }
 
 [[bench]]

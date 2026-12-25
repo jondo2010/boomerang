@@ -262,18 +262,13 @@ fn project(
     let mut invoke = Vec::new();
     let mut exports = BTreeMap::new();
     let mut positions = BTreeMap::new();
-    for ((key, row), args) in image.reactions().iter().zip(image.callback_arguments()) {
-        let binding = image
-            .required_bindings()
-            .get(row.binding())
-            .context("missing reaction")?;
-        if deployment && !types.contains_key(&binding.component().to_string()) {
-            continue;
+    for (key, _) in image.reactions().iter() {
+        if let Some(callback) = image.authored_callback(key) {
+            positions.insert(
+                (callback.component, callback.position),
+                (key.as_u32(), callback.arguments),
+            );
         }
-        positions.insert(
-            (binding.component().to_string(), binding.symbol()),
-            (key.as_u32(), args),
-        );
     }
     let mut max_args = 0usize;
     for (index, (instance, decl, bounds)) in image.reactor_declarations().enumerate() {
@@ -284,8 +279,7 @@ fn project(
         let root = StablePath::from_name(decl.implementation.as_str())?;
         let mut export = |path: &StablePath, kind: BindingKind| {
             let key = (name.clone(), direct_binding_symbol(kind, path));
-            exports.insert(key.clone(), kind);
-            key
+            exports.insert(key, kind);
         };
         export(&root, BindingKind::StateInitializer);
         // Deployment checks use private configuration slots. An instance name
@@ -453,8 +447,10 @@ fn project(
         let mut rows = Vec::new();
         for (i, m) in decl.reactions.iter().enumerate() {
             let id = &m.name;
-            let key = export(&root.append_name(id.as_str())?, BindingKind::Reaction);
-            let (reaction, ports) = positions.remove(&key).context("unresolved callback")?;
+            export(&root.append_name(id.as_str())?, BindingKind::Reaction);
+            let (reaction, ports) = positions
+                .remove(&(instance, i))
+                .context("unresolved callback")?;
             let mut parameters = Vec::new();
             let mut bindings = m.bind_arguments(ports)?.into_iter();
             max_args = max_args.max(bindings.len());

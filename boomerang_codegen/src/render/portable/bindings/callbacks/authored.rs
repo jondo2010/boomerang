@@ -1,7 +1,7 @@
 //! Project lease borrows onto the same frame as live and closed typed applications.
 use super::RenderContext;
 use anyhow::{bail, Context};
-use boomerang_builder::compiler::{ArgumentBinding, RequiredBinding, StablePathSegment};
+use boomerang_builder::compiler::ArgumentBinding;
 use boomerang_runtime_types::image::ReactionIndex;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -20,23 +20,15 @@ pub(super) fn call(
         return Ok(None);
     };
     let api = &target.facade;
-    let RequiredBinding::Reaction { reaction, .. } = binding else {
-        bail!("expected reaction binding")
-    };
-    let Some(StablePathSegment::Name(name)) = reaction.path().segments().last() else {
-        bail!("expected method name")
-    };
-    let method = image
-        .reactor_declarations()
-        .find(|(id, _, _)| *id == binding.component())
-        .and_then(|(_, decl, _)| decl.reactions.iter().find(|m| m.name == **name))
+    let callback = image
+        .authored_callback(key)
         .context("missing method declaration")?;
-    let args = &tinymap::TinyMapRef::from_slice(image.callback_arguments())[key];
+    let name = &callback.method.name;
     let mut slots = Vec::new();
     let mut views = Vec::new();
     let mut outputs = Vec::new();
     let mut index = 0;
-    for arg in method.bind_arguments(args)? {
+    for arg in callback.method.bind_arguments(callback.arguments)? {
         let input = format_ident!("input{index}");
         let output = format_ident!("arg{index}");
         let (role, path, value) = match arg {

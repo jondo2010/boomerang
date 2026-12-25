@@ -136,17 +136,15 @@ fn shared_implementation_preserves_instance_slots_and_parameter_order() -> anyho
     let (image, schedules) = deployment(gain(5))?.lower_portable(&PortableOptions::default())?;
     let enclave = image.enclaves().values().next().unwrap();
     let mut pairs = Vec::new();
-    for (args, policy) in enclave
-        .callback_arguments()
-        .iter()
-        .zip(&schedules[0].reactions)
-    {
-        match args.as_slice() {
+    for (key, policy) in enclave.reactions().keys().zip(&schedules[0].reactions) {
+        let callback = enclave.authored_callback(key).unwrap();
+        let args = callback.arguments;
+        match args {
             [CallbackArgument::Output(y), CallbackArgument::Input(x)] => {
+                assert_eq!(callback.method.name, "scale");
                 assert_eq!(policy.priority, 7);
                 if pairs.is_empty() {
-                    let declaration = gain(5);
-                    let reaction = &declaration.reactions[0];
+                    let reaction = callback.method;
                     for invalid in [
                         vec![args[0]],
                         vec![args[1], args[0]],
@@ -160,7 +158,10 @@ fn shared_implementation_preserves_instance_slots_and_parameter_order() -> anyho
                 }
                 pairs.push((*y, *x));
             }
-            [] => assert_eq!(policy.priority, 3),
+            [] => {
+                assert_eq!(callback.method.name, "observe");
+                assert_eq!(policy.priority, 3);
+            }
             _ => panic!("unexpected callback arguments {args:?}"),
         }
     }

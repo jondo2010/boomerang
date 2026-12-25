@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use boomerang_builder::compiler::OwnedCompiledDeployment;
 use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, CodecPolicy, CoordinationProjection, RecoveryPolicy, RtiDependencyImage,
-    SecurityPolicy, TimingPolicy, TransportPolicy,
+    RtiImage, SecurityPolicy, TimingPolicy, TransportPolicy,
 };
 use proc_macro2::TokenStream;
 
@@ -33,39 +33,44 @@ pub fn mapping_fingerprint(compiled: &OwnedCompiledDeployment) -> Result<blake3:
         let CoordinationProjection::CentralRti(image) = projection else {
             anyhow::bail!("wire mapping requires central-rti")
         };
-        let members = compiled
-            .federates()
-            .values()
-            .map(|f| f.id().as_str())
-            .collect::<Vec<_>>();
-        let routes = image
-            .routes()
-            .iter()
-            .map(|(key, r)| {
-                (
-                    image.route_boundary(key).as_str(),
-                    r.source().as_u32(),
-                    r.target().as_u32(),
-                    r.flow().as_u32(),
-                    r.physical_input().map(|k| k.as_u32()),
-                    r.physical_output().map(|k| k.as_u32()),
-                    r.transport_capability().as_u32(),
-                    r.codec_capability().as_u32(),
-                )
-            })
-            .collect::<Vec<_>>();
-        hash(
-            "boomerang.wire-mapping.v1",
-            &(
-                members,
-                routes,
-                image.flows().values().collect::<Vec<_>>(),
-                image.physical_boundaries().values().collect::<Vec<_>>(),
-                image.transport_capabilities().values().collect::<Vec<_>>(),
-                image.codec_capabilities().values().collect::<Vec<_>>(),
-            ),
-        )
+        mapping_for(compiled, &image)
     })
+}
+
+/// Hash the wire mapping from the same borrowed tables as the coordination identity.
+fn mapping_for(compiled: &OwnedCompiledDeployment, image: &RtiImage<'_>) -> Result<blake3::Hash> {
+    let members = compiled
+        .federates()
+        .values()
+        .map(|f| f.id().as_str())
+        .collect::<Vec<_>>();
+    let routes = image
+        .routes()
+        .iter()
+        .map(|(key, r)| {
+            (
+                image.route_boundary(key).as_str(),
+                r.source().as_u32(),
+                r.target().as_u32(),
+                r.flow().as_u32(),
+                r.physical_input().map(|k| k.as_u32()),
+                r.physical_output().map(|k| k.as_u32()),
+                r.transport_capability().as_u32(),
+                r.codec_capability().as_u32(),
+            )
+        })
+        .collect::<Vec<_>>();
+    hash(
+        "boomerang.wire-mapping.v1",
+        &(
+            members,
+            routes,
+            image.flows().values().collect::<Vec<_>>(),
+            image.physical_boundaries().values().collect::<Vec<_>>(),
+            image.transport_capabilities().values().collect::<Vec<_>>(),
+            image.codec_capabilities().values().collect::<Vec<_>>(),
+        ),
+    )
 }
 
 /// Hashes retained boundary contracts and the analyzed coordination projection.
@@ -73,6 +78,11 @@ pub fn mapping_fingerprint(compiled: &OwnedCompiledDeployment) -> Result<blake3:
 /// Use the endpoint contracts retained by lowering in canonical edge and source/target order.
 /// Local coordination returns an error.
 pub fn coordination_fingerprint(compiled: &OwnedCompiledDeployment) -> Result<blake3::Hash> {
+    fingerprints(compiled).map(|(identity, _)| identity)
+}
+
+/// Return the coordination identity and the exact mapping hash included in it.
+fn fingerprints(compiled: &OwnedCompiledDeployment) -> Result<(blake3::Hash, blake3::Hash)> {
     compiled.with_coordination(|projection| {
         let CoordinationProjection::CentralRti(image) = projection else {
             anyhow::bail!("wire coordination requires central-rti")
@@ -132,7 +142,8 @@ pub fn coordination_fingerprint(compiled: &OwnedCompiledDeployment) -> Result<bl
                 )
             })
             .collect::<Vec<_>>();
-        hash(
+        let mapping = mapping_for(compiled, &image)?;
+        let identity = hash(
             "boomerang.coordination-fingerprint.v1",
             &(
                 COMPILER_SCHEMA,
@@ -144,14 +155,15 @@ pub fn coordination_fingerprint(compiled: &OwnedCompiledDeployment) -> Result<bl
                     boomerang_federated::wire::MAX_MEMBER_BYTES,
                     boomerang_federated::wire::MAX_DIAGNOSTIC_BYTES,
                 ),
-                mapping_fingerprint(compiled)?.as_bytes(),
+                mapping.as_bytes(),
                 members,
                 dependencies,
                 downstream,
                 routes,
                 contracts,
             ),
-        )
+        )?;
+        Ok((identity, mapping))
     })
 }
 
@@ -203,9 +215,8 @@ pub fn validate_generated_backend(compiled: &OwnedCompiledDeployment) -> Result<
 pub fn render_definitions(compiled: &OwnedCompiledDeployment) -> Result<TokenStream> {
     validate_generated_backend(compiled)?;
     let image = render::render_coordination(compiled)?;
-    let identity = coordination_fingerprint(compiled)?;
+    let (identity, mapping) = fingerprints(compiled)?;
     let bytes = identity.as_bytes().iter();
-    let mapping = mapping_fingerprint(compiled)?;
     let mapping_bytes = mapping.as_bytes().iter();
     Ok(quote::quote! {
         mod __boomerang_coordination {

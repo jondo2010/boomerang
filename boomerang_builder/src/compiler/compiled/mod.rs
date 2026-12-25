@@ -210,6 +210,18 @@ pub enum CallbackArgument {
     Unsupported,
 }
 
+/// An authored method and its instance-specific operands in the compiled enclave.
+pub struct AuthoredCallback<'a> {
+    /// Instance that owns this method.
+    pub component: &'a ComponentInstanceId,
+    /// Method ordinal in the configured declaration, independent of dense reaction order.
+    pub position: usize,
+    /// Method selected during lowering.
+    pub method: &'a super::ReactionDeclaration,
+    /// Dense operands in method parameter order.
+    pub arguments: &'a [CallbackArgument],
+}
+
 /// Heap-backed immutable scheduler image and callback lowering for one Enclave.
 #[derive(Debug, Eq, PartialEq)]
 pub struct OwnedEnclaveImage {
@@ -275,6 +287,8 @@ pub struct OwnedEnclaveImage {
     pub(crate) storage_bounds: StorageBounds,
     /// Declaration-ordered callback arguments over canonical target domains.
     pub(crate) callback_arguments: Vec<Vec<CallbackArgument>>,
+    /// Reactor-local declaration positions in the same dense order as callback arguments.
+    pub(crate) method_positions: Vec<u32>,
 }
 
 /// Host-owned route retaining a validated stable boundary identity.
@@ -336,6 +350,20 @@ impl OwnedEnclaveImage {
                 [ports.start() as usize..(ports.start() + ports.len()) as usize]
                 .sort_unstable();
         }
+    }
+
+    /// Borrow a configured method by dense reaction key. Descriptor-only callbacks have no method.
+    pub fn authored_callback(&self, key: ReactionIndex) -> Option<AuthoredCallback<'_>> {
+        let row = self.reactions().get(key)?;
+        let component = self.required_bindings().get(row.binding())?.component();
+        let (declaration, _) = self.declarations.get(component)?;
+        let position = TinyMapRef::from_slice(&self.method_positions)[key] as usize;
+        Some(AuthoredCallback {
+            component,
+            position,
+            method: declaration.reactions.get(position)?,
+            arguments: TinyMapRef::from_slice(&self.callback_arguments).get(key)?,
+        })
     }
 
     /// Borrow callback argument plans in canonical reaction order.

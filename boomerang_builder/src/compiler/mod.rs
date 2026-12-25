@@ -70,7 +70,7 @@ pub use authoring::{
     TopologyEnclave, TopologyIdentity, TopologyInput, TopologyOutput,
 };
 pub use compiled::{
-    direct_binding_symbol, BoundaryEndpointContract, CallbackArgument,
+    direct_binding_symbol, AuthoredCallback, BoundaryEndpointContract, CallbackArgument,
     CompiledDeploymentValidationError, FederateSlice, GlobalFederationImage,
     OwnedCompiledDeployment, OwnedEnclaveImage, OwnedFederateImage, OwnedRouteImage,
     RequiredBinding, RequiredBindings, ResolvedInitializerAction, ResolvedInitializerCapabilities,

@@ -197,33 +197,6 @@ impl<V: PayloadSet> TypedExport<V> {
     }
 }
 
-/// Compiler-owned instance and symbol order. Both consumers use this projection.
-struct Layout {
-    /// Required declarations and storage bounds by component.
-    identities: BTreeMap<String, (ReactorDeclaration, DescriptorBounds)>,
-    /// Component and symbol pairs in runtime binding order.
-    bindings: Vec<(String, String)>,
-    /// Parameter lists in compiled callback order.
-    arguments: Vec<Vec<CallbackArgument>>,
-}
-impl Layout {
-    /// Copies the binding contract from the compiled Enclave image.
-    pub fn new(image: &OwnedEnclaveImage) -> Self {
-        Self {
-            identities: image
-                .reactor_declarations()
-                .map(|(k, v, b)| (k.to_string(), (v.clone(), b)))
-                .collect(),
-            bindings: image
-                .required_bindings()
-                .iter()
-                .map(|b| (b.component().to_string(), b.symbol()))
-                .collect(),
-            arguments: image.callback_arguments().to_vec(),
-        }
-    }
-}
-
 /// The native pool owns one type-erased value per publication.
 pub struct HostedValue(Box<dyn Any + Send + Sync>);
 impl PayloadSet for HostedValue {

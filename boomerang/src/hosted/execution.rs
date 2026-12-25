@@ -498,7 +498,6 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
     inputs: Inputs<V>,
 ) -> Result<Run> {
     let (image, local) = program.parts();
-    let layout = Layout::new(image);
     image.with_view(|view| {
         let view = LocalScheduleView::new(view, local.image())
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
@@ -506,7 +505,7 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
             .ok_or_else(|| anyhow::anyhow!("invalid local delays"))?;
         execute(
             view,
-            layout,
+            image,
             exports,
             program.payload_slots(),
             options,
@@ -517,7 +516,7 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
 /// Checks exports against the image before state construction and dispatch.
 fn execute<V: PayloadSet + Send + Sync>(
     image: LocalScheduleView<'_>,
-    layout: Layout,
+    compiled: &OwnedEnclaveImage,
     mut exports: BTreeMap<String, TypedExport<V>>,
     payload_slots: u32,
     options: RunOptions,
@@ -529,16 +528,26 @@ fn execute<V: PayloadSet + Send + Sync>(
         storage: limits,
         ..
     } = options;
+    // State construction consumes exports in BTreeMap order.
+    let instances = exports
+        .keys()
+        .enumerate()
+        .map(|(index, name)| (name.clone(), index))
+        .collect::<BTreeMap<_, _>>();
     ensure!(
-        layout.identities.keys().eq(exports.keys()),
+        compiled.reactor_declarations().count() == exports.len(),
         "instance set mismatch"
     );
-    for (name, e) in &exports {
+    for (component, declaration, bounds) in compiled.reactor_declarations() {
+        let name = component.to_string();
+        let e = exports
+            .get(&name)
+            .ok_or_else(|| anyhow::anyhow!("instance set mismatch"))?;
         for child in &e.children {
             let path = e
                 .identity
                 .0
-                .field_path(ComponentInstanceId::new(name)?.path(), &child.path)?
+                .field_path(component.path(), &child.path)?
                 .to_string();
             ensure!(
                 exports
@@ -548,13 +557,13 @@ fn execute<V: PayloadSet + Send + Sync>(
             );
         }
         ensure!(
-            layout.identities[name] == e.identity,
+            declaration == &e.identity.0 && bounds == e.identity.1,
             "incompatible export for {name}"
         );
     }
     ensure!(
         pacing == Pacing::Native
-            || !layout.identities.values().any(|(decl, _)| decl
+            || !compiled.reactor_declarations().any(|(_, decl, _)| decl
                 .fields
                 .iter()
                 .any(|f| matches!(f, ReactorField::Physical(..)))),
@@ -562,7 +571,12 @@ fn execute<V: PayloadSet + Send + Sync>(
     );
     let mut destinations = BTreeMap::new();
     let mut registry = Registry(Vec::new());
-    for (name, symbol) in &layout.bindings {
+    let bindings = compiled
+        .required_bindings()
+        .iter()
+        .map(|b| (b.component().to_string(), b.symbol()))
+        .collect::<Vec<_>>();
+    for (name, symbol) in &bindings {
         registry.0.push(
             *exports
                 .get(name)
@@ -572,17 +586,15 @@ fn execute<V: PayloadSet + Send + Sync>(
     }
     let mut calls = Vec::new();
     ensure!(
-        image.enclave().reactions().len() == layout.arguments.len(),
+        image.enclave().reactions().len() == compiled.callback_arguments().len(),
         "reaction count mismatch"
     );
-    for ((id, row), args) in image.enclave().reactions().iter().zip(layout.arguments) {
-        let (name, symbol) = layout
-            .bindings
+    for (id, row) in image.enclave().reactions().iter() {
+        let (name, symbol) = bindings
             .get(row.binding().as_u32() as usize)
             .ok_or_else(|| anyhow::anyhow!("missing callback"))?;
-        let instance = exports
-            .keys()
-            .position(|k| k == name)
+        let instance = *instances
+            .get(name)
             .ok_or_else(|| anyhow::anyhow!("unknown instance"))?;
         let method = exports
             .get_mut(name)
@@ -593,13 +605,15 @@ fn execute<V: PayloadSet + Send + Sync>(
         let mut actions = Vec::new();
         let mut timers = Vec::new();
         let mut writes = BTreeMap::new();
-        let reaction = layout.identities[name]
-            .0
-            .reactions
-            .iter()
-            .find(|row| row.name == method.id())
+        let callback = compiled
+            .authored_callback(id)
             .ok_or_else(|| anyhow::anyhow!("missing reaction {}", method.id()))?;
-        for binding in reaction.bind_arguments(&args)? {
+        ensure!(
+            callback.method.name == method.id(),
+            "incompatible reaction {}",
+            method.id()
+        );
+        for binding in callback.method.bind_arguments(callback.arguments)? {
             match binding {
                 ArgumentBinding::Schedule(path, action) => {
                     schedules.insert(path.to_owned(), action);
@@ -717,7 +731,7 @@ fn execute<V: PayloadSet + Send + Sync>(
             identity: None,
             overwrote_present_output: bindings.overwrote_present_output,
             terminal,
-            states: layout.identities.into_keys().zip(bindings.states).collect(),
+            states: instances.into_keys().zip(bindings.states).collect(),
         }),
         RunOutcome::Pending { wait, .. } => bail!("unresolved prerequisite {wait:?}"),
     }

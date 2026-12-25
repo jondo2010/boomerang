@@ -998,7 +998,7 @@ fn assemble_enclave_image(
     relationships: LoweredRelationshipTables,
     routes: tinymap::HeapSealedTinyMap<boomerang_runtime_types::image::RouteIndex, OwnedRouteImage>,
     storage_bounds: StorageBounds,
-    callback_arguments: Vec<Vec<compiler::CallbackArgument>>,
+    callbacks: (Vec<u32>, Vec<Vec<compiler::CallbackArgument>>),
 ) -> Result<OwnedEnclaveImage, CompileError> {
     let LoweredBindings {
         entries: binding_entries,
@@ -1032,7 +1032,8 @@ fn assemble_enclave_image(
     } = relationships;
     let owned = OwnedEnclaveImage {
         declarations: Default::default(),
-        callback_arguments,
+        method_positions: callbacks.0,
+        callback_arguments: callbacks.1,
         id: enclave_id.clone(),
         reactors: reactors.seal(),
         actions: actions.seal(),
@@ -1117,7 +1118,7 @@ pub(super) fn lower_enclave(
         &bindings,
         action_rows,
     )?;
-    let callback_arguments = lower_callback_arguments(
+    let callbacks = lower_callbacks(
         topology,
         &selection,
         descriptor_slots,
@@ -1146,7 +1147,7 @@ pub(super) fn lower_enclave(
         relationships,
         route_images,
         storage_bounds,
-        callback_arguments,
+        callbacks,
     )?;
     for (_, reactor) in &selection.reactors {
         let id = reactor.component();
@@ -1166,13 +1167,13 @@ pub(super) fn lower_enclave(
 
 /// Resolve the portable callback ABI while descriptor and stable-to-dense maps remain available.
 /// Legacy-only lexical references remain explicit for replacement generation to reject.
-fn lower_callback_arguments(
+fn lower_callbacks(
     topology: &ApplicationTopology,
     selection: &CanonicalEnclaveSelection<'_>,
     descriptors: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
     inputs: &RelationshipInputs,
     ports: &BTreeMap<compiler::PortId, PortIndex>,
-) -> Vec<Vec<compiler::CallbackArgument>> {
+) -> (Vec<u32>, Vec<Vec<compiler::CallbackArgument>>) {
     use crate::descriptor::{
         DescriptorLifecycle as L, DescriptorRelationshipKind as K,
         DescriptorRelationshipTarget as T,
@@ -1191,7 +1192,7 @@ fn lower_callback_arguments(
             // dependencies do not add parameters to the method signature.
             if let Some(declaration) = &slots.descriptor.declaration {
                 let method = &declaration.reactions[reaction.declaration_position() as usize];
-                return method
+                let arguments = method
                     .arguments
                     .iter()
                     .filter_map(|arg| {
@@ -1217,6 +1218,7 @@ fn lower_callback_arguments(
                         }
                     })
                     .collect();
+                return (reaction.declaration_position(), arguments);
             }
             let slot = slots.reaction_slot(id).expect("checked reaction slot");
             let mut relations = slots
@@ -1298,9 +1300,9 @@ fn lower_callback_arguments(
                 };
                 arguments.push(argument.unwrap_or(A::Unsupported));
             }
-            arguments
+            (reaction.declaration_position(), arguments)
         })
-        .collect()
+        .unzip()
 }
 
 /// Allocates the Enclave binding table from stable semantic owners.

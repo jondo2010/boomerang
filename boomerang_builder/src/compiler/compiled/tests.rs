@@ -106,6 +106,7 @@ fn empty_enclave() -> OwnedEnclaveImage {
     OwnedEnclaveImage {
         declarations: Default::default(),
         callback_arguments: Vec::new(),
+        method_positions: Vec::new(),
         id: StableEnclaveId::new("vehicle/main").unwrap(),
         reactors: sealed([ReactorImage::new(
             BindingSlotIndex::new(0),

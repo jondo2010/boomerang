@@ -15,11 +15,11 @@ anyhow = "1.0"
 blake3 = "1.8"
 time = { version = "0.3", features = [] }
 document-features = "0.2"
-itertools = "0.14"
+itertools = "0.16"
 humantime = "2.3"
 futures-util = "0.3"
-ratatui = "0.29"
-crossterm = { version = "0.28", features = ["event-stream"] }
+ratatui = "0.30"
+crossterm = { version = "0.29", features = ["event-stream"] }
 tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros"] }
 rayon = "1.10"
 serde = { version = "1.0", default-features = false }
@@ -36,7 +36,7 @@ tracing-subscriber = { version = "0.3", features = [
     "json",
     "env-filter",
 ] }
-tracing-tracy = { version = "0.11", features = ["flush-on-exit"] }
+tracing-tracy = { version = "0.12", features = ["flush-on-exit"] }
 
 # Local crates
 boomerang = { path = "boomerang", version = "0.3.0" }

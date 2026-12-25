@@ -21,7 +21,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: opensource-nepal/commitlint@v1
+      - uses: opensource-nepal/commitlint@v2
 
   clippy:
     name: Clippy

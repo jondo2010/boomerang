@@ -28,7 +28,7 @@ boomerang_codegen = { workspace = true, features = ["cargo-build"] }
 boomerang_runtime_types.workspace = true
 
 [dev-dependencies]
-criterion = "0.5"
+criterion = "0.8"
 
 [[bench]]
 name = "scheduler"

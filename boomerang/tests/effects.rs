@@ -35,7 +35,7 @@ mod initialization {
         fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
             emit(&[Signature {
                 id: "apply",
-                effect: true,
+                effect: Some(EffectContract::Supervised(CommitmentPoint::DriverDefined)),
                 priority: 0,
                 deadline: None,
                 mode: "",
@@ -57,8 +57,8 @@ mod initialization {
         }
     }
     impl ReactorImplementation for Driver {
-        fn invoke(&mut self, _: &str, frame: &Frame<'_>) -> ReactionResult {
-            frame.effect(DirectOutcome::Committed)
+        fn invoke(&mut self, _: &str, _: &Frame<'_>) -> InvocationResult {
+            Ok(DirectOutcome::Committed.into())
         }
     }
 
@@ -98,6 +98,24 @@ mod outcomes {
     include!("../examples/output_outcomes.rs");
 
     use boomerang::{Describe, Frame, ReactorImplementation, Signature};
+    #[derive(Reactor)]
+    #[reactor(config=Calls)]
+    struct Display(Calls);
+
+    #[reactions]
+    impl Display {
+        #[init]
+        fn new(calls: Calls) -> Self {
+            Self(calls)
+        }
+
+        #[reaction(startup)]
+        #[effect]
+        fn render(&self) {
+            self.0.lock().unwrap().push("render");
+        }
+    }
+
     #[derive(Reactor)]
     #[reactor(config=Calls)]
     struct Failing(Calls);
@@ -143,11 +161,15 @@ mod outcomes {
         app.component::<Driver>("device", calls.clone())?;
         assert!(Runner::logical().run(app.finish()?).is_err());
         assert!(calls.lock().unwrap().is_empty());
+        let mut app = TopologyBuilder::new("early_display")?;
+        app.component::<Display>("display", calls.clone())?;
+        assert!(Runner::logical().run(app.finish()?).is_err());
+        assert!(calls.lock().unwrap().is_empty());
         Ok(())
     }
 
     // A handwritten binding can omit a report or submit one without a declaration.
-    type Binding = (Calls, Option<DirectOutcome>);
+    type Binding = (Calls, OutputOutcome);
     struct Bound<const DECLARED: bool>(Binding);
     impl<const DECLARED: bool> Reactor for Bound<DECLARED> {
         type Config = Binding;
@@ -162,7 +184,8 @@ mod outcomes {
         fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
             emit(&[Signature {
                 id: "apply",
-                effect: DECLARED,
+                effect: DECLARED
+                    .then_some(EffectContract::Supervised(CommitmentPoint::DriverDefined)),
                 priority: 0,
                 deadline: None,
                 mode: "",
@@ -178,26 +201,20 @@ mod outcomes {
         }
     }
     impl<const DECLARED: bool> ReactorImplementation for Bound<DECLARED> {
-        fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> ReactionResult {
+        fn invoke(&mut self, id: &str, _: &Frame<'_>) -> InvocationResult {
             assert_eq!(id, "apply");
             let (calls, output) = &self.0;
             calls.lock().unwrap().push("apply");
-            if let Some(outcome) = output {
-                frame.effect(*outcome)?;
-            }
-            Ok(())
+            Ok(*output)
         }
     }
-    fn check<const DECLARED: bool>(
-        output: Option<DirectOutcome>,
-        valid: bool,
-    ) -> anyhow::Result<()> {
+    fn check<const DECLARED: bool>(output: OutputOutcome, valid: bool) -> anyhow::Result<()> {
         let calls = Calls::default();
         let mut app = TopologyBuilder::new("bound")?;
         app.register::<Bound<DECLARED>>("Bound")?;
         app.component::<Bound<DECLARED>>("main", (calls.clone(), output))?;
         let graph = app.finish()?;
-        let result = if !DECLARED && output.is_none() {
+        let result = if !DECLARED && output == OutputOutcome::NotReported {
             Runner::logical().run(graph)
         } else {
             Runner::default().run(graph)
@@ -212,15 +229,17 @@ mod outcomes {
     }
     #[test]
     fn manual_bindings_must_report_exactly_the_declared_effects() -> anyhow::Result<()> {
-        check::<false>(None, true)?;
-        check::<false>(Some(DirectOutcome::Committed), false)?;
-        check::<true>(None, false)?;
+        check::<false>(OutputOutcome::NotReported, true)?;
+        check::<false>(OutputOutcome::Unsupervised, false)?;
+        check::<false>(DirectOutcome::Committed.into(), false)?;
+        check::<true>(OutputOutcome::NotReported, false)?;
+        check::<true>(OutputOutcome::Unsupervised, false)?;
         for (output, valid) in [
             (DirectOutcome::Unchanged, true),
             (DirectOutcome::Committed, true),
             (DirectOutcome::Failed, false),
         ] {
-            check::<true>(Some(output), valid)?;
+            check::<true>(output.into(), valid)?;
         }
         Ok(())
     }

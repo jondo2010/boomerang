@@ -83,7 +83,7 @@ struct Lane<V> {
     /// Failure from the authored method.
     error: Option<Error>,
     /// Direct effect retained even when the callback fails.
-    effect: boomerang_runtime::sched::effects::DirectOutcome,
+    effect: OutputOutcome,
     /// Associates this report with its batch invocation.
     slot: Option<BatchSlot>,
     /// Completion status for the assigned slot.
@@ -161,7 +161,7 @@ impl<'a, V: PayloadSet> Job<'a, V> {
     }
     /// Invokes the method and checks that it declared any direct effect.
     fn run(&mut self, limit: usize) -> ReactionResult {
-        self.lane.effect = boomerang_runtime::sched::effects::DirectOutcome::None;
+        self.lane.effect = OutputOutcome::NotReported;
         let mut values = Vec::new();
         values
             .try_reserve(self.inputs.len())
@@ -176,10 +176,7 @@ impl<'a, V: PayloadSet> Job<'a, V> {
         let result = {
             let sink = BoundCommands {
                 routes: self.call,
-                writer: self
-                    .lane
-                    .pending
-                    .writer(limit, self.mode, &mut self.lane.effect),
+                writer: self.lane.pending.writer(limit, self.mode),
             };
             self.state.call(
                 &self.call.method,
@@ -191,14 +188,12 @@ impl<'a, V: PayloadSet> Job<'a, V> {
                 },
             )
         };
+        let (report, result) =
+            result.unwrap_or_else(|error| (OutputOutcome::NotReported, Err(error)));
+        self.lane.effect = report;
         self.lane.error = result.err();
         // Keep the report even on failure. A device can commit before the callback fails.
-        if !self.call.method.effect()
-            && !matches!(
-                self.lane.effect,
-                boomerang_runtime::sched::effects::DirectOutcome::None
-            )
-        {
+        if !self.call.method.effect() && !matches!(self.lane.effect, OutputOutcome::NotReported) {
             return Err("undeclared direct effect");
         }
         result
@@ -213,7 +208,7 @@ impl<V: PayloadSet> Lane<V> {
 
         commands.try_reserve(initial)?;
         Ok(Self {
-            effect: boomerang_runtime::sched::effects::DirectOutcome::None,
+            effect: OutputOutcome::NotReported,
             error: None,
             slot: None,
             outcome: None,
@@ -269,6 +264,7 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
                 return false;
             };
             lane.slot = Some(ticket.slot());
+            lane.effect = OutputOutcome::NotReported;
             jobs.push(Job {
                 trace: machine.trace_ticket(ticket),
                 call,
@@ -305,7 +301,7 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
             };
             job.lane.outcome = Some(BatchCallbackOutcome {
                 actual,
-                effect: boomerang_runtime::sched::effects::DirectOutcome::None,
+                effect: job.lane.effect,
             });
         });
         true

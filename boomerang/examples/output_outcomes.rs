@@ -14,13 +14,13 @@ impl Driver {
     fn new(calls: Calls) -> Self {
         Self(calls)
     }
-    #[effect]
+    #[effect(Application)]
     #[reaction(startup)]
     fn apply(&self) -> DirectOutcome {
         self.0.lock().unwrap().push("apply");
         DirectOutcome::Committed
     }
-    #[effect]
+    #[effect(Application)]
     #[reaction(shutdown)]
     fn stop(&self) -> DirectOutcome {
         self.0.lock().unwrap().push("stop");

@@ -643,7 +643,7 @@ fn lower_entity_tables(
             action_range,
             mode_range,
         )
-        .with_external_effect(external_effect);
+        .with_effect_contract(external_effect);
         *reaction_images
             .get_mut(reaction_indices[*id])
             .ok_or_else(|| missing_image_row(enclave_id, "reactions", reaction_indices[*id]))? =

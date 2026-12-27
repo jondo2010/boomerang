@@ -13,7 +13,7 @@ use super::control::Control;
 use boomerang_runtime::{
     error::ExecutionError,
     execution::application::ApplicationDefinition,
-    sched::{effects::DirectSummary, machine::Terminal},
+    sched::{effects::EffectSummary, machine::Terminal},
 };
 use boomerang_runtime_types::image::{EnclaveId, ReactorIndex};
 use std::{collections::BTreeMap, sync::Arc};
@@ -79,14 +79,14 @@ pub struct EnclaveReport {
     /// The runner destroyed the initialized application without an unwind.
     pub cleanup_complete: bool,
     /// Available direct-effect summaries indexed by this Enclave's reactor indices.
-    pub effects: BTreeMap<ReactorIndex, DirectSummary>,
+    pub effects: BTreeMap<ReactorIndex, EffectSummary>,
 }
 
 impl EnclaveReport {
     /// Copy the available summaries before the owner drops the application.
     pub(crate) fn collect_effects<D: ApplicationDefinition>(
-        read: impl Fn(ReactorIndex) -> Result<DirectSummary, ExecutionError>,
-    ) -> BTreeMap<ReactorIndex, DirectSummary> {
+        read: impl Fn(ReactorIndex) -> Result<EffectSummary, ExecutionError>,
+    ) -> BTreeMap<ReactorIndex, EffectSummary> {
         D::schedule()
             .enclave()
             .reactors()

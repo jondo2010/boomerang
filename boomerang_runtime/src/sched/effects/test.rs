@@ -206,7 +206,7 @@ fn machine_completion_waits_for_deferred_effects_without_an_observer() {
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::Unchanged,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unchanged),
                     commands: &mut [],
                 },
             )
@@ -338,7 +338,7 @@ fn terminal_evidence_retains_known_and_unknown_outcomes_without_an_owner_turn() 
     );
     assert_eq!(
         effects.unfolded_summary(ReactorIndex::new(0)),
-        DirectSummary {
+        EffectSummary {
             commitments: 1,
             failed: false,
             unknown: false

@@ -4,7 +4,7 @@
 //! Rejected operations must preserve both producer ownership and existing reservations.
 use super::*;
 use crate::execution::invocation::{ActualInvocation, InvocationReport};
-use crate::sched::effects::{DirectOutcome, NoDeferred};
+use crate::sched::effects::{NoDeferred, OutputOutcome};
 use crate::storage::scheduler::InlineSchedulerStorage;
 use crate::{
     execution::setup::Prepared,
@@ -86,7 +86,7 @@ fn reserved_timestamp_remains_accounted_until_actual_execution() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut [],
             },
         )

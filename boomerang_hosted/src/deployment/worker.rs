@@ -53,7 +53,7 @@ use boomerang_runtime::{
         timing::Clock,
     },
     sched::{
-        effects::{DirectOutcome, EffectPolicy},
+        effects::{DirectOutcome, EffectPolicy, OutputOutcome},
         lifecycle::DriverRelease,
         machine::{Machine, Terminal},
     },
@@ -64,7 +64,9 @@ use boomerang_runtime::{
     execution::{driver::BatchCallbackOutcome, invocation::Invocation},
     storage::BatchSlot,
 };
-use boomerang_runtime_types::image::{ActionIndex, EnclaveId, ReactionIndex, RouteIndex};
+use boomerang_runtime_types::image::{
+    ActionIndex, EffectContract, EnclaveId, ReactionIndex, RouteIndex,
+};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, OnceLock},
@@ -193,7 +195,7 @@ impl<B: Bindings<()>, P: Executor<B>> SupervisedBindings<'_, B, P> {
     /// Tracks callback activity and retains runtime failures or panic details.
     fn supervise_callback(
         &mut self,
-        external_effect: bool,
+        external_effect: Option<EffectContract>,
         call: impl FnOnce(&mut B, &HostedSignal) -> CallbackOutcome,
     ) -> CallbackOutcome {
         self.activity.enter(WorkerPhase::Callback);
@@ -220,7 +222,7 @@ impl<B: Bindings<()>, P: Executor<B>> SupervisedBindings<'_, B, P> {
                     cause: FailureCause::Panic(panic_message(panic)),
                 });
                 CallbackOutcome {
-                    effect: DirectOutcome::Unknown,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unknown),
                     failed: true,
                 }
             }
@@ -280,7 +282,7 @@ impl<B: Bindings<()>, P: Executor<B>> Bindings<()> for SupervisedBindings<'_, B,
         access: CallbackAccess<'_, ()>,
         machine: &Machine<'_, S, E>,
     ) -> CallbackOutcome {
-        let external_effect = machine.image().enclave().reactions()[selected].external_effect();
+        let external_effect = machine.image().enclave().reactions()[selected].effect_contract();
         self.supervise_callback(external_effect, |inner, _| {
             inner.invoke(selected, access, machine)
         })
@@ -293,7 +295,7 @@ impl<B: Bindings<()>, P: Executor<B>> Bindings<()> for SupervisedBindings<'_, B,
         machine: &Machine<'_, S, E>,
         mut reject: impl FnMut(ExecutionError),
     ) -> CallbackOutcome {
-        let external_effect = machine.image().enclave().reactions()[selected].external_effect();
+        let external_effect = machine.image().enclave().reactions()[selected].effect_contract();
         let enclave = self.enclave;
         self.supervise_callback(external_effect, |inner, signal| {
             inner.stage_result(selected, access, machine, |error| {

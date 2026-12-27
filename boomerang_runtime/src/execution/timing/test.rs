@@ -4,7 +4,7 @@
 //! Callback traces distinguish planned work from the body or handler that actually ran.
 use super::*;
 use crate::execution::invocation::{ActualInvocation, Invocation};
-use crate::sched::effects::DirectOutcome;
+use crate::sched::effects::{DirectOutcome, OutputOutcome};
 use crate::{test_support::images::*, time::*};
 use core::time::Duration;
 /// Scripted test clock with one fixed success or failure result.
@@ -59,7 +59,7 @@ fn deadline_equality_selects_body_and_a_miss_replaces_it() {
                     |reaction, _| {
                         calls.push(reaction);
                         CallbackOutcome {
-                            effect: DirectOutcome::Committed,
+                            effect: OutputOutcome::Direct(DirectOutcome::Committed),
                             failed: false,
                         }
                     },
@@ -69,7 +69,7 @@ fn deadline_equality_selects_body_and_a_miss_replaces_it() {
                 assert!(matches!(
                     result,
                     InvocationResult::Completed {
-                        effect: DirectOutcome::Committed,
+                        effect: OutputOutcome::Direct(DirectOutcome::Committed),
                         ..
                     }
                 ));
@@ -244,7 +244,7 @@ fn logical_execution_omits_clock_and_handler_failure_has_no_fallback() {
                     calls += 1;
                     assert_eq!(r, ReactionIndex::new(1));
                     CallbackOutcome {
-                        effect: DirectOutcome::Committed,
+                        effect: OutputOutcome::Direct(DirectOutcome::Committed),
                         failed: true,
                     }
                 },
@@ -255,7 +255,7 @@ fn logical_execution_omits_clock_and_handler_failure_has_no_fallback() {
                 result,
                 InvocationResult::Completed {
                     actual: ActualInvocation::HandlerFailed(_),
-                    effect: DirectOutcome::Committed
+                    effect: OutputOutcome::Direct(DirectOutcome::Committed)
                 }
             ));
         },
@@ -283,7 +283,7 @@ fn an_on_time_body_has_no_completion_budget_check() {
             |_, _| {
                 after.set(Duration::from_millis(99));
                 CallbackOutcome {
-                    effect: DirectOutcome::Unchanged,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unchanged),
                     failed: false,
                 }
             },
@@ -294,7 +294,7 @@ fn an_on_time_body_has_no_completion_budget_check() {
             result,
             InvocationResult::Completed {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::Unchanged
+                effect: OutputOutcome::Direct(DirectOutcome::Unchanged)
             }
         ));
     });

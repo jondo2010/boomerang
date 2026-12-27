@@ -12,7 +12,8 @@ If it promises physical movement, the same enqueue provides insufficient evidenc
 A Boomerang output port publishes a value to connected reactions.
 A device operation changes state outside the model.
 Declare a reaction that performs such an operation with `#[effect]`.
-Return a `DirectOutcome` to report what happened during that invocation.
+A unit return declares an unsupervised effect. The scheduler enforces physical release without claiming driver acceptance.
+Return a `DirectOutcome` to supervise the operation.
 
 ## Run two device instances
 
@@ -99,3 +100,24 @@ cargo test -p boomerang --test effects failed_effect_stops_before_shutdown_callb
 A direct outcome covers one invocation.
 It gives no guarantee that other reactions, child reactors or devices have finished.
 The live runner rejects requests for a passive output observer before it calls the user initializer.
+
+## Declare the commitment point
+
+Use `#[effect(Application)]` if the device applies the command before the reaction returns.
+Use `QueueAcceptance`, `DmaSubmission` or `RegisterWrite` for the corresponding acceptance event.
+A bare `#[effect]` with a driver result selects `DriverDefined`. Document that event in the driver contract.
+A calculated command alone proves production. It does not prove acceptance.
+
+A deployment registry can specify an exact point with `BindingRegistry::required_commitment`.
+Setup rejects an absent or different point before initialization.
+For example, queue acceptance does not meet a requirement for physical application.
+If the queue accepts a command, report subsequent device failure through a separate fault path.
+
+Handwritten implementations return `InvocationResult`.
+The binding and scheduler share the same `OutputOutcome` report.
+An ordinary reaction returns `OutputOutcome::NotReported`.
+A direct operation returns `OutputOutcome::Direct(result)`, where `result` is a `DirectOutcome`.
+Use `Ok(DirectOutcome::Committed.into())` for a known commitment.
+Use `Ok(().into())` for an ordinary invocation.
+The scheduler retains a returned commitment even if command validation fails.
+A panic before return provides no such proof.

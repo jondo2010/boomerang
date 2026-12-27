@@ -111,8 +111,8 @@ pub struct Signature<'a, R> {
     pub id: &'static str,
     /// The receiver needs exclusive access to reactor state.
     pub mutable: bool,
-    /// The callback reports the outcome of an external operation.
-    pub effect: bool,
+    /// External operation contract, or None for an ordinary callback.
+    pub effect: Option<boomerang_runtime_types::image::EffectContract>,
     /// Lower values execute first among eligible methods. Portable declarations require nonnegative values.
     pub priority: i32,
     /// Mode that enables this method. An empty string permits all modes.
@@ -182,7 +182,7 @@ pub struct Method<R> {
     /// Mode that enables this callback.
     pub(super) mode: &'static str,
     /// Whether the callback has external effects.
-    pub(super) effect: bool,
+    pub(super) effect: Option<boomerang_runtime_types::image::EffectContract>,
     /// Time limit in nanoseconds and response to a missed deadline.
     pub(super) deadline: Option<(u64, DeadlineMiss<&'static str>)>,
     /// Resolved callback for a missed deadline.
@@ -219,7 +219,7 @@ impl<R> Method<R> {
     }
     /// Return whether this method reports an external effect outcome.
     pub fn effect(&self) -> bool {
-        self.effect
+        self.effect.is_some()
     }
     /// Return the enabling mode name, or an empty string for unrestricted execution.
     pub fn mode(&self) -> &'static str {

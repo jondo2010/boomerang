@@ -6,7 +6,7 @@
 
 use super::*;
 use boomerang_runtime::execution::invocation::CallbackOutcome;
-use boomerang_runtime::sched::effects::DirectOutcome as Outcome;
+
 use core::cell::Cell;
 
 /// A command staged by an authored deployment callback.
@@ -23,8 +23,6 @@ pub enum RoutedCommand<'a> {
 struct Commands<F> {
     /// Transfers each command to the generated callback context.
     stage: F,
-    /// Latest direct effect that the callback reported.
-    outcome: Cell<Outcome>,
 }
 
 impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Sink for Commands<F> {
@@ -43,11 +41,6 @@ impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Sink for Commands<F> {
         }
         (self.stage)(RoutedCommand::Stop(delay))
     }
-
-    fn effect(&self, effect: DirectOutcome) -> ReactionResult {
-        self.outcome.set(effect.into());
-        Ok(())
-    }
 }
 
 /// Run a statically selected callback with a lease-backed frame.
@@ -62,23 +55,20 @@ pub fn routed_invoke<Key>(
     let sink = Commands::new(stage);
     let frame = sink.frame(tag, slots);
     let result = state.invoke_reaction(&frame);
-    let result = frame.finish(result);
+    let (report, result) = frame.finish(result);
     if let Err(message) = result {
         reject(boomerang_runtime::error::ExecutionError::Callback(message));
     }
     CallbackOutcome {
         failed: result.is_err(),
-        effect: sink.outcome.get(),
+        effect: report,
     }
 }
 
 impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Commands<F> {
-    /// Starts a submission with no direct effect.
+    /// Starts a command submission.
     fn new(stage: F) -> Self {
-        Self {
-            stage,
-            outcome: Cell::new(Outcome::None),
-        }
+        Self { stage }
     }
 
     /// Binds the current tag and borrowed arguments to this command sink.

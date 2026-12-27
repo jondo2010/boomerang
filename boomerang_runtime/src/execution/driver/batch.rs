@@ -420,7 +420,7 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
                     bindings,
                     selected,
                     ticket.into(),
-                    machine.image().enclave().reactions()[selected].external_effect(),
+                    machine.image().enclave().reactions()[selected].effect_contract(),
                     entered,
                 )
             },

@@ -125,7 +125,7 @@ fn complete_descriptor_with_contract_version_and_macro_abi(
         }],
         reactions: vec![ReactionSlot {
             declaration_position: 0,
-            external_effect: false,
+            external_effect: None,
             id: reaction.clone(),
             reactor: root.clone(),
         }],
@@ -320,9 +320,16 @@ fn descriptor_fingerprint_detects_reordered_reaction_declarations() {
 #[test]
 fn descriptor_fingerprint_changes_with_external_effect_declaration() {
     let mut input = complete_descriptor(InputOrder::Forward);
+    use boomerang_runtime_types::image::{CommitmentPoint, EffectContract};
     let ordinary = input.fingerprint();
-    input.reaction_slots[0].external_effect = true;
-    assert_ne!(ordinary, input.fingerprint());
+    input.reaction_slots[0].external_effect = Some(EffectContract::Unsupervised);
+    let unsupervised = input.fingerprint();
+    input.reaction_slots[0].external_effect =
+        Some(EffectContract::Supervised(CommitmentPoint::RegisterWrite));
+    let supervised = input.fingerprint();
+    assert_ne!(ordinary, unsupervised);
+    assert_ne!(unsupervised, supervised);
+    assert_ne!(ordinary, supervised);
 }
 
 #[test]

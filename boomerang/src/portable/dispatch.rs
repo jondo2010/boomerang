@@ -27,7 +27,7 @@ pub trait Target {
     /// Return the method descriptor for a known index. Return `None` for an unknown index.
     fn method(id: ReactionIndex) -> Option<&'static Method>;
     /// Invoke the selected reaction with the arguments and capabilities in `frame`.
-    fn invoke(&mut self, id: ReactionIndex, frame: &Frame<'_>) -> ReactionResult;
+    fn invoke(&mut self, id: ReactionIndex, frame: &Frame<'_>) -> InvocationResult;
 }
 
 impl Destinations for Method {
@@ -170,14 +170,10 @@ impl<T: Target, const A: usize, const C: usize, const P: usize, V: PayloadSet> B
             }
         }
         let mut pending = boomerang_runtime::execution::context::FixedCommands::<V, C>::default();
-        let mut effect = boomerang_runtime::sched::effects::DirectOutcome::None;
-        let result = {
+        let (effect, result) = {
             let sink = BoundCommands {
                 routes: method,
-                writer: pending.writer(
-                    machine.image().enclave().reactions()[id].mode_effect(),
-                    &mut effect,
-                ),
+                writer: pending.writer(machine.image().enclave().reactions()[id].mode_effect()),
             };
             let frame = Frame {
                 slots,

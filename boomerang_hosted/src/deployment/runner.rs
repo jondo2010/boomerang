@@ -46,7 +46,7 @@ use boomerang_runtime::{
         ingress::{IngressBinding, IngressGate},
         setup::ExecutionProfile,
     },
-    sched::{effects::DirectSummary, routes::RouteBinding},
+    sched::{effects::EffectSummary, routes::RouteBinding},
     time::ExecutionEpoch,
 };
 use boomerang_runtime_types::image::{
@@ -608,7 +608,7 @@ impl DeploymentRunner {
             .map(|key| {
                 (
                     key,
-                    DirectSummary {
+                    EffectSummary {
                         commitments: 0,
                         failed: false,
                         unknown: false,

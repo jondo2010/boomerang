@@ -137,9 +137,9 @@ fn storage_domains_require_exact_shape() {
     ));
 }
 
-/// Verifies that deferred submissions require a declared external effect.
+/// Verifies that deferred submissions require a supervised external effect.
 #[test]
-fn deferred_submissions_require_a_declared_external_effect() {
+fn deferred_submissions_require_a_supervised_external_effect() {
     let base = local();
     let policies = [ReactionPolicyImage {
         deferred_operations: 1,
@@ -154,8 +154,61 @@ fn deferred_submissions_require_a_declared_external_effect() {
         },
         ..*base.local()
     };
-    let view = LocalScheduleView::new(base.enclave().reborrow(), local_image).unwrap();
-    assert!(
-        matches!(Prepared::new(view,ExecutionProfile{physical_mapping:true,..profile()},&Bindings,true),Err(SetupError::Policy{reaction}) if reaction==ReactionIndex::new(0))
-    );
+    for contract in [None, Some(EffectContract::Unsupervised)] {
+        let reactions = [REACTIONS[0].clone().with_effect_contract(contract)];
+        let image = EnclaveImageView::new(EnclaveImage {
+            reactions: TinyMapRef::from_slice(&reactions),
+            ..IMAGE.clone()
+        })
+        .unwrap();
+        let view = LocalScheduleView::new(image, local_image).unwrap();
+        let profile = ExecutionProfile {
+            physical_mapping: true,
+            ..profile()
+        };
+        assert!(matches!(Prepared::new(view, profile, &Bindings, true),
+            Err(SetupError::Policy { reaction }) if reaction == ReactionIndex::new(0)));
+    }
+}
+
+#[test]
+fn response_requires_the_declared_commitment_point() {
+    struct Device;
+    impl BindingRegistry for Device {
+        fn kind(&self, slot: BindingSlotIndex) -> Option<BindingKind> {
+            Bindings.kind(slot)
+        }
+        fn required_commitment(&self, _: BindingSlotIndex) -> Option<CommitmentPoint> {
+            Some(CommitmentPoint::Application)
+        }
+    }
+    let profile = ExecutionProfile {
+        physical_mapping: true,
+        ..profile()
+    };
+    for contract in [
+        None,
+        Some(EffectContract::Unsupervised),
+        Some(EffectContract::Supervised(CommitmentPoint::DriverDefined)),
+        Some(EffectContract::Supervised(CommitmentPoint::QueueAcceptance)),
+        Some(EffectContract::Supervised(CommitmentPoint::Application)),
+    ] {
+        let reactions = [REACTIONS[0].clone().with_effect_contract(contract)];
+        let image = EnclaveImageView::new(EnclaveImage {
+            reactions: TinyMapRef::from_slice(&reactions),
+            ..IMAGE.clone()
+        })
+        .unwrap();
+        let result = Prepared::new(
+            LocalScheduleView::new(image, LOCAL).unwrap(),
+            profile,
+            &Device,
+            false,
+        );
+        if contract == Some(EffectContract::Supervised(CommitmentPoint::Application)) {
+            assert!(result.is_ok());
+        } else {
+            assert!(matches!(result, Err(SetupError::Binding { .. })));
+        }
+    }
 }

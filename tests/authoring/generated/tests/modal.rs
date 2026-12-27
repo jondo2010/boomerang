@@ -30,9 +30,9 @@ impl rx::Describe for Manual {
 }
 
 impl rx::ReactorImplementation for Manual {
-    fn invoke(&mut self, id: &str, _: &rx::Frame<'_>) -> rx::ReactionResult {
+    fn invoke(&mut self, id: &str, _: &rx::Frame<'_>) -> rx::InvocationResult {
         self.0.push(id.to_owned());
-        Ok(())
+        Ok(().into())
     }
 }
 

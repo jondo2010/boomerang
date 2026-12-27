@@ -150,7 +150,9 @@ Computational finality means that no remaining work can affect the selected scop
 The compiler supplies the affected-reactor sets. A completion query reads existing evidence without closing input admission.
 Completion also requires resolution of applicable [external effects](../boomerang_runtime/src/sched/effects/mod.rs).
 For example, publishing a port value does not prove that a device accepted a command.
-A binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
+Both supervised and unsupervised effects require physical release.
+An unsupervised callback reports its return explicitly. Completion makes no claim about delivery and records no commitment for it.
+A supervised binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
 
 ## Cosimulation architecture
 

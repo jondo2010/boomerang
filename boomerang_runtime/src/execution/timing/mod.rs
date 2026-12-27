@@ -26,7 +26,7 @@ use super::{
 use crate::{
     error::ExecutionError,
     execution::invocation::{ActualInvocation, Invocation},
-    sched::effects::DirectOutcome,
+    sched::effects::OutputOutcome,
     time::{ClockSample, ExecutionEpoch},
 };
 use boomerang_runtime_types::image::*;
@@ -93,7 +93,7 @@ pub enum InvocationResult {
         /// Actual callback or skip classification.
         actual: ActualInvocation,
         /// Known driver result, including commitments before callback failure.
-        effect: DirectOutcome,
+        effect: OutputOutcome,
     },
 }
 
@@ -163,7 +163,7 @@ pub(crate) fn invoke_at(
                 DeadlineMissImage::Skip => {
                     return Ok(InvocationResult::Completed {
                         actual: ActualInvocation::Skipped,
-                        effect: DirectOutcome::None,
+                        effect: OutputOutcome::NotReported,
                     })
                 }
                 DeadlineMissImage::ExecuteLate if profile.allow_execute_late => {}

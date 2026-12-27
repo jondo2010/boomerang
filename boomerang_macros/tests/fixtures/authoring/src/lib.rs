@@ -64,7 +64,7 @@ struct BadEffect;
 #[rx::reactions]
 impl BadEffect {
     #[reaction]
-    #[effect]
+    #[effect(QueueAcceptance)]
     fn incomplete(&self) {}
 }
 

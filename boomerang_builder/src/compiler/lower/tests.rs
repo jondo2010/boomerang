@@ -128,7 +128,11 @@ fn descriptor_with_external_effects(
             .enumerate()
             .map(|(position, reaction)| ReactionSlot {
                 declaration_position: u32::try_from(position).unwrap(),
-                external_effect,
+                external_effect: external_effect.then_some(
+                    boomerang_runtime_types::image::EffectContract::Supervised(
+                        boomerang_runtime_types::image::CommitmentPoint::DriverDefined,
+                    ),
+                ),
                 id: ReactionSlotId::new(format!("{root}/{reaction}")).unwrap(),
                 reactor: reactor.clone(),
             })

@@ -61,6 +61,11 @@ pub struct ExecutionProfile {
 /// The checked image declares each required slot and kind.
 /// This query confirms their presence without initializing application state or invoking callbacks.
 pub trait BindingRegistry {
+    /// Return the exact acceptance event required by the deployment for this callback.
+    fn required_commitment(&self, _slot: BindingSlotIndex) -> Option<CommitmentPoint> {
+        None
+    }
+
     /// Returns payload-type evidence and the paired endpoint before initialization.
     fn route(&self, _route: RouteIndex) -> Option<crate::sched::routes::RouteBinding<'_>> {
         None
@@ -110,6 +115,14 @@ impl<'i> Prepared<'i> {
             }
         }
         for (reaction, policy) in image.local().reactions.iter() {
+            let row = &image.enclave().reactions()[reaction];
+            let slot = row.binding();
+            if bindings
+                .required_commitment(slot)
+                .is_some_and(|required| row.commitment() != Some(required))
+            {
+                return Err(SetupError::Binding { slot });
+            }
             if image
                 .enclave()
                 .reaction_actions(reaction)
@@ -142,9 +155,7 @@ impl<'i> Prepared<'i> {
                     capability: "deferred effects",
                 });
             }
-            if policy.deferred_operations > 0
-                && !image.enclave().reactions()[reaction].external_effect()
-            {
+            if policy.deferred_operations > 0 && row.commitment().is_none() {
                 return Err(SetupError::Policy { reaction });
             }
         }

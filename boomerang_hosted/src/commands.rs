@@ -1,6 +1,6 @@
 //! Reusable provisional payload storage for one live callback lane.
 use boomerang_runtime::execution::context::{CommandSlots, StagedCommand, Submission};
-use boomerang_runtime::sched::effects::DirectOutcome;
+
 use boomerang_runtime_types::image::ModeEffectImage;
 use std::{cell::Cell, collections::TryReserveError};
 
@@ -25,10 +25,9 @@ impl<V> CommandRows<V> {
         &'a mut self,
         limit: usize,
         mode: Option<ModeEffectImage>,
-        effect: &'a mut DirectOutcome,
-    ) -> Submission<'a, impl CommandSlots<Value = V> + 'a> {
+    ) -> Submission<impl CommandSlots<Value = V> + 'a> {
         self.clear();
-        Submission::new(Rows(Cell::from_mut(&mut self.0)), limit, mode, effect)
+        Submission::new(Rows(Cell::from_mut(&mut self.0)), limit, mode)
     }
 
     /// Borrow the result exclusively after the worker returns.

@@ -12,7 +12,7 @@
 //! Rejected journal entries remain caller-owned, including their payload release obligations.
 //!
 //! Logical commands differ from external device outcomes.
-//! [`CallbackOutcome`](crate::execution::invocation::CallbackOutcome) reports the actual callback and its direct outcome; it does not perform physical rollback.
+//! [`CallbackOutcome`](crate::execution::invocation::CallbackOutcome) reports the callback result and its output report. It cannot reverse a physical operation.
 //! The machine retains known device outcomes even when subsequent command validation fails.
 //!
 //! A ticket represents one selected reaction of a reactor instance at one logical tag.
@@ -21,7 +21,7 @@
 //! An external device call remains a binding operation with separately reported commitment evidence.
 
 use crate::{
-    sched::effects::DirectOutcome,
+    sched::effects::{DirectOutcome, OutputOutcome},
     storage::{BatchSlot, PayloadHandle},
     time::{ExecutionEpoch, Tag},
 };
@@ -30,19 +30,25 @@ use core::time::Duration;
 
 /// Classifies an actual callback return before command-journal access or adapter bookkeeping.
 ///
-/// `external_effect` identifies a selected callback whose contract requires a known direct outcome.
-/// Both the shared driver and native panic-supervision wrapper use this classification at outcome handoff.
+/// Both the shared driver and native panic-supervision wrapper check the selected callback's contract.
 pub fn callback_failure(
     outcome: &CallbackOutcome,
-    external_effect: bool,
+    contract: Option<EffectContract>,
 ) -> Option<crate::error::ExecutionError> {
     use crate::error::ExecutionError;
-    match outcome.effect {
-        DirectOutcome::Failed | DirectOutcome::Unknown => Some(ExecutionError::Effect),
-        DirectOutcome::None if external_effect => Some(ExecutionError::Effect),
-        _ if outcome.failed => Some(ExecutionError::Invocation),
-        _ => None,
+    match (contract, outcome.effect) {
+        (_, OutputOutcome::Direct(DirectOutcome::Failed | DirectOutcome::Unknown)) => {
+            return Some(ExecutionError::Effect);
+        }
+        (None, OutputOutcome::NotReported)
+        | (Some(EffectContract::Unsupervised), OutputOutcome::Unsupervised)
+        | (Some(EffectContract::Supervised(_)), OutputOutcome::Direct(_)) => {}
+        (Some(_), OutputOutcome::NotReported | OutputOutcome::Unsupervised) => {
+            return Some(ExecutionError::Effect);
+        }
+        _ => return Some(ExecutionError::Invocation),
     }
+    outcome.failed.then_some(ExecutionError::Invocation)
 }
 
 /// What actually occurred after the driver selected start behavior for a ticket.
@@ -191,7 +197,7 @@ pub struct InvocationReport<'a> {
     /// Actual body, replacement handler, failure, or skip; a skip attempts no callback.
     pub actual: ActualInvocation,
     /// Result at the declared physical commitment boundary.
-    pub effect: DirectOutcome,
+    pub effect: OutputOutcome,
     /// Staged commands. A successful transfer empties each occupied slot.
     pub commands: &'a mut [Option<Command>],
 }
@@ -272,8 +278,8 @@ pub struct Returned<P> {
     pub invocation: Invocation<P>,
     /// Body, replacement, failure, or cancellation that actually occurred.
     pub actual: ActualInvocation,
-    /// Known direct device outcome, independent of logical command acceptance.
-    pub effect: DirectOutcome,
+    /// Output report, independent of logical command acceptance.
+    pub effect: OutputOutcome,
     /// Adapter or callback-entry error reported with the actual outcome.
     pub error: Option<crate::error::ExecutionError>,
 }
@@ -320,7 +326,7 @@ pub enum ImportStatus {
 #[derive(Clone, Copy, Debug)]
 pub struct CallbackOutcome {
     /// Result at the driver's declared commitment boundary.
-    pub effect: DirectOutcome,
+    pub effect: OutputOutcome,
     /// The callback failed after the reported physical outcome.
     pub failed: bool,
 }
@@ -335,7 +341,7 @@ impl CallbackOutcome {
     /// Reports an ordinary successful unit-returning body.
     pub const fn unit() -> Self {
         Self {
-            effect: DirectOutcome::None,
+            effect: OutputOutcome::NotReported,
             failed: false,
         }
     }

@@ -13,7 +13,11 @@ use boomerang_runtime::{
         failure::FailureSignal,
         invocation::{CallbackOutcome, Command},
     },
-    sched::{effects::DirectOutcome, lifecycle::StopRequest, machine::Terminal},
+    sched::{
+        effects::{DirectOutcome, OutputOutcome},
+        lifecycle::StopRequest,
+        machine::Terminal,
+    },
     time::Tag,
 };
 use boomerang_runtime_types::image::*;
@@ -89,18 +93,22 @@ fn callback_returns_to_its_journal_without_lifecycle_access() {
         let (journal, imported) = mpsc::channel();
         let mut runner = DeploymentRunner::new(opts);
         runner
-            .add::<Definition<0>>(images::profile(), clock(), move |_| {
-                let mut body = Body::new(move || {
-                    entered.send(()).unwrap();
-                    held_callback.wait();
-                    CallbackOutcome {
-                        effect: DirectOutcome::Committed,
-                        failed: false,
-                    }
-                });
-                body.report_hold = Some((journal, held_journal));
-                Ok(body)
-            })
+            .add::<crate::test_support::DriverDefinition>(
+                crate::test_support::driver_profile(),
+                clock(),
+                move |_| {
+                    let mut body = Body::new(move || {
+                        entered.send(()).unwrap();
+                        held_callback.wait();
+                        CallbackOutcome {
+                            effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                            failed: false,
+                        }
+                    });
+                    body.report_hold = Some((journal, held_journal));
+                    Ok(body)
+                },
+            )
             .unwrap();
         let (control, mut execution) = launch(runner);
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -516,14 +524,22 @@ fn ordinary_gate_work_completes_while_lifecycle_control_is_held() {
 fn completed_commitment_survives_a_later_peer_failure() {
     let fail = Arc::new(Barrier::new(2));
     let held = fail.clone();
+    let (sent, committed) = mpsc::channel();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     runner
-        .add::<Definition<0>>(images::profile(), clock(), |_| {
-            Ok(Body::new(|| CallbackOutcome {
-                effect: DirectOutcome::Committed,
-                failed: false,
-            }))
-        })
+        .add::<crate::test_support::DriverDefinition>(
+            crate::test_support::driver_profile(),
+            clock(),
+            move |_| {
+                Ok(Body::new(move || {
+                    sent.send(()).unwrap();
+                    CallbackOutcome {
+                        effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                        failed: false,
+                    }
+                }))
+            },
+        )
         .unwrap();
     runner
         .add::<Definition<1>>(images::profile(), clock(), move |_| {
@@ -534,6 +550,8 @@ fn completed_commitment_survives_a_later_peer_failure() {
         })
         .unwrap();
     let (_control, mut execution) = launch(runner);
+    // A physical release wait can also precede the callback.
+    committed.recv_timeout(Duration::from_secs(5)).unwrap();
     wait_phase(
         &execution.observer(),
         EnclaveId::new("first"),

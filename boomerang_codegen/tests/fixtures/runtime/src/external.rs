@@ -33,7 +33,7 @@ pub fn reaction_External_2fdevice<V, const N: usize>(
 ) -> CallbackOutcome {
     let effect = crate::physical_effect(ctx.get_tag());
     CallbackOutcome {
-        effect,
+        effect: effect.into(),
         failed: ctx.failed(),
     }
 }

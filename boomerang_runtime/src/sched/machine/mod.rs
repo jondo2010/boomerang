@@ -41,7 +41,8 @@ use crate::{
         setup::Prepared,
     },
     sched::effects::{
-        DeferredOutcome, DirectOutcome, DirectSummary, EffectPolicy, EffectReservation, EffectStep,
+        DeferredOutcome, DirectOutcome, EffectPolicy, EffectReservation, EffectStep, EffectSummary,
+        OutputOutcome,
     },
     storage::{
         scheduler::{CommandJournal, EventQueue, SchedulerStorage},
@@ -640,11 +641,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     ///
     /// The projection exposes known commitments before another owner turn without double counting folded records.
     /// It does not establish computational finality or expand the reactor's direct-effect boundary.
-    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<DirectSummary, ExecutionError> {
+    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<EffectSummary, ExecutionError> {
         let rows = self.storage.reactor_values();
         let row = rows.get(reactor).ok_or(ExecutionError::StaleIdentity)?;
         let pending = self.effects.unfolded_summary(reactor);
-        Ok(DirectSummary {
+        Ok(EffectSummary {
             commitments: row
                 .commitments
                 .checked_add(pending.commitments)
@@ -768,7 +769,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             .record_return(Returned {
                 invocation,
                 actual: ActualInvocation::Skipped,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 error: None,
             })
             .map_err(|rejected| rejected.error)?;

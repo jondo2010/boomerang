@@ -163,7 +163,7 @@ fn compiled() -> (
                 declaration_position: u32::try_from(position).unwrap(),
                 id: ReactionSlotId::new(std::format!("Node/{name}")).unwrap(),
                 reactor: reactor.clone(),
-                external_effect: false,
+                external_effect: None,
             })
             .collect(),
         vec![],

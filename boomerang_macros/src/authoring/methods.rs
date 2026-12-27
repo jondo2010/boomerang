@@ -1,7 +1,7 @@
 //! Emit the two consumers from a single validated syntax model.
 use super::{
     api,
-    syntax::{Binding, OnMiss, Reaction},
+    syntax::{Binding, Effect, OnMiss, Reaction},
     validate,
 };
 use proc_macro2::TokenStream;
@@ -96,18 +96,18 @@ pub(crate) fn expand(
         #(
             impl #imp #api::InvokeReaction<#keys> for #state #bounds {
                 #[inline(always)]
-                fn invoke_reaction(&mut self, frame: &#api::Frame<'_>) -> #api::ReactionResult {
+                fn invoke_reaction(&mut self, frame: &#api::Frame<'_>) -> #api::InvocationResult {
                     #bodies
                 }
             }
         )*
         impl #imp #api::ReactorImplementation for #state #bounds {
-            fn invoke(&mut self, id: &str, frame: &#api::Frame<'_>) -> #api::ReactionResult {
+            fn invoke(&mut self, id: &str, frame: &#api::Frame<'_>) -> #api::InvocationResult {
                 const NAMES: &[&str] = &[#(stringify!(#names)),*];
                 let index = NAMES.iter().position(|name| *name == id).ok_or("unknown callback")?;
                 <Self as #api::ReactorImplementation>::invoke_index(self, index, frame)
             }
-            fn invoke_index(&mut self, index: usize, frame: &#api::Frame<'_>) -> #api::ReactionResult {
+            fn invoke_index(&mut self, index: usize, frame: &#api::Frame<'_>) -> #api::InvocationResult {
                 match index {
                     #(#indices => <Self as #api::InvokeReaction<#keys>>::invoke_reaction(self, frame),)*
                     _ => ::core::result::Result::Err("unknown callback"),
@@ -164,20 +164,31 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         );
         invoke.push(quote!(<#ty as #api::Param>::get(frame,#index)?));
     }
+    let point = match effect {
+        Some(Effect::Unsupervised) => {
+            quote!(::core::option::Option::Some(#api::EffectContract::Unsupervised))
+        }
+        Some(Effect::Supervised(name)) => {
+            quote!(::core::option::Option::Some(#api::EffectContract::Supervised(#api::CommitmentPoint::#name)))
+        }
+        None => quote!(::core::option::Option::None),
+    };
     let signature = quote!(#api::Signature{
-        id:stringify!(#id),effect:#effect,priority:#priority,mode:#mode,mutable:#mutable,
+        id:stringify!(#id),effect:#point,priority:#priority,mode:#mode,mutable:#mutable,
         deadline:#deadline,triggers:&[#(#triggers),*],args:&[#(#args),*],
     });
     let call = quote!(self.#id(#(#invoke),*));
-    let result = if *effect {
-        quote!(frame.effect(#api::EffectReturn::effect(#call)))
-    } else {
-        quote!(#api::ReactionReturn::outcome(#call))
+    let result = match effect {
+        Some(Effect::Unsupervised) => quote!({
+            #call;
+            ::core::result::Result::Ok(#api::OutputOutcome::Unsupervised)
+        }),
+        Some(Effect::Supervised(_)) => {
+            quote!(::core::result::Result::Ok(#api::OutputOutcome::from(#api::EffectReturn::effect(#call))))
+        }
+        None => quote!(#api::ReactionReturn::outcome(#call).map(#api::OutputOutcome::from)),
     };
-    (
-        signature,
-        quote! {frame.validate(&[#(#args),*])?;frame.finish(#result)},
-    )
+    (signature, quote! {frame.validate(&[#(#args),*])?;#result})
 }
 /// Quote a resource path as a string literal for the generated signature.
 fn literal(path: &super::path::ResourcePath) -> TokenStream {

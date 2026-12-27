@@ -24,7 +24,7 @@ pub fn reaction_DeadlineNode_2fbody<V, const N: usize>(
         boomerang_runtime::sched::effects::DirectOutcome::Committed
     };
     CallbackOutcome {
-        effect,
+        effect: effect.into(),
         failed: ctx.failed(),
     }
 }
@@ -38,7 +38,7 @@ pub fn reaction_DeadlineNode_2fhandler<V, const N: usize>(
         boomerang_runtime::sched::effects::DirectOutcome::Committed
     };
     CallbackOutcome {
-        effect,
+        effect: effect.into(),
         failed: ctx.failed(),
     }
 }

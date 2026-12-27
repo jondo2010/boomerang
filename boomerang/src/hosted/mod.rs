@@ -45,7 +45,7 @@ trait InstanceState {
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
         info: Info,
-    ) -> ReactionResult;
+    ) -> Result<(OutputOutcome, ReactionResult), Error>;
     /// Transfers ownership of the concrete state for downcasting.
     fn into_state(self: Box<Self>) -> Box<dyn Any>;
     /// Borrows the concrete state for inspection.
@@ -58,8 +58,8 @@ impl<I: ReactorImplementation> InstanceState for I {
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
         info: Info,
-    ) -> ReactionResult {
-        method.call_with(self, values, sink, info)
+    ) -> Result<(OutputOutcome, ReactionResult), Error> {
+        plan::invoke_bound(method, self, values, sink, info)
     }
     fn into_state(self: Box<Self>) -> Box<dyn Any> {
         self

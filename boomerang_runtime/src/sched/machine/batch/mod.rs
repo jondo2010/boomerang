@@ -545,7 +545,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         slot: BatchSlot,
         active: Active,
         actual: ActualInvocation,
-        effect: DirectOutcome,
+        effect: OutputOutcome,
         error: Option<ExecutionError>,
         permits: E::Permits,
     ) {
@@ -672,7 +672,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         slot: BatchSlot,
         permits: E::Permits,
         actual: ActualInvocation,
-        effect: DirectOutcome,
+        effect: OutputOutcome,
         commands: ResultCommands<'_>,
         failure: impl FnOnce() -> Option<ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -693,7 +693,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             slot,
             active,
             ActualInvocation::Skipped,
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             None,
             permits,
         );

@@ -44,7 +44,7 @@ macro_rules! invalid {
         impl Describe for $state {
             type Declaration=Self;
             fn describe<T>(emit:impl FnOnce(&[Signature<'_>])->T)->T{
-                emit(&[Signature{id:"read",mutable:false,priority:0,effect:false,mode:"",deadline:None,
+                emit(&[Signature{id:"read",mutable:false,priority:0,effect:None,mode:"",deadline:None,
                     triggers:&[$($trigger),*],args:&[$($arg),*]}])
             }
         }
@@ -232,10 +232,6 @@ impl Sink for Journal {
         self.0.borrow_mut().push(format!("{path}={v}"));
         Ok(())
     }
-    fn effect(&self, outcome: DirectOutcome) -> ReactionResult {
-        self.0.borrow_mut().push(format!("{outcome:?}"));
-        Ok(())
-    }
     fn command(&self, role: Role, path: &str, delay: u64, value: &mut dyn Any) -> ReactionResult {
         let mut log = self.0.borrow_mut();
         if role == Role::Schedule {
@@ -286,22 +282,23 @@ fn signatures() -> Result<(), String> {
     let plan = build::<Rename>(&())?;
     assert_eq!(plan.methods[0].args(), plan.methods[1].args());
     for m in &plan.methods[..2] {
-        m.call(&mut Rename, &[("input", &23u32)], &sink)?;
+        m.call(&mut Rename, &[("input", &23u32)], &sink)?.1?;
     }
     assert_eq!(sink.0.take(), ["output=23", "output=23"]);
     assert_eq!(
         plan.methods[2].call(&mut Rename, &[], &sink),
-        Err("application error")
+        Ok((OutputOutcome::NotReported, Err("application error")))
     );
     let mut observer = Observe::default();
     for m in build::<Observe>(&())?.methods {
         assert_eq!(m.triggers(), ["left", "right"]);
-        m.call(&mut observer, &[("left", &None::<u32>)], &sink)?;
+        m.call(&mut observer, &[("left", &None::<u32>)], &sink)?.1?;
         m.call(
             &mut observer,
             &[("left", &Some(1u32)), ("right", &Some(2u32))],
             &sink,
-        )?;
+        )?
+        .1?;
     }
     let expected = [(Some(None), None), (Some(Some(1)), Some(Some(2)))];
     assert_eq!(observer.0, expected.repeat(2));
@@ -324,7 +321,7 @@ fn commands_and_handlers() -> Result<(), String> {
     let m = &plan.methods;
     assert_eq!(
         m[0].call(&mut Controller, &[("again", &Ticket(1))], &sink),
-        Err("full")
+        Ok((OutputOutcome::NotReported, Err("full")))
     );
     assert_eq!(
         sink.0.take(),
@@ -341,15 +338,15 @@ fn commands_and_handlers() -> Result<(), String> {
         m[1].args().iter().map(|x| x.1).collect::<Vec<_>>(),
         [Role::Tag, Role::Clock, Role::Bank, Role::Deadline]
     );
-    m[1].call_with(&mut Controller, &[], &sink, info)?;
-    h.call_with(&mut Controller, &[], &sink, info)?;
-    for method in &m[2..] {
-        method.call(&mut Controller, &[], &sink)?;
-    }
+    m[1].call_with(&mut Controller, &[], &sink, info)?.1?;
     assert_eq!(
-        sink.0.take(),
-        ["output=0", "Failed", "Resetactive", "Historyidle"]
+        h.call_with(&mut Controller, &[], &sink, info)?,
+        (OutputOutcome::Direct(DirectOutcome::Failed), Ok(()))
     );
+    for method in &m[2..] {
+        method.call(&mut Controller, &[], &sink)?.1?;
+    }
+    assert_eq!(sink.0.take(), ["output=0", "Resetactive", "Historyidle"]);
 
     Ok(())
 }
@@ -378,8 +375,8 @@ fn configured_implementations_share_only_public_ports() -> Result<(), String> {
         a.methods[0].call(&mut second, values, &sink),
         Err("wrong implementation")
     );
-    a.methods[0].call(&mut first, values, &sink)?;
-    b.methods[0].call(&mut second, values, &sink)?;
+    a.methods[0].call(&mut first, values, &sink)?.1?;
+    b.methods[0].call(&mut second, values, &sink)?.1?;
     assert_eq!(sink.0.take(), ["output=2", "output=3"]);
     Ok(())
 }
@@ -455,14 +452,17 @@ fn handwritten_callback_cannot_clear_an_ignored_failure() {
         }
     }
     impl ReactorImplementation for Manual {
-        fn invoke(&mut self, _: &str, frame: &Frame<'_>) -> ReactionResult {
+        fn invoke(&mut self, _: &str, frame: &Frame<'_>) -> InvocationResult {
             let _ = frame.retain(Err("command capacity exceeded"));
-            Ok(())
+            Ok(DirectOutcome::Committed.into())
         }
     }
     let plan = build::<Manual>(&()).unwrap();
     assert_eq!(
         plan.methods[2].call(&mut Manual, &[], &Journal::default()),
-        Err("command capacity exceeded")
+        Ok((
+            OutputOutcome::Direct(DirectOutcome::Committed),
+            Err("command capacity exceeded")
+        ))
     );
 }

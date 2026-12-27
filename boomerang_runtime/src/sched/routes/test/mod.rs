@@ -9,7 +9,7 @@ use crate::{
     },
     sched::{
         admission::{AdmissionExt, AdmissionGate},
-        effects::{DirectOutcome, NoDeferred},
+        effects::{NoDeferred, OutputOutcome},
         machine::{Machine, Terminal, Transition},
     },
     storage::{
@@ -56,7 +56,7 @@ impl<const N: usize> IngressBinding<u32> for Values<N> {
 fn body(commands: &mut [Option<Command>]) -> InvocationReport<'_> {
     InvocationReport {
         actual: ActualInvocation::Body,
-        effect: DirectOutcome::None,
+        effect: OutputOutcome::NotReported,
         commands,
     }
 }

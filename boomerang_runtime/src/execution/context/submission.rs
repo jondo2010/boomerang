@@ -1,6 +1,6 @@
 //! Append-only callback storage. Each reservation index is its issue position.
 use super::*;
-use crate::sched::{effects::DirectOutcome, lifecycle::StopRequest};
+use crate::sched::lifecycle::StopRequest;
 use core::cell::Cell;
 
 /// Submission errors use static messages so fixed storage needs no allocator.
@@ -18,37 +18,23 @@ pub trait CommandSlots {
 }
 
 /// Runtime command authority for one callback. Conversion can submit nested commands.
-pub struct Submission<'a, S> {
+pub struct Submission<S> {
     /// Storage for the current invocation.
     slots: S,
     /// Number of additional commands the declared limit permits.
     remaining: Cell<usize>,
     /// Only this compiled transition can change the active mode.
     mode: Option<ModeEffectImage>,
-    /// The owner retains this report if the callback unwinds.
-    effect: &'a Cell<DirectOutcome>,
 }
 
-impl<'a, S: CommandSlots> Submission<'a, S> {
+impl<S: CommandSlots> Submission<S> {
     /// Bind fresh storage to the declared limit and mode effect.
-    pub fn new(
-        slots: S,
-        limit: usize,
-        mode: Option<ModeEffectImage>,
-        effect: &'a mut DirectOutcome,
-    ) -> Self {
-        *effect = DirectOutcome::None;
+    pub fn new(slots: S, limit: usize, mode: Option<ModeEffectImage>) -> Self {
         Self {
             slots,
             remaining: Cell::new(limit),
             mode,
-            effect: Cell::from_mut(effect),
         }
-    }
-
-    /// Record a direct effect independently of command acceptance.
-    pub fn record_effect(&self, effect: DirectOutcome) {
-        self.effect.set(effect);
     }
 
     /// Reserve an issue position before conversion can trigger a nested submission.
@@ -126,8 +112,7 @@ impl<V, const N: usize> FixedCommands<V, N> {
     pub fn writer<'a>(
         &'a mut self,
         mode: Option<ModeEffectImage>,
-        effect: &'a mut DirectOutcome,
-    ) -> Submission<'a, impl CommandSlots<Value = V> + 'a> {
+    ) -> Submission<impl CommandSlots<Value = V> + 'a> {
         for row in &mut self.rows[..self.len] {
             *row = None;
         }
@@ -139,7 +124,6 @@ impl<V, const N: usize> FixedCommands<V, N> {
             },
             N,
             mode,
-            effect,
         )
     }
 

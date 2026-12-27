@@ -84,7 +84,8 @@ The receiver does not schedule a second timer.
 
 Printing changes the outside world.
 The `#[effect]` annotation declares this operation.
-The receiver reports a committed effect after it prints the value.
+The receiver returns `DirectOutcome::Committed` after it prints the value.
+A bare `#[effect]` method that returns `()` opts out of delivery confirmation. Both forms require physical pacing.
 See [external output outcomes](output-outcomes.md) for operations that can fail.
 
 ## Connect the instances

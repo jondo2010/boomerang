@@ -13,7 +13,7 @@ use crate::{
     },
     sched::{
         admission::{AdmissionExt, AdmissionGate, NativeInput, Reservation},
-        effects::{DirectSummary, NoDeferred},
+        effects::{EffectSummary, NoDeferred},
         lifecycle::{IdlePolicy, StopRequest},
         machine::Machine,
     },
@@ -357,7 +357,7 @@ where
     }
 
     /// Read retained direct-effect evidence for one reactor.
-    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<DirectSummary, ExecutionError> {
+    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<EffectSummary, ExecutionError> {
         self.machine.direct_effects(reactor)
     }
 

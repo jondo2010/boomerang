@@ -136,7 +136,7 @@ fn graceful_drain_processes_acknowledgments_then_requires_driver_release() {
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::Unchanged,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unchanged),
                     commands: &mut [],
                 },
             )
@@ -286,7 +286,7 @@ fn graceful_stop_drains_input_accepted_before_its_boundary() {
                         ticket,
                         crate::execution::invocation::InvocationReport {
                             actual: crate::execution::invocation::ActualInvocation::Body,
-                            effect: DirectOutcome::None,
+                            effect: OutputOutcome::NotReported,
                             commands: &mut [],
                         },
                     )
@@ -373,7 +373,7 @@ fn rejected_callback_report_does_not_prevent_payload_cleanup() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut [Some(Command::Schedule {
                     action: boomerang_runtime_types::image::ActionIndex::new(9),
                     delay: core::time::Duration::ZERO,
@@ -444,7 +444,7 @@ fn delegated_authored_stop_yields_before_a_later_journal_command_dispatches() {
                     ticket,
                     InvocationReport {
                         actual: ActualInvocation::Body,
-                        effect: DirectOutcome::None,
+                        effect: OutputOutcome::NotReported,
                         commands: &mut commands,
                     },
                 )

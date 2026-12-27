@@ -47,7 +47,8 @@ pub(super) fn render(
 ) -> anyhow::Result<Arguments> {
     let image = context.image;
     let staged = &context.staged;
-    let external_effect = image.reactions()[reaction].external_effect();
+    let external_effect =
+        crate::render::image::effect_contract(image.reactions()[reaction].effect_contract());
     let mut result = Arguments::default();
     for (position, arg) in tinymap::TinyMapRef::from_slice(image.callback_arguments())[reaction]
         .iter()

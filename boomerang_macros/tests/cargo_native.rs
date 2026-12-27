@@ -75,7 +75,10 @@ fn authoring_preserves_aliases_and_rejects_invalid_signatures() {
     for (feature, diagnostic) in [
         ("unrelated-type", "Param"),
         ("bad-return", "ReactionReturn"),
-        ("bad-effect", "EffectReturn"),
+        (
+            "bad-effect",
+            "a named commitment point requires a driver outcome",
+        ),
         ("escape", "escapes"),
         ("transfer", "Send"),
         ("conflicting", "conflicting bindings"),

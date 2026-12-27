@@ -27,22 +27,25 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     pub(super) fn record_direct_outcome(
         &mut self,
         actual: ReactionIndex,
-        outcome: DirectOutcome,
+        outcome: OutputOutcome,
         skipped: bool,
     ) -> Result<bool, ExecutionError> {
         let reaction = &self.prepared.image().enclave().reactions()[actual];
         let mut parts = self.storage.parts();
         let state = &mut parts.reactors[reaction.reactor()];
         match outcome {
-            DirectOutcome::Committed => {
+            OutputOutcome::Direct(DirectOutcome::Committed) => {
                 state.commitments = state
                     .commitments
                     .checked_add(1)
                     .ok_or(ExecutionError::Effect)?
             }
-            DirectOutcome::Failed => state.effect_failed = true,
-            DirectOutcome::Unknown => state.effect_unknown = true,
-            DirectOutcome::None if reaction.external_effect() && !skipped => {
+            OutputOutcome::Direct(DirectOutcome::Failed) => state.effect_failed = true,
+            OutputOutcome::Direct(DirectOutcome::Unknown) => state.effect_unknown = true,
+            OutputOutcome::NotReported if reaction.external_effect() && !skipped => {
+                state.effect_unknown = true
+            }
+            OutputOutcome::Unsupervised if reaction.commitment().is_some() && !skipped => {
                 state.effect_unknown = true
             }
             _ => {}

@@ -5,7 +5,7 @@
 //! The cases retain caller journals, physical outcomes, and payload ownership across bounded rejection paths.
 use super::*;
 use crate::execution::invocation::{ActualInvocation, Command, InvocationReport};
-use crate::sched::effects::{DirectOutcome, NoDeferred};
+use crate::sched::effects::{DirectOutcome, NoDeferred, OutputOutcome};
 use crate::storage::scheduler::{
     CommandJournal, EventHeap, EventQueue, InlineSchedulerStorage, Journal, SchedulerStorage,
     StorageParts,
@@ -35,7 +35,7 @@ fn an_empty_heap_does_not_complete_an_active_invocation() {
             invocation,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         )
@@ -97,7 +97,7 @@ fn quota_changes_preserve_prior_tag_timer_recurrence() {
                     invocation,
                     InvocationReport {
                         actual: ActualInvocation::Body,
-                        effect: DirectOutcome::None,
+                        effect: OutputOutcome::NotReported,
                         commands: &mut [],
                     },
                 )
@@ -143,7 +143,7 @@ fn rejected_journal_retains_commands_and_known_effects() {
             invocation,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::Committed,
+                effect: OutputOutcome::Direct(DirectOutcome::Committed),
                 commands: &mut commands
             }
         ),
@@ -173,7 +173,7 @@ fn rejected_callback_identity_retains_reported_device_commitment() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Handler(ReactionIndex::new(7)),
-                effect: DirectOutcome::Committed,
+                effect: OutputOutcome::Direct(DirectOutcome::Committed),
                 commands: &mut [],
             }
         ),
@@ -214,7 +214,7 @@ fn oversized_skipped_journal_fails_before_command_validation() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Skipped,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         ),
@@ -261,7 +261,7 @@ fn wrong_epoch_report_does_not_release_current_invocation() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut []
             }
         ),
@@ -279,7 +279,7 @@ fn wrong_epoch_report_does_not_release_current_invocation() {
             second_ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut [],
             },
         )
@@ -306,7 +306,7 @@ fn invalid_later_command_prevents_all_internal_publication() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands
             }
         )
@@ -493,7 +493,7 @@ fn event_capacity_failure_rejects_the_complete_result_and_retains_both_payloads(
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         ),
@@ -589,7 +589,7 @@ fn overflowing_local_stop_rejects_preceding_schedule() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         ),
@@ -624,7 +624,7 @@ fn foreign_payload_rejection_retains_caller_ownership() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands
             }
         ),

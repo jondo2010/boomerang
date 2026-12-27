@@ -5,20 +5,11 @@
 //! [`Stop`] and [`Transition`] each authorize one request because the request consumes the capability.
 
 use super::*;
-/// Outcome of a direct external operation performed by a reaction.
-/// Report the actual outcome even if the reaction cannot submit its remaining commands.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DirectOutcome {
-    /// The operation reached its declared commitment point.
-    Committed,
-    /// The operation left the external state unchanged.
-    Unchanged,
-    /// The operation failed before it made a commitment.
-    Failed,
-    /// The operation can have changed external state, but the result is uncertain.
-    Unknown,
-}
-/// Convert the return value of an effectful reaction into a device outcome.
+
+/// Convert a supervised reaction's return value into a driver outcome.
+///
+/// A bare `#[effect]` method with no return type or an explicit `()` opts out of supervision.
+/// The binding reports its return separately. A named commitment point requires this trait.
 pub trait EffectReturn {
     /// Report what happened to the external operation.
     fn effect(self) -> DirectOutcome;

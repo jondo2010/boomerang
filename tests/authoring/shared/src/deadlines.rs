@@ -20,17 +20,18 @@ impl Timed {
     }
     #[reaction(startup)]
     #[deadline(limit, policy = Skip)]
+    #[effect]
     fn skip_on_miss(&mut self) {
         self.2 += 1;
     }
     #[reaction(startup)]
     #[deadline(limit, late)]
-    #[effect]
+    #[effect(RegisterWrite)]
     fn body(&mut self) -> DirectOutcome {
         self.0 += 1;
         DirectOutcome::Unchanged
     }
-    #[effect]
+    #[effect(RegisterWrite)]
     fn late(&mut self) -> DirectOutcome {
         self.1 += 1;
         DirectOutcome::Committed

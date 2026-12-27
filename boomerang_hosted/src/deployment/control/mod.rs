@@ -32,7 +32,7 @@ use boomerang_runtime::{
     execution::deployment::{
         CoordinationAccess, CoordinationCommand, CoordinationView, MemberIndex,
     },
-    sched::{effects::DirectSummary, lifecycle::StopRequest},
+    sched::{effects::EffectSummary, lifecycle::StopRequest},
 };
 use boomerang_runtime_types::image::{EnclaveId, ReactorIndex};
 use crossbeam_channel::{bounded, Receiver, Sender, TrySendError};
@@ -80,7 +80,7 @@ pub(super) enum Message {
     /// Cold diagnostic milestone; callback entry and return send no such message.
     Phase(EnclaveId<'static>, WorkerPhase),
     /// Final direct-effect summaries moved once before application destruction.
-    Effects(EnclaveId<'static>, BTreeMap<ReactorIndex, DirectSummary>),
+    Effects(EnclaveId<'static>, BTreeMap<ReactorIndex, EffectSummary>),
     /// Successful authored resource destruction.
     Cleanup(EnclaveId<'static>),
     /// Explicit owner control, separate from application input capacity.

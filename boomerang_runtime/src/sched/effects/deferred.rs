@@ -576,8 +576,8 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
         self.pending > 0
     }
     /// Projects known terminal outcomes before the owner folds them into reactor summaries.
-    fn unfolded_summary(&self, reactor: ReactorIndex) -> DirectSummary {
-        let mut summary = DirectSummary {
+    fn unfolded_summary(&self, reactor: ReactorIndex) -> EffectSummary {
+        let mut summary = EffectSummary {
             commitments: 0,
             failed: false,
             unknown: false,

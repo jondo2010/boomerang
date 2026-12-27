@@ -117,7 +117,7 @@ fn render_schedule(
             fn method(id:ReactionIndex)->Option<&'static portable::Method>{
                 match id.as_u32(){#(#methods,)*_=>None}
             }
-            fn invoke(&mut self,id:ReactionIndex,frame:&api::Frame<'_>)->api::ReactionResult{
+            fn invoke(&mut self,id:ReactionIndex,frame:&api::Frame<'_>)->api::InvocationResult{
                 match id.as_u32(){#(#invoke,)*_=>Err("unknown callback")}
             }
         }
@@ -528,7 +528,7 @@ fn project(
             let mode = m.mode.as_deref().unwrap_or_default();
             let priority = m.priority;
             let mutable = m.mutable;
-            let effect = m.external_effect;
+            let effect = crate::render::image::effect_contract(m.external_effect);
             let deadline = match &m.deadline {
                 Some((ns, response)) => {
                     let variant = match response {

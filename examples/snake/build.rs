@@ -31,8 +31,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             scratch_bytes: Known(16384),
         },
     )?;
-    app.connect(&keyboard.ports.key, &peer.ports.key)?;
-    app.connect(&keyboard.ports.ready, &peer.ports.ready)?;
+    app.connections([
+        connect(&keyboard.ports.key, &peer.ports.key),
+        connect(&keyboard.ports.ready, &peer.ports.ready),
+    ])?;
     let topology = app.finish()?;
     let mut placement = DeploymentBuilder::new(topology.topology());
     let host = placement.federate("host")?;

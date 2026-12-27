@@ -86,11 +86,17 @@ pub trait HostedClock: Clock + Clone + Send + 'static {
         output: &super::OutputService,
         requested: Option<Instant>,
     ) -> Option<Self::Deadline>;
-    /// Wait for the earliest deadline or a worker notification.
+
+    /// Wait for physical release or a worker notification.
+    #[cfg(not(feature = "output-observation"))]
+    fn wait(&self, wait: WorkerWait<'_>) -> Result<(), ExecutionError>;
+
+    /// Include the pending observation when selecting the earliest wake deadline.
+    #[cfg(feature = "output-observation")]
     fn wait(
         &self,
         wait: WorkerWait<'_>,
-        #[cfg(feature = "output-observation")] requested: Option<Self::Deadline>,
+        requested: Option<Self::Deadline>,
     ) -> Result<(), ExecutionError>;
 }
 
@@ -116,6 +122,7 @@ impl HostedClock for NativeClock {
     ) -> Option<Instant> {
         requested
     }
+    /// Wait on the host signal until the earliest native deadline.
     fn wait(
         &self,
         wait: WorkerWait<'_>,
@@ -168,6 +175,7 @@ impl HostedClock for crate::ManualClockSource {
             .as_ref()
             .and_then(|service| service.manual_deadline(self.last_sample()))
     }
+    /// Register the next release, route or observation deadline with the manual clock.
     fn wait(
         &self,
         wait: WorkerWait<'_>,

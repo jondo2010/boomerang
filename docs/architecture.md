@@ -198,9 +198,22 @@ To read the output through 20 ms, the simulator needs evidence for [`ProgressBou
 A proof through the tag `(20 ms, 0)` leaves later microsteps at 20 ms unresolved.
 Reading the clock or observing a pending turn cannot establish completion.
 
-The live hosted runner and `DeploymentRunner` currently use `NativeClock`.
+The live hosted runner and `DeploymentRunner` use `NativeClock` by default.
+`DeploymentRunner::add_prepared_deployment` binds the clock source to the epoch from the prepared execution profile.
+`NativeClock::new()` captures a monotonic origin. A standalone application binds it explicitly with `.bind(epoch)`.
+With `manual-clock`, `ManualClock::new(domain)` returns a single-use registration source and a host controller.
+Registration selects the clock type for each `DeploymentRunner<C>`, its workers and its generated input handles.
+The [hosted clock adapter](../boomerang_hosted/src/deployment/clock.rs) defines each clock's wait and startup behavior.
+Native workers retain no manual clock state or runtime clock selection, even when the application enables both clocks.
+The host owns the only control handle. Each `ClockReader` shares its domain, epoch and atomic nanosecond counter.
+Each worker registers its earliest physical release or observation deadline.
+A sender whose route progress depends on physical time also requests the next clock tick.
+Registration and advancement use the same lock. A worker resamples immediately if its deadline has already passed.
+An advance signals each due worker once. Closure and failure interrupt every worker.
+Sampling takes no deadline lock. The deployment invalidates the readers when the runner exits.
+The [cosimulation example](../examples/cosimulation/README.md) holds time fixed during admission of its single synchronous source.
 The optional [output observer](../boomerang_hosted/src/deployment/output.rs) reads established evidence on the owning worker.
-The worker combines requested wake times with its existing clock wait.
+A native worker combines requested wake times with its clock wait. A manual worker waits for signals.
 The [S6 plan](scheduler-s6-recovery.md) covers external clock control and timestamped input batches with source progress.
 Each service is independently selectable in that design.
 

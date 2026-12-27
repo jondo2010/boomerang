@@ -1,188 +1,357 @@
 # External output outcomes
 
-Suppose a reaction sends a motor command to a device queue.
-The queue accepts the command. The motor has yet to move.
-Has the reaction succeeded?
+A reaction asks a motor to move ten steps. The driver accepts the command immediately.
+The motor takes 200 ms to finish.
 
-The answer depends on the driver's **commitment point**.
-This is the event that makes the operation count as accepted.
-If the driver promises queue acceptance, a successful enqueue is enough.
-If it promises physical movement, the same enqueue provides insufficient evidence.
+- **A controller** needs to know when it can discard its copy of the command. The driver takes ownership when its queue accepts the command.
+- **A safety interlock** must keep a door locked until the motor reaches its target. It needs confirmation from the device.
+- **A simulator** collects commands from two actuators before it advances the plant. An empty queue can mean either silence or a slow reaction.
 
-A Boomerang output port publishes a value to connected reactions.
-A device operation changes state outside the model.
-Declare a reaction that performs such an operation with `#[effect]`.
-A unit return declares an unsupervised effect. The scheduler enforces physical release without claiming driver acceptance.
-Return a `DirectOutcome` to supervise the operation.
+These applications need different evidence from the same write.
+A Boomerang output port carries a value to other reactions.
+An **effect** is an operation outside the model, such as sending a command to a driver.
+A port value proves that the reaction produced a command. It gives no evidence that the driver accepted it.
 
-## Run two device instances
+## Why declare an effect?
 
-Run the example from the workspace root.
+Boomerang cannot detect an arbitrary Rust call to a device.
+Without a declaration, the scheduler treats that call as ordinary computation.
+It can run the reaction in fast-forward mode. It cannot check the write or include it in the commitment count.
+
+Use `#[effect]` to require physical release before the callback runs.
+Then choose whether the application needs confirmation.
+
+| Reaction | What Boomerang can establish |
+| --- | --- |
+| Ordinary reaction returning `()` | The computation finished. The scheduler assumes no external operation. |
+| `#[effect]` returning `()` | The callback ran under physical pacing. The application accepts missing delivery confirmation. |
+| `#[effect]` returning `DirectOutcome` | The scheduler also checks the reported driver result. A failed or uncertain operation fails the run. |
+
+For example, losing a preview frame is acceptable. Losing a motor command can invalidate the control decision.
+
+```rust,ignore
+// A preview is optional. A busy display can drop a frame.
+#[reaction]
+#[effect]
+fn preview(&self, #[trigger(frame)] frame: &FrameId) {
+    let _ = self.display.try_send(*frame);
+}
+```
+
+This is an **unsupervised effect**. The reaction explicitly ignores a send error.
+It still needs a bounded call. A callback panic or a rejected logical command can still fail the run.
+An observer can establish that the reaction finished, but cannot tell whether the display accepted the frame.
+Use a supervised effect when delivery matters.
+
+## Does the reaction need to block?
+
+**Avoid blocking the reaction on a slow device.** Return as soon as the driver confirms the event you promised.
+That event is the **commitment point**. Choose it according to what the consumer needs to know.
+
+| What the consumer needs | What the reaction does | Who waits for the device? |
+| --- | --- | --- |
+| The driver accepted the command | Try to enqueue it. Return `Committed` on acceptance. | A driver worker handles the device independently. |
+| The motor reached its target before a later action | Report queue acceptance. Send the device acknowledgment back as an [external input](./external-inputs.md). | A later reaction handles the acknowledgment and releases the interlock. |
+| The write itself must confirm application | Declare `Application`. Report `Committed` only after confirmation. | Use a bounded synchronous call or a [deferred binding](#defer-a-commitment-in-a-portable-binding). |
+
+A synchronous driver call occupies the execution worker until it returns.
+Other work on that worker waits. Logical time does not advance on that worker during the call.
+Use a synchronous call only if its worst-case duration fits the reaction's time budget.
+Never wait inside a reaction for another reaction that needs the same worker.
+
+For the interlock, attach a command ID to each request.
+Let a driver worker wait for the device. Have it send the result to a `Physical<T>` action.
+A later device fault needs the same return path. It cannot change an earlier queue commitment.
+Keep the door locked until an acknowledgment with the matching ID confirms arrival at the target.
+Handle a missing acknowledgment with a timer or a driver fault input.
+Queue acceptance alone never authorizes the door to open.
+
+## Write to an asynchronous driver
+
+The [cosimulation example](#drive-a-simulation-from-the-host) uses a bounded channel as its driver queue.
+Each actuator owns a `SyncSender<(Tag, i32)>` in `self.0`.
+It receives a displacement on its `command` port.
+Its reaction sends the logical tag and displacement to the host.
+
+```rust,ignore
+{{#include ../../examples/cosimulation/src/components.rs:67:74}}
+```
+
+1. `#[reaction]` declares the method. The `command` input triggers it.
+2. `#[effect(QueueAcceptance)]` declares the event that counts as commitment.
+3. `try_send` returns immediately. Success transfers the command to the queue.
+4. The reaction returns a `DirectOutcome`. Boomerang records the result for this actuator instance.
+
+The host drains the queue only after both actuators finish.
+A blocking `send` on a full queue creates a circular wait.
+The actuator waits for space. The host waits for the actuator.
+
+This example treats a full or disconnected queue as a fatal rejection.
+Another application can deliberately discard an obsolete frame when its inference queue is full.
+If the queue accepted nothing and dropping the frame satisfies the application policy, report `Unchanged`.
+Keep a disconnected worker distinct from ordinary congestion.
+
+```rust,ignore
+use std::sync::mpsc::TrySendError;
+
+match self.worker.try_send(frame) {
+    Ok(()) => DirectOutcome::Committed,
+    Err(TrySendError::Full(_)) => DirectOutcome::Unchanged,
+    Err(TrySendError::Disconnected(_)) => DirectOutcome::Failed,
+}
+```
+
+If every command matters, arrange capacity before submission. A worker can send a readiness input when space becomes available.
+
+## What happens after the reaction returns?
+
+| `DirectOutcome` | When to return it | Scheduler consequence |
+| --- | --- | --- |
+| `Committed` | The driver confirms the declared event. | Add one commitment to this reactor's count. Execution continues. |
+| `Unchanged` | No external change occurred. The application accepts this result. | Leave the count unchanged. Execution continues. |
+| `Failed` | The operation failed before commitment. For example, the queue rejected the command. | Set the reactor's `failed` flag. Fail the run. |
+| `Unknown` | The driver cannot determine whether commitment occurred. For example, the device lost its reply after a write. | Set the reactor's `unknown` flag. Fail the run. |
+
+The table assumes that the rest of the invocation succeeds.
+`Unchanged` completes the invocation successfully. It requests neither a retry nor a reset.
+`Unknown` is a final report of uncertainty. The scheduler does not wait for a later reply.
+
+A timeout needs interpretation. If the driver proves that it never submitted the command, return `Failed`.
+If the command reached the device and the reply went missing, return `Unknown` unless other evidence resolves the result.
+Repeating a relative move after a lost reply risks moving the motor twenty steps.
+Read back the position or use a command ID that the device recognizes on retry.
+
+A failure cannot undo a previous commitment, even if both writes occurred at the same logical tag.
+Boomerang retains a reported commitment if it later rejects the reaction's logical commands.
+A panic before the reaction returns supplies no such report.
+The hosted runner can terminate before shutdown reactions run. Provide an independent safety mechanism for the device.
+
+Run the failure case from the workspace root.
+
+```sh
+BOOMERANG_COSIMULATION_MODE=effect-failure cargo run -p cosimulation
+```
+
+This reduces the channel capacity from two commands to one.
+One actuator commits. The other returns `Failed`. The host receives `Failed(Effect)`.
+The program exits with an error.
+
+## Choose the commitment point
+
+For a supervised operation, start with `#[effect]` and document what the driver confirms.
+Name the point when a deployment needs to check that contract.
+A named point requires a driver outcome. A unit return gives a compile error.
+The attribute does not insert a wait or inspect the device.
+The driver supplies the evidence.
+
+| Declaration | Evidence required for `Committed` |
+| --- | --- |
+| `#[effect(QueueAcceptance)]` | The queue accepted the command. |
+| `#[effect(DmaSubmission)]` | The DMA engine accepted the transfer. |
+| `#[effect(RegisterWrite)]` | The driver completed the register write. |
+| `#[effect(Application)]` | The device or simulator applied the command. |
+| `#[effect]` with a driver result | The driver confirmed its documented event. This selects `DriverDefined`. |
+
+Use [native pacing](./hosted-physical-clocks.md) for both supervised and unsupervised effects.
+A deployment can require a specific point through `BindingRegistry::required_commitment`.
+Setup rejects a missing or different declaration before initialization.
+
+### Run a direct driver
+
+The `output_outcomes` example models two devices with separate call logs.
+Each [initializer](./reactor-initialization.md) receives the log for its instance.
+Here are the two reactions on each driver.
+
+```rust,ignore
+{{#include ../../boomerang/examples/output_outcomes.rs:17:28}}
+```
 
 ```sh
 cargo run -p boomerang --example output_outcomes
 ```
 
-The example uses a list of calls in place of a device.
-Each instance receives its own list through its [initializer](./reactor-initialization.md).
-The application retains access to both lists so it can inspect them after shutdown.
-
-```rust,ignore
-{{#include ../../boomerang/examples/output_outcomes.rs}}
-```
-
-The program prints the following result.
-
 ```text
 Left ["apply", "stop"], right ["apply", "stop"]
 ```
 
-The startup reaction reports `Committed`. The shutdown reaction reports `Unchanged`.
-The list records both calls, even though the second call requires no device change.
+Each log contains two calls. Each instance reports **one commitment**.
+The shutdown method records its call but requires no device change.
+The printed order of the logs gives no ordering guarantee between instances.
 
-Each list shows the order of operations on one instance.
-The printed order of the lists tells you nothing about which driver started first.
-If one operation depends on another, express that dependency in the model.
-Separate device writes do not form an atomic operation.
+## Drive a simulation from the host
 
-## Report the result of a real write
+A host needs to know when it has received **all** commands for a simulation step.
+A successful write proves only one operation. An empty queue proves only that nothing is available now.
 
-Choose a result for each return path.
+An `OutputObserver` answers a different question.
+Has this reactor finished all work through a specified logical bound, including its supervised external operations?
+The scheduler can confirm completion even when the reactor produced no command.
+The answer covers the selected instance. It excludes child reactors and downstream consumers. Request separate evidence for each actuator.
 
-| `DirectOutcome` | Evidence from the driver |
-| --- | --- |
-| `Committed` | The operation reached its commitment point. |
-| `Unchanged` | The operation left the device state unchanged. |
-| `Failed` | The operation failed before commitment. |
-| `Unknown` | The operation can have changed the device state. The driver cannot confirm the result. |
+Run the example from the workspace root.
 
-Consider a driver that promises queue acceptance.
-Its transport distinguishes a definite rejection from a lost acknowledgment.
-A small function can translate that distinction into the reaction result.
+```sh
+cargo run -p cosimulation
+```
+
+```text
+acquired 10 ms -> logical 11 ms
+closed 11 ms: 2 commands, position 2
+acquired 20 ms -> logical 21 ms
+closed 21 ms: 2 commands, position 4
+acquired 30 ms -> logical 31 ms
+closed 31 ms: 0 commands, position 4
+```
+
+At 30 ms the plant has reached its target. The controller sends no command.
+After both observers confirm completion through 31 ms, the host can safely interpret the empty queue as zero movement.
+
+### Register observers before execution
+
+For a generated deployment, enable `output-observation` on `boomerang_hosted`.
+This example also enables `manual-clock` so the host controls physical time.
+The host registers the prepared deployment and selects the two instances by name.
 
 ```rust,ignore
-use boomerang::prelude::DirectOutcome;
+{{#include ../../examples/cosimulation/src/main.rs:97:105}}
+```
 
-enum WriteError {
+Use `deployment.output_observer(enclave, reactor)` if you already have the compiled identifiers.
+For a live application, enable `output-observation` on `boomerang`.
+Call `app.output_observer("left")?` on the compiled application before execution.
+Keep the observer with the host. A reactor initializer cannot register it.
+
+### Request a bound and wait on the host
+
+- `ProgressBound::ThroughTag(tag)` includes that tag and all earlier tags.
+- `ProgressBound::ThroughTime(t)` includes every [microstep](./logical-time.md) at time `t` and all earlier times.
+
+The host holds the clock steady while it submits the measurement.
+The physical input adds 1 ms of logical delay.
+The host requests both observations before it advances the clock to the target time.
+It waits on the host thread while the deployment runs on another thread.
+
+```rust,ignore
+{{#include ../../examples/cosimulation/src/main.rs:exchange}}
+```
+
+An observer cannot advance the clock or keep the application alive.
+This example knows the next exchange time because the plant has one input delay and no intermediate timers.
+Account for earlier timers and delayed actions when you choose a bound for another model.
+
+### Read the reply
+
+`observer.request(bound)?` returns an `OutputRequest`.
+Call `wait()` to wait for a reply or `wait_timeout(duration)` to limit the host's wait.
+A successful reply contains `OutputEvidence` with the execution epoch, Enclave, reactor, requested bound and `effects`.
+
+The `EffectSummary` in `effects` contains `commitments`, `failed` and `unknown`.
+The count includes all commitments known for that instance when the scheduler answers.
+It can include work after the requested bound. Use tagged commands to determine the displacement for one step.
+
+| `ObserveError` | Meaning and response |
+| --- | --- |
+| `Busy` | Another request owns this reactor's slot. Consume or drop it before requesting another bound. |
+| `Timeout` | The host stopped waiting. This leaves accepted work intact. Request fresh evidence before you advance the plant. |
+| `Failed(error)` | Execution failed. Inspect the error and reconcile any committed operations. |
+| `Canceled` or `Shutdown` | The request ended without proof. Do not treat the interval as empty. |
+| `UnknownOwner` or `InvalidTime` | Check the instance identifiers or the requested time. |
+
+Dropping a request releases its slot. It does not cancel device work.
+Evidence already issued remains valid after shutdown. Register new observers for a new execution.
+
+## Implement a custom binding
+
+Most supervised drivers only need `#[effect]` and `DirectOutcome`.
+The generated binding calls `EffectReturn::effect` on the return value.
+If several reactions use the same driver, implement this trait once for its local result type.
+For example, a bounded register write can return one of four results.
+
+```rust,ignore
+use boomerang::{DirectOutcome, EffectReturn};
+
+enum WriteResult {
+    Written,
+    AlreadySet,
     Rejected,
-    LostAcknowledgment,
+    ReplyLost,
 }
 
-fn report(result: Result<(), WriteError>) -> DirectOutcome {
-    match result {
-        Ok(()) => DirectOutcome::Committed,
-        Err(WriteError::Rejected) => DirectOutcome::Failed,
-        Err(WriteError::LostAcknowledgment) => DirectOutcome::Unknown,
+impl EffectReturn for WriteResult {
+    fn effect(self) -> DirectOutcome {
+        match self {
+            Self::Written => DirectOutcome::Committed,
+            Self::AlreadySet => DirectOutcome::Unchanged,
+            Self::Rejected => DirectOutcome::Failed,
+            Self::ReplyLost => DirectOutcome::Unknown,
+        }
     }
 }
 ```
 
-Return `Unchanged` if the driver determines that the device already has the requested setting.
-This outcome does not send a zero or reset command.
-Use [native pacing](./hosted-physical-clocks.md) for direct effects.
-Keep the driver call bounded. An unbounded wait for an acknowledgment blocks the reaction.
+A reaction with `#[effect(RegisterWrite)]` can now return `WriteResult` directly.
+Here, `AlreadySet` means the driver verified the requested value and skipped the write.
+`ReplyLost` means the driver sent the write but cannot establish whether it completed.
 
-## Handle an uncertain outcome
+### Report an invocation by hand
 
-Both `Failed` and `Unknown` fail the run.
-A failed run cannot undo an earlier commitment.
-After a lost acknowledgment, an automatic retry can apply the same command twice.
-Read back the device state or use a command identifier that the device can recognize on retry.
+Handwritten reactor implementations return `InvocationResult`.
+Use `Signature::effect` to declare the contract. Return the matching `OutputOutcome` on every successful invocation.
 
-Do not rely on a shutdown reaction to make a device safe after failure.
-The hosted failure test records a partial operation and returns `Failed`.
-The runner returns an error before the shutdown callback runs.
+| `Signature::effect` | Return value |
+| --- | --- |
+| `None` | `Ok(().into())` produces `OutputOutcome::NotReported`. |
+| `Some(EffectContract::Unsupervised)` | `Ok(OutputOutcome::Unsupervised)` confirms callback return only. |
+| `Some(EffectContract::Supervised(point))` | `Ok(DirectOutcome::Committed.into())` reports a known commitment at `point`. |
 
-```sh
-cargo test -p boomerang --test effects failed_effect_stops_before_shutdown_callbacks
-```
+The macro generates the unsupervised report for a bare `#[effect]` method with an omitted return type or an explicit `-> ()`.
+A missing report from an executed effectful callback fails execution.
+An unsupervised report cannot satisfy a supervised contract.
+An ordinary callback that reports an undeclared effect also fails execution.
+The scheduler records the output report independently of command acceptance.
 
-A direct outcome covers one invocation.
-It gives no guarantee that other reactions, child reactors or devices have finished.
-The live runner rejects requests for a passive output observer before it calls the user initializer.
+### Defer a commitment in a portable binding
 
-## Declare the commitment point
+Use this path when the scheduler must track the **later** device acknowledgment as part of the original operation.
+For example, a DMA submission returns immediately, but the contract requires evidence that the device applied the command.
 
-Use `#[effect(Application)]` if the device applies the command before the reaction returns.
-Use `QueueAcceptance`, `DmaSubmission` or `RegisterWrite` for the corresponding acceptance event.
-A bare `#[effect]` with a driver result selects `DriverDefined`. Document that event in the driver contract.
-A calculated command alone proves production. It does not prove acceptance.
+Enable `deferred-effects` on `boomerang_runtime`. Configure `BoundedDeferred` and a nonzero operation quota for the binding.
+In `BoundedDeferred<N, A, B>`, `N` bounds operation records and `A` bounds queued acknowledgments.
+`B` bounds returned permit sets. It defaults to one for sequential execution.
+The scheduler reserves fixed storage before dispatch.
+Standard hosted runners use `NoDeferred` and reject deferred profiles.
+An authored `#[effect]` method cannot return `Pending` as a `DirectOutcome`.
 
-A deployment registry can specify an exact point with `BindingRegistry::required_commitment`.
-Setup rejects an absent or different point before initialization.
-For example, queue acceptance does not meet a requirement for physical application.
-If the queue accepts a command, report subsequent device failure through a separate fault path.
-
-Handwritten implementations return `InvocationResult`.
-The binding and scheduler share the same `OutputOutcome` report.
-An ordinary reaction returns `OutputOutcome::NotReported`.
-A direct operation returns `OutputOutcome::Direct(result)`, where `result` is a `DirectOutcome`.
-Use `Ok(DirectOutcome::Committed.into())` for a known commitment.
-Use `Ok(().into())` for an ordinary invocation.
-The scheduler retains a returned commitment even if command validation fails.
-A panic before return provides no such proof.
-
-## Observe one reactor
-
-Enable the `output-observation` feature on `boomerang` for live execution.
-Register a supervisor on the compiled application before the run.
-The supervisor uses the instance path. Two instances of one driver have separate evidence.
-
-```rust,ignore
-let mut application = graph.compile()?;
-let driver = application.output_observer("left")?;
-let bound = boomerang::ProgressBound::ThroughTag(Tag::ZERO);
-let request = driver.request(bound).unwrap();
-application.run(RunOptions::default())?;
-let proof = request.wait().unwrap();
-assert_eq!(proof.bound, bound);
-```
-
-For a generated native deployment, enable `output-observation` on `boomerang_hosted`.
-Call `DeploymentRunner::output_observer(enclave, reactor)` after registration.
-The Enclave identity and reactor index must refer to the same compiled image.
-
-Use `ThroughTime(t)` to include every microstep at time `t`.
-An idle interval can close without a device write.
-A request uses one slot per reactor until the caller consumes or drops it.
-A second request returns `Busy`. Use `wait_timeout` to limit the wait.
-A timeout cancels only the request. It leaves accepted work and existing commitments intact.
-An issued proof survives shutdown. A new execution needs a new observer.
-The observer does not keep the application alive.
-
-## Defer acceptance with fixed storage
-
-The portable scheduler provides `BoundedDeferred` under the `deferred-effects` feature.
-Use a binding with a nonzero operation quota.
-The scheduler reserves the slots before it dispatches the invocation.
-The standard hosted runners use `NoDeferred` and reject this profile.
-
-A low-level binding can transfer one completion handle to a driver.
-The following example assumes that the driver owns the command storage.
+The following fragment runs inside a portable binding.
+The driver takes ownership of the command and the completion handle.
+The `deliver` callback returns an operation ID and its outcome to the scheduler owner.
 
 ```rust,ignore
 let handle = access.permits.submit_with(PermitIndex::new(0), deliver)?;
 driver.submit(command, handle);
-let result = CallbackOutcome { effect: OutputOutcome::Pending, failed: false };
+let result = CallbackOutcome {
+    effect: OutputOutcome::Pending,
+    failed: false,
+};
 ```
 
-`OutputOutcome::Pending` requires a submitted operation.
-The driver's `DeferredOutcome` supplies the final result.
-The reactor's `EffectSummary` includes both direct and resolved deferred operations.
+1. Mark the permit submitted before the driver can acknowledge it. `Pending` requires a submitted operation.
+2. Return the callback report without waiting. Completion through the operation's tag remains pending.
+3. At the declared event, call `handle.resolve(DeferredOutcome::Committed)`. Report `Failed` for a definite rejection or `Unknown` for uncertainty.
+4. Deliver the pair through bounded storage. Wake the scheduler owner after publication.
+5. Call `Machine::acknowledge(id, outcome)` on the owner. Treat a delivery failure as an execution fault.
 
-The delivery adapter receives the reserved identity and the final outcome.
-Use bounded storage to return that pair to the scheduler owner.
-Wake the owner after publication. Fault the execution if delivery fails.
-The owner calls `Machine::acknowledge` once for each returned pair.
-
-Call `handle.resolve(DeferredOutcome::Committed)` at the acceptance event.
+Resolving the handle consumes it. A deferred result has no `Unchanged` variant.
+The scheduler retains an early acknowledgment until it accepts the submission report.
+It rejects duplicate and stale acknowledgments.
 Dropping an unresolved handle reports `Unknown`.
-An early acknowledgment cannot complete the operation before the scheduler accepts its submission report.
-The scheduler rejects duplicate and stale acknowledgments.
-Use `Machine::operation_timeout` if a device loses an operation without returning its handle.
+If the device loses the handle, call `Machine::operation_timeout(id)`.
+This preserves a known outcome and marks an unresolved operation unknown.
+Unlike an observer timeout, an unknown operation outcome fails execution.
+
+The owner can query `Machine::completion(scope, bound)` for one reactor or the whole Enclave.
+`Machine::direct_effects(reactor)` returns the instance's summary, including resolved deferred operations.
 
 Graceful shutdown waits for outstanding submissions and driver release.
-The scheduler stops accepting acknowledgments and timeouts when it applies an abort, records a failure, or starts finality.
-It processes queued reports first. It records each remaining unacknowledged submission as `Unknown`.
-Cleanup preserves known commitments and the original termination cause.
-Late acknowledgments and timeouts return `StaleIdentity`. They cannot change the terminal summary.
+Abort or failure closes acknowledgment intake. The scheduler preserves queued evidence and marks remaining unresolved submissions unknown.
+Cleanup retains the original termination cause. Late acknowledgments and operation timeouts return `StaleIdentity`.

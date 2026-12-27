@@ -65,7 +65,7 @@ mod resolved;
 pub use authoring::TopologyDraft;
 pub use authoring::{
     ArgumentBinding, ComponentDefinition, ComponentPorts, ComponentTopology, ComponentTree,
-    ConfiguredComponent, DeclarationError, Instance, PayloadSchema, ReactionArgument,
+    ConfiguredComponent, DeclarationError, Instance, PayloadSchema, PendingLink, ReactionArgument,
     ReactionDeclaration, ReactionTrigger, ReactorDeclaration, ReactorField, TopologyAuthoringError,
     TopologyEnclave, TopologyIdentity, TopologyInput, TopologyOutput,
 };

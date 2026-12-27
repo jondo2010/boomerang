@@ -289,7 +289,7 @@ fn project(
         } else {
             format!(
                 "instance_{}",
-                name.split('/')
+                name.split(['/', '.'])
                     .map(|part| part.trim_start_matches('_').trim_start_matches('#'))
                     .collect::<Vec<_>>()
                     .join("_")
@@ -359,8 +359,8 @@ fn project(
                     .find_map(|f| match f {
                         ReactorField::ScopedChild(child, mode)
                             if path
-                                .split_once('.')
-                                .is_some_and(|(owner, _)| owner == child) =>
+                                .strip_prefix(child.as_str())
+                                .is_some_and(|suffix| suffix.starts_with('.')) =>
                         {
                             Some(quote!(Some(#mode)))
                         }

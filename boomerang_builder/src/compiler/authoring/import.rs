@@ -391,12 +391,26 @@ impl ComponentPorts {
 }
 
 impl ReactorDeclaration {
+    /// A resource group and a public port group can both contain dots.
+    /// Resolve the boundary using the declared children.
+    fn child_port<'a>(&'a self, path: &'a str) -> Option<(&'a str, &'a str)> {
+        let mut matches = self.fields.iter().filter_map(|field| {
+            let (ReactorField::Child(name) | ReactorField::ScopedChild(name, _)) = field else {
+                return None;
+            };
+            let port = path.strip_prefix(name.as_str())?.strip_prefix('.')?;
+            Some((name.as_str(), port))
+        });
+        let pair = matches.next()?;
+        matches.next().is_none().then_some(pair)
+    }
+
     /// Resolve the structural path of a configured field or indexed port.
     pub fn field_path(&self, root: &StablePath, name: &str) -> Result<StablePath, InvalidStableId> {
         if self.fields.iter().any(
             |f| matches!(f,ReactorField::ChildInput(n, _)|ReactorField::ChildOutput(n, _) if n==name),
         ) {
-            let (child, port) = name.split_once('.').expect("validated child port");
+            let (child, port) = self.child_port(name).ok_or_else(|| InvalidStableId::new(name, "expected one declared child for port"))?;
             return port_path(&port_path(root, child)?, port);
         }
         port_path(root, name)
@@ -427,19 +441,17 @@ impl ReactorDeclaration {
             }
             match field {
                 ReactorField::ChildInput(_, _) | ReactorField::ChildOutput(_, _) => {
-                    let valid = name.split_once('.').is_some_and(|(child, port)| {
-                        port.split('.').all(|field| !field.is_empty())
-                            && self
-                                .fields
-                                .iter()
-                                .any(|f| matches!(f,ReactorField::Child(n)|ReactorField::ScopedChild(n,_) if n==child))
-                    });
+                    let valid = self
+                        .child_port(name)
+                        .is_some_and(|(_, port)| port.split('.').all(|part| !part.is_empty()));
                     if !valid {
                         return Err(DeclarationError::InvalidChild(name.into()));
                     }
                     continue;
                 }
-                ReactorField::Child(_) | ReactorField::ScopedChild(..) if name.contains('.') => {
+                ReactorField::Child(_) | ReactorField::ScopedChild(..)
+                    if name.split('.').any(str::is_empty) =>
+                {
                     return Err(DeclarationError::InvalidChild(name.into()));
                 }
                 ReactorField::Deadline(..)

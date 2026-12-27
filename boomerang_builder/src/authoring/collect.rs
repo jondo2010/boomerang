@@ -68,6 +68,8 @@ impl<K: ResourceKind> Collector<K> {
     fn path(&self, include_indices: bool) -> String {
         use std::fmt::Write;
         let mut result = String::new();
+        // A projection removes only its own index. Keep the owning child index.
+        let mut remaining = self.indices.len();
         for part in &self.path {
             match part {
                 Segment::Field(name) => {
@@ -76,8 +78,12 @@ impl<K: ResourceKind> Collector<K> {
                     }
                     result.push_str(name);
                 }
-                Segment::Index(i) if include_indices => write!(result, "[{i}]").unwrap(),
-                Segment::Index(_) => (),
+                Segment::Index(i) => {
+                    remaining -= 1;
+                    if include_indices || remaining > 0 {
+                        write!(result, "[{i}]").unwrap();
+                    }
+                }
             }
         }
         result
@@ -110,9 +116,10 @@ impl<K: ResourceKind> Collector<K> {
         self.invalid |= self.child.take().is_none();
     }
     /// Enter member `i` of a bank with `width` members.
-    /// Visit members in order from zero. Bank indices cannot nest.
+    /// Visit members in order from zero. A child bank can own a bank of ports.
     pub fn index(&mut self, i: usize, width: usize) {
-        if !self.indices.is_empty() || i >= width {
+        let child_depth = usize::from(self.child.as_ref().is_some_and(|name| name.contains('[')));
+        if self.indices.len() != child_depth || i >= width {
             self.invalid = true;
         }
         self.indices.push((i, width));

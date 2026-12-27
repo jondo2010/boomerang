@@ -133,7 +133,7 @@ impl Visitor for Check<'_> {
         let next = if self.expecting_child {
             self.children.first().map(|c| c.0)
         } else {
-            self.remaining.first().map(|f| f.0)
+            self.field()
         };
         let Some(path) = next else {
             self.invalid = true;
@@ -150,20 +150,21 @@ impl Visitor for Check<'_> {
             let last = if self.expecting_child {
                 self.children.iter().map_while(|c| lane(c.0)).last()
             } else {
-                self.remaining.iter().map_while(|f| lane(f.0)).last()
+                self.remaining
+                    .iter()
+                    .map_while(|f| {
+                        let local = match self.child {
+                            Some(child) => f.0.strip_prefix(child)?.strip_prefix('.')?,
+                            None => f.0,
+                        };
+                        lane(local)
+                    })
+                    .last()
             };
             self.invalid |= last != width.checked_sub(1);
         }
         // Retain the index when descending into a group such as streams[0].out.
         let member = path.split_inclusive(']').next().unwrap_or_default();
-        let local = match self.child {
-            Some(child) => member.strip_prefix(child).and_then(|p| p.strip_prefix('.')),
-            None => Some(member),
-        };
-        let Some(member) = local else {
-            self.invalid = true;
-            return;
-        };
         self.invalid |= indexed(member) != Some((self.path, i));
         self.path = member;
         self.indexed = true;
@@ -185,6 +186,8 @@ impl Visitor for Check<'_> {
             || *scope != self.mode
             || indexed(name).is_some() != self.indexed;
         self.children = rest;
+        // Check the child's interface relative to its own index scope.
+        self.indexed = false;
         self.child = Some(name);
         self.expecting_child = false;
         self.path = "";
@@ -197,7 +200,8 @@ impl Visitor for Check<'_> {
             self.invalid = true;
             return;
         };
-        self.invalid |= !self.path.is_empty();
+        self.invalid |= !self.path.is_empty() || self.indexed;
+        self.indexed = indexed(name).is_some();
         self.path = name;
         self.visited = true;
         if self.indexed {
@@ -219,9 +223,14 @@ impl Visitor for Check<'_> {
         let child = self.children.first().map(|c| c.0);
         self.expecting_child = !self.public
             && self.child.is_none()
-            && self.path.is_empty()
             && child.is_some_and(|next| {
-                next == name || indexed(next).is_some_and(|(base, _)| base == name)
+                let local = if self.path.is_empty() {
+                    Some(next)
+                } else {
+                    next.strip_prefix(self.path)
+                        .and_then(|p| p.strip_prefix('.'))
+                };
+                local.is_some_and(|p| p.split(['.', '[']).next() == Some(name))
             });
         let Some(path) = (if self.expecting_child {
             child
@@ -279,8 +288,10 @@ impl Visitor for Check<'_> {
 impl Schema {
     /// Tests whether a direct child owns the named port.
     fn child_port(&self, path: &str) -> bool {
-        path.split_once('.')
-            .is_some_and(|(owner, _)| self.children.iter().any(|child| child.0 == owner))
+        self.children.iter().any(|child| {
+            path.strip_prefix(child.0)
+                .is_some_and(|rest| rest.starts_with('.'))
+        })
     }
 
     /// Check the selected target's real resources and methods before construction.

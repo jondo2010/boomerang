@@ -121,3 +121,31 @@ Use `Ok(DirectOutcome::Committed.into())` for a known commitment.
 Use `Ok(().into())` for an ordinary invocation.
 The scheduler retains a returned commitment even if command validation fails.
 A panic before return provides no such proof.
+
+## Observe one reactor
+
+Enable the `output-observation` feature on `boomerang` for live execution.
+Register a supervisor on the compiled application before the run.
+The supervisor uses the instance path. Two instances of one driver have separate evidence.
+
+```rust,ignore
+let mut application = graph.compile()?;
+let driver = application.output_observer("left")?;
+let bound = boomerang::ProgressBound::ThroughTag(Tag::ZERO);
+let request = driver.request(bound).unwrap();
+application.run(RunOptions::default())?;
+let proof = request.wait().unwrap();
+assert_eq!(proof.bound, bound);
+```
+
+For a generated native deployment, enable `output-observation` on `boomerang_hosted`.
+Call `DeploymentRunner::output_observer(enclave, reactor)` after registration.
+The Enclave identity and reactor index must refer to the same compiled image.
+
+Use `ThroughTime(t)` to include every microstep at time `t`.
+An idle interval can close without a device write.
+A request uses one slot per reactor until the caller consumes or drops it.
+A second request returns `Busy`. Use `wait_timeout` to limit the wait.
+A timeout cancels only the request. It leaves accepted work and existing commitments intact.
+An issued proof survives shutdown. A new execution needs a new observer.
+The observer does not keep the application alive.

@@ -58,7 +58,8 @@ use std::{
 };
 
 /// Worker entrypoint supplied with deployment control, its signal, and the immutable startup destination registry.
-type WorkerEntry = Box<dyn FnOnce(Arc<Control>, HostedSignal, Arc<Destinations>) + Send>;
+type WorkerEntry =
+    Box<dyn FnOnce(Arc<Control>, HostedSignal, Arc<Destinations>, super::OutputService) + Send>;
 
 /// Admission gate selected by generated Enclave parts.
 type PreparedGate<P> = <<P as PreparedEnclave>::Definition as ApplicationDefinition>::Gate;
@@ -68,6 +69,11 @@ type PreparedInputs<P> = WorkerInputs<SharedGate<PreparedGate<P>>>;
 
 /// One registered Enclave's validation inputs and deferred worker construction.
 struct Recipe {
+    /// Optional mailbox for this worker.
+    output: super::OutputService,
+    #[cfg(feature = "output-observation")]
+    /// Native origin for output request deadlines.
+    origin: std::time::Instant,
     /// Binding identities used by the shared route-pairing validator before thread launch.
     routes: Vec<Option<RouteBinding<'static>>>,
     /// Checked local schedule whose backing identifies this selected Enclave.
@@ -633,9 +639,17 @@ impl DeploymentRunner {
             Recipe {
                 routes,
                 image,
-                run: Box::new(move |control, signal, destinations| {
+                output: Default::default(),
+                #[cfg(feature = "output-observation")]
+                origin: clock.origin(),
+                run: Box::new(move |control, signal, destinations, output| {
+                    #[cfg(feature = "output-observation")]
+                    if let Some(service) = &output {
+                        service.attach(signal.clone());
+                    }
                     entry(
                         worker::WorkerStart {
+                            output,
                             diagnostics,
                             access: WorkerControl::new(control.clone(), received),
                             control,
@@ -652,6 +666,31 @@ impl DeploymentRunner {
         );
         self.epoch = Some(epoch);
         Ok(inputs)
+    }
+    /// Register passive observation after adding the Enclave and before launch.
+    /// Handles for the same reactor share a single request slot.
+    #[cfg(feature = "output-observation")]
+    pub fn output_observer(
+        &mut self,
+        enclave: EnclaveId<'static>,
+        reactor: boomerang_runtime_types::image::ReactorIndex,
+    ) -> Result<crate::OutputObserver, crate::ObserveError> {
+        let recipe = self
+            .recipes
+            .get_mut(&enclave)
+            .ok_or(crate::ObserveError::UnknownOwner)?;
+        if recipe.image.enclave().reactors().get(reactor).is_none() {
+            return Err(crate::ObserveError::UnknownOwner);
+        }
+        let service = recipe.output.get_or_insert_with(|| {
+            super::output::Service::new(
+                self.epoch.unwrap(),
+                enclave,
+                recipe.origin,
+                self.control.clone(),
+            )
+        });
+        Ok(service.observer(reactor))
     }
     /// Runs deployment coordination on this caller until every launched Enclave worker joins.
     ///
@@ -748,7 +787,7 @@ impl DeploymentRunner {
             match self.control.options.launcher.launch(
                 enclave.as_str().into(),
                 Box::new(crate::worker::prepare(move || {
-                    (recipe.run)(control, signal, destinations)
+                    (recipe.run)(control, signal, destinations, recipe.output)
                 })),
             ) {
                 Ok(handle) => {

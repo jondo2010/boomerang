@@ -26,6 +26,9 @@ telemetry = ["boomerang_runtime/telemetry"]
 ## Emit live reaction names, instance indices and logical tags through tracing.
 hosted-tracing = ["hosted", "dep:tracing","boomerang_hosted/diagnostics"]
 
+## Observe proven reactor completion from a live supervisor.
+output-observation = ["hosted","boomerang_hosted/output-observation"]
+
 ## Compile and run reactors through the native executor.
 hosted = ["boomerang_runtime/telemetry","builder", "dep:boomerang_hosted", "boomerang_hosted/parallel", "dep:boomerang_runtime"]
 

@@ -851,6 +851,7 @@ fn batch_imports_peer_journal_before_deferred_acknowledgment() {
                     self.commands[0] = Some(Command::Stop(StopRequest::Graceful {
                         delay: Duration::ZERO,
                     }));
+                    return CallbackOutcome::unit();
                 }
                 _ => panic!("unexpected callback"),
             }

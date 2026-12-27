@@ -154,6 +154,29 @@ Both supervised and unsupervised effects require physical release.
 An unsupervised callback reports its return explicitly. Completion makes no claim about delivery and records no commitment for it.
 A supervised binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
 
+### Evidence for one reactor
+
+A supervisor selects one reactor index in one Enclave and one execution epoch.
+The scheduler uses the compiler's affected-reactor sets to constrain the proof.
+A child's effect belongs to the child. A data dependency can still delay the parent.
+
+1. Start with the scheduler's execution horizon. Startup and modal transitions can withhold a candidate.
+2. Restrict the candidate to precede each applicable event, active invocation, pending action and scheduled shutdown.
+3. Check unresolved input reservations and the earliest possible future input.
+4. Check inbound route progress, including delayed deliveries. Unknown upstream progress prevents publication.
+5. Recheck the admission revision under the gate. Restart the scan if a producer changed the revision.
+6. Publish the bound to the admission gate and the reactor together.
+
+A passive query reads that bound. It never installs a cutoff or schedules a callback.
+The scheduler also checks for unresolved operations through the requested bound.
+Failure, cancellation or uncertain device state precludes success.
+An idle interval needs no command. An unrelated pending operation cannot delay this reactor's effect check.
+
+The commitment count includes all known commitments at the time of observation.
+It does not identify the input that caused an operation.
+Measure response from admission to commitment only with a declared flow or correlation rule.
+Output closure alone cannot authorize a simulator step across a required timer or action.
+
 ## Cosimulation architecture
 
 A simulator chooses when to exchange data with the application.
@@ -176,7 +199,9 @@ A proof through the tag `(20 ms, 0)` leaves later microsteps at 20 ms unresolved
 Reading the clock or observing a pending turn cannot establish completion.
 
 The live hosted runner and `DeploymentRunner` currently use `NativeClock`.
-The [S6 plan](scheduler-s6-recovery.md) adds external clock control, timestamped input batches with source progress, and an application interface for passive completion queries.
+The optional [output observer](../boomerang_hosted/src/deployment/output.rs) reads established evidence on the owning worker.
+The worker combines requested wake times with its existing clock wait.
+The [S6 plan](scheduler-s6-recovery.md) covers external clock control and timestamped input batches with source progress.
 Each service is independently selectable in that design.
 
 ## Coordination and termination

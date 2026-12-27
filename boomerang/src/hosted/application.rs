@@ -433,6 +433,25 @@ impl std::fmt::Debug for CompiledApplication {
 }
 
 impl CompiledApplication {
+    /// Observe one instance through its compiled state binding.
+    /// Register the supervisor before execution. Wait outside reactions.
+    #[cfg(feature = "output-observation")]
+    pub fn output_observer(&mut self, name: &str) -> Result<boomerang_hosted::OutputObserver> {
+        let component = ReactorDeclaration::instance_id(name)?;
+        let image = self.schedule.program.parts().0;
+        let (owner, _) = image
+            .reactors()
+            .iter()
+            .find(|(_, row)| {
+                image
+                    .required_bindings()
+                    .get(row.state_binding())
+                    .is_some_and(|binding| binding.component() == &component)
+            })
+            .ok_or_else(|| anyhow::anyhow!("unknown output reactor {name}"))?;
+        Ok(self.configuration.inputs.inbox.output_observer(owner))
+    }
+
     /// Attach a scheduler observer. Preserve any observer that the graph already supplied.
     pub fn observe(
         &mut self,

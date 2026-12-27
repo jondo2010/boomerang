@@ -405,6 +405,8 @@ impl<B: Bindings<()>, P: Executor<B>> CallbackResult for &mut SupervisedBindings
 
 /// Shared execution identity and native ownership transferred into one worker's entry function.
 pub(super) struct WorkerStart {
+    /// Passive evidence requests selected at registration.
+    pub output: super::OutputService,
     /// Shared execution identity.
     pub diagnostics: boomerang_runtime::diagnostics::Diagnostics,
     /// Worker-owned duplex endpoint for startup barriers and participant exchanges.
@@ -532,6 +534,7 @@ fn run<D, R: 'static, B, X, P>(
             }
         };
         let WorkerStart {
+            output,
             access,
             destinations,
             signal,
@@ -589,7 +592,7 @@ fn run<D, R: 'static, B, X, P>(
         if ready {
             activity.stage(WorkerPhase::Running);
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                drive::<D, _, X>(&mut participant, &activity)
+                drive::<D, _, X>(&mut participant, &activity, &output)
             }));
             match outcome {
                 // The participant reports terminal classification through its typed protocol.
@@ -602,6 +605,8 @@ fn run<D, R: 'static, B, X, P>(
                 }),
             }
         }
+        #[cfg(feature = "output-observation")]
+        drop(output);
         let app = participant.into_application();
         let effects =
             crate::EnclaveReport::collect_effects::<D>(|reactor| app.direct_effects(reactor));
@@ -652,6 +657,7 @@ type WorkerParticipant<D, B, X> = Participant<
 fn drive<D, B, X>(
     participant: &mut WorkerParticipant<D, B, X>,
     activity: &WorkerActivity<'_>,
+    _output: &super::OutputService,
 ) -> Result<Terminal, ExecutionError>
 where
     D: ApplicationDefinition,
@@ -663,6 +669,27 @@ where
         let observed = participant.application().signal().token();
         let step = participant.step();
         let app = participant.application();
+        #[cfg(feature = "output-observation")]
+        let requested = _output.as_ref().and_then(|service| {
+            if step.is_err() {
+                return None;
+            }
+            service.poll(
+                matches!(
+                    step,
+                    Ok(DriverStep::Pending {
+                        registration: WaitRegistration::Armed,
+                        ..
+                    })
+                ),
+                |owner, bound| {
+                    (
+                        app.output_completion(owner, bound),
+                        app.direct_effects(owner),
+                    )
+                },
+            )
+        });
         match step {
             Ok(DriverStep::Continue) => {}
             Ok(DriverStep::Terminal(terminal)) => return Ok(terminal),
@@ -675,12 +702,18 @@ where
                     .physical_release
                     .map(|release| app.clock().deadline(release))
                     .transpose()?;
+                #[cfg(feature = "output-observation")]
+                let deadline = requested.into_iter().chain(deadline).min();
                 activity.stage(WorkerPhase::Waiting);
                 app.diagnostic_scope()
                     .record(boomerang_runtime::diagnostics::Event::Lifecycle(
                         "worker_wait",
                     ));
                 app.signal().wait(observed, deadline);
+                #[cfg(feature = "output-observation")]
+                if requested.is_some_and(|at| at <= std::time::Instant::now()) {
+                    app.signal().publish();
+                }
                 app.diagnostic_scope()
                     .record(boomerang_runtime::diagnostics::Event::Lifecycle(
                         "worker_wake",

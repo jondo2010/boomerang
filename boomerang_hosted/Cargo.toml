@@ -7,6 +7,9 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+## Enable passive output requests on registered deployment workers.
+output-observation = []
+
 ## Emit native scheduler events to the selected application subscriber.
 diagnostics = ["dep:tracing", "boomerang_runtime/diagnostics"]
 

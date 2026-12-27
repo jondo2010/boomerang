@@ -569,3 +569,105 @@ fn completed_commitment_survives_a_later_peer_failure() {
         1
     );
 }
+
+#[cfg(feature = "output-observation")]
+#[test]
+fn output_waits_are_local_to_the_selected_enclave_and_epoch() {
+    use crate::ObserveError;
+    use boomerang_runtime::time::ProgressBound;
+    let mut runner = DeploymentRunner::new(ExecutionOptions::default());
+    let (release, held) = mpsc::channel();
+    let (entered, started) = mpsc::channel();
+    runner
+        .add::<fixtures::DriverDefinition>(fixtures::driver_profile(), clock(), |_| {
+            Ok(Body::new(|| CallbackOutcome {
+                effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                failed: false,
+            }))
+        })
+        .unwrap();
+    runner
+        .add::<Definition<1>>(fixtures::driver_profile(), clock(), move |_| {
+            Ok(Body::new(move || {
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(10)).unwrap();
+                CallbackOutcome::unit()
+            }))
+        })
+        .unwrap();
+    let owner = ReactorIndex::new(0);
+    let first = runner
+        .output_observer(EnclaveId::new("first"), owner)
+        .unwrap();
+    let second = runner
+        .output_observer(EnclaveId::new("second"), owner)
+        .unwrap();
+    let bound = ProgressBound::ThroughTime(Duration::from_millis(55));
+    let pending = second.request(bound).unwrap();
+    let request = first.request(bound).unwrap();
+    assert!(matches!(first.request(bound), Err(ObserveError::Busy)));
+    let (_, mut execution) = launch(runner);
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let proof = request.wait_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(proof.bound, bound);
+    assert_eq!(proof.enclave, EnclaveId::new("first"));
+    assert_eq!(proof.epoch, images::profile().epoch);
+    assert_eq!(proof.reactor, owner);
+    assert_eq!(proof.effects.commitments, 1);
+    assert_eq!(
+        pending.wait_timeout(Duration::ZERO),
+        Err(ObserveError::Timeout)
+    );
+    let next = second
+        .request(ProgressBound::ThroughTag(Tag::ZERO))
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        next.wait_timeout(Duration::from_secs(5)).unwrap().bound,
+        ProgressBound::ThroughTag(Tag::ZERO)
+    );
+    let unfinished = first
+        .request(ProgressBound::ThroughTime(Duration::from_secs(3600)))
+        .unwrap();
+    execution.stop(StopRequest::Abort).unwrap();
+    execution.join();
+    assert!(unfinished.wait().is_err());
+    assert!(first.request(bound).is_err());
+}
+
+#[cfg(feature = "output-observation")]
+#[test]
+fn deployment_failure_during_proof_precedes_reply() {
+    use boomerang_runtime::{
+        error::ExecutionError,
+        sched::{effects::EffectSummary, progress::Completion},
+        time::{ExecutionEpoch, ProgressBound},
+    };
+    let (control, _coordinator) = super::Control::new(ExecutionOptions::default());
+    let service = crate::deployment::output::Service::new(
+        ExecutionEpoch(1),
+        EnclaveId::new("first"),
+        std::time::Instant::now(),
+        control.clone(),
+    );
+    let observer = service.observer(ReactorIndex::new(0));
+    let request = observer
+        .request(ProgressBound::ThroughTime(Duration::ZERO))
+        .unwrap();
+    service.poll(false, |_, _| {
+        control.failure.set(ExecutionError::Invocation).unwrap();
+        (
+            Completion::Complete,
+            Ok(EffectSummary {
+                commitments: 1,
+                failed: false,
+                unknown: false,
+            }),
+        )
+    });
+    drop(_coordinator);
+    assert_eq!(
+        request.wait(),
+        Err(crate::ObserveError::Failed(ExecutionError::Invocation))
+    );
+}

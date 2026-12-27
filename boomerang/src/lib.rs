@@ -52,6 +52,10 @@ pub use capabilities::*;
 mod hosted;
 #[cfg(feature = "hosted")]
 pub use boomerang_hosted::StopHandle;
+#[cfg(feature = "output-observation")]
+pub use boomerang_hosted::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};
+#[cfg(feature = "output-observation")]
+pub use boomerang_runtime::time::ProgressBound;
 #[cfg(feature = "hosted")]
 #[doc(hidden)]
 pub use hosted::Registration;

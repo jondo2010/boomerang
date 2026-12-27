@@ -116,6 +116,37 @@ mod outcomes {
         }
     }
 
+    #[cfg(feature = "output-observation")]
+    #[test]
+    fn output_proof_survives_shutdown_for_the_exact_instance() -> anyhow::Result<()> {
+        use boomerang_runtime::time::ProgressBound;
+        let mut app = TopologyBuilder::new("pair")?;
+        app.register::<Bound<true>>("Bound")?;
+        app.component::<Bound<true>>("right", (Calls::default(), DirectOutcome::Unchanged.into()))?;
+        app.component::<Bound<true>>("left", (Calls::default(), DirectOutcome::Committed.into()))?;
+        let calls = Calls::default();
+        app.component::<Display>("display", calls.clone())?;
+        let mut compiled = app.finish()?.compile()?;
+        let display = compiled.output_observer("display")?;
+        let left = compiled.output_observer("left")?;
+        let right = compiled.output_observer("right")?;
+        let bound = ProgressBound::ThroughTag(Tag::ZERO);
+        let display = display.request(bound).unwrap();
+        let a = left.request(bound).unwrap();
+        let b = right.request(bound).unwrap();
+        compiled.run(RunOptions::default())?;
+        let effects = display.wait().unwrap().effects;
+        assert_eq!(*calls.lock().unwrap(), ["render"]);
+        assert_eq!(effects.commitments, 0);
+        assert!(!effects.failed && !effects.unknown);
+        let a = a.wait().unwrap();
+        let b = b.wait().unwrap();
+        assert_ne!(a.reactor, b.reactor);
+        assert_eq!((a.effects.commitments, b.effects.commitments), (1, 0));
+        assert!(left.request(bound).is_err());
+        Ok(())
+    }
+
     #[derive(Reactor)]
     #[reactor(config=Calls)]
     struct Failing(Calls);

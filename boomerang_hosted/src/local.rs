@@ -170,13 +170,23 @@ fn run_with_inputs<
     mut inbox: crate::LocalInbox<V>,
     actions: Vec<boomerang_runtime_types::image::ActionIndex>,
 ) -> Result<(RunOutcome, B), ExecutionError> {
-    if actions.is_empty() && !inbox.has_control() {
+    let mut open = !actions.is_empty() || inbox.has_control();
+    #[cfg(feature = "output-observation")]
+    let observed = inbox.output.is_some();
+    #[cfg(not(feature = "output-observation"))]
+    let observed = false;
+    if !open && !observed {
         return Ok((crate::run(&mut app)?, app.into_bindings()));
     }
-    app.register_producers()?;
+    #[cfg(feature = "output-observation")]
+    if let Some((service, _)) = &inbox.output {
+        service.start(app.clock().origin());
+    }
     let scope = app.platform_scope();
-    app.with_input(|gate, clock, pool| inbox.start(actions, gate, clock, pool, scope))?;
-    let mut open = true;
+    if open {
+        app.register_producers()?;
+        app.with_input(|gate, clock, pool| inbox.start(actions, gate, clock, pool, scope))?;
+    }
     let mut wait = None;
     loop {
         // The final commit precedes the terminal driver turn.
@@ -198,7 +208,31 @@ fn run_with_inputs<
                 }
             }
         }
-        match app.step()? {
+        let step = app.step().inspect_err(|_error| {
+            #[cfg(feature = "output-observation")]
+            if let Some((service, _)) = &inbox.output {
+                service.close(crate::ObserveError::Failed(*_error));
+            }
+        })?;
+        #[cfg(feature = "output-observation")]
+        let requested = inbox.output.as_ref().and_then(|(service, _)| {
+            service.poll(
+                matches!(
+                    step,
+                    DriverStep::Pending {
+                        registration: WaitRegistration::Armed,
+                        ..
+                    }
+                ),
+                |owner, bound| {
+                    (
+                        app.output_completion(owner, bound),
+                        app.direct_effects(owner),
+                    )
+                },
+            )
+        });
+        match step {
             DriverStep::Terminal(t) => return Ok((RunOutcome::Terminal(t), app.into_bindings())),
             DriverStep::Continue => {}
             DriverStep::Pending {
@@ -216,12 +250,28 @@ fn run_with_inputs<
                     && !w.capacity
                     && !w.lifecycle
                 {
-                    wait = Some(
-                        w.physical_release
-                            .map(|release| app.clock().deadline(release))
-                            .transpose()?,
-                    );
+                    let deadline = w
+                        .physical_release
+                        .map(|release| app.clock().deadline(release))
+                        .transpose()?;
+                    #[cfg(feature = "output-observation")]
+                    let deadline = requested.into_iter().chain(deadline).min();
+                    #[cfg(feature = "output-observation")]
+                    if observed {
+                        use boomerang_runtime::execution::failure::FailureSignal;
+                        app.signal().publish();
+                    }
+                    wait = Some(deadline);
                 } else if let Some(release) = crate::runner::physical_release(&w) {
+                    #[cfg(feature = "output-observation")]
+                    if let Some((_, wake)) = &inbox.output {
+                        let deadline = app.clock().deadline(release)?;
+                        let _ =
+                            wake.recv_deadline(requested.map_or(deadline, |at| at.min(deadline)));
+                        use boomerang_runtime::execution::failure::FailureSignal;
+                        app.signal().publish();
+                        continue;
+                    }
                     app.clock().wait_in(release, scope)?;
                 } else {
                     return Ok((

@@ -348,3 +348,41 @@ fn stop_snapshot_refreshes_the_driver_clock_before_the_next_callback() {
     }
     panic!("stop snapshot prevented the permitted callback");
 }
+
+#[test]
+fn passive_output_reads_only_proven_intervals_in_the_current_execution() {
+    use crate::sched::progress::Completion;
+    use crate::time::{ProgressBound, Tag};
+    use boomerang_runtime_types::image::ReactorIndex;
+    let mut app =
+        DefinedResources::<Definition>::prepare(crate::execution::setup::ExecutionProfile {
+            physical_mapping: true,
+            ..profile()
+        })
+        .unwrap()
+        .initialize(Clock, DeterministicSignal::default(), |context| {
+            Recorder::new(context.epoch())
+        })
+        .unwrap();
+    let owner = ReactorIndex::new(0);
+    let closed = ProgressBound::ThroughTime(Duration::from_nanos(6));
+    let current = ProgressBound::ThroughTag(Tag::new(Duration::from_nanos(7), 0));
+    assert_eq!(app.output_completion(owner, closed), Completion::Pending);
+    for _ in 0..1000 {
+        if matches!(
+            app.step().unwrap(),
+            crate::execution::driver::DriverStep::Pending { .. }
+        ) {
+            break;
+        }
+    }
+    assert_eq!(app.output_completion(owner, closed), Completion::Complete);
+    assert_eq!(app.output_completion(owner, current), Completion::Pending);
+    assert_eq!(app.executed_invocations(), 0);
+    use crate::execution::failure::FailureSignal;
+    app.signal().latch(ExecutionError::Platform);
+    assert_eq!(
+        app.output_completion(owner, closed),
+        Completion::Failed(ExecutionError::Platform)
+    );
+}

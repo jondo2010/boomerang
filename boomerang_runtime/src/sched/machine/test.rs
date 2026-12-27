@@ -149,15 +149,19 @@ fn effect_preparation_runs_outside_the_admission_gate() {
             &mut self,
             slot: crate::storage::BatchSlot,
             sequence: u64,
+            reaction: ReactionIndex,
             permits: (),
         ) -> Result<(), ExecutionError> {
-            NoDeferred.report(slot, sequence, permits)
+            NoDeferred.report(slot, sequence, reaction, permits)
         }
         fn applying_report(&self, _: crate::storage::BatchSlot, _: u64) -> bool {
             false
         }
         fn step(&mut self) -> Result<EffectStep, ExecutionError> {
             NoDeferred.step()
+        }
+        fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError> {
+            NoDeferred.cancel_pending()
         }
         fn any_pending(&self) -> bool {
             false

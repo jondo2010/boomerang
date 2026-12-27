@@ -149,3 +149,40 @@ A second request returns `Busy`. Use `wait_timeout` to limit the wait.
 A timeout cancels only the request. It leaves accepted work and existing commitments intact.
 An issued proof survives shutdown. A new execution needs a new observer.
 The observer does not keep the application alive.
+
+## Defer acceptance with fixed storage
+
+The portable scheduler provides `BoundedDeferred` under the `deferred-effects` feature.
+Use a binding with a nonzero operation quota.
+The scheduler reserves the slots before it dispatches the invocation.
+The standard hosted runners use `NoDeferred` and reject this profile.
+
+A low-level binding can transfer one completion handle to a driver.
+The following example assumes that the driver owns the command storage.
+
+```rust,ignore
+let handle = access.permits.submit_with(PermitIndex::new(0), deliver)?;
+driver.submit(command, handle);
+let result = CallbackOutcome { effect: OutputOutcome::Pending, failed: false };
+```
+
+`OutputOutcome::Pending` requires a submitted operation.
+The driver's `DeferredOutcome` supplies the final result.
+The reactor's `EffectSummary` includes both direct and resolved deferred operations.
+
+The delivery adapter receives the reserved identity and the final outcome.
+Use bounded storage to return that pair to the scheduler owner.
+Wake the owner after publication. Fault the execution if delivery fails.
+The owner calls `Machine::acknowledge` once for each returned pair.
+
+Call `handle.resolve(DeferredOutcome::Committed)` at the acceptance event.
+Dropping an unresolved handle reports `Unknown`.
+An early acknowledgment cannot complete the operation before the scheduler accepts its submission report.
+The scheduler rejects duplicate and stale acknowledgments.
+Use `Machine::operation_timeout` if a device loses an operation without returning its handle.
+
+Graceful shutdown waits for outstanding submissions and driver release.
+The scheduler stops accepting acknowledgments and timeouts when it applies an abort, records a failure, or starts finality.
+It processes queued reports first. It records each remaining unacknowledged submission as `Unknown`.
+Cleanup preserves known commitments and the original termination cause.
+Late acknowledgments and timeouts return `StaleIdentity`. They cannot change the terminal summary.

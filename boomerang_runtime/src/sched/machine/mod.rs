@@ -42,7 +42,7 @@ use crate::{
     },
     sched::effects::{
         DeferredOutcome, DirectOutcome, EffectPolicy, EffectReservation, EffectStep, EffectSummary,
-        OutputOutcome,
+        EffectUpdate, OutputOutcome,
     },
     storage::{
         scheduler::{CommandJournal, EventQueue, SchedulerStorage},
@@ -562,6 +562,10 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             LifecycleState::Stopped | LifecycleState::Failed
         ) {
             return Err(self.failure.unwrap_or(ExecutionError::Invocation));
+        }
+        // Once abort takes effect, further stop requests cannot restart cleanup.
+        if self.lifecycle.abort {
+            return Ok(());
         }
         #[cfg(feature = "diagnostics")]
         self.record(crate::diagnostics::Event::Lifecycle(match request {
@@ -1307,32 +1311,38 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         self.unit(None, output, Some(typed), &mut 0)
     }
 
+    /// Retain device evidence independently of the execution's terminal cause.
+    fn retain_effect(&mut self, update: EffectUpdate) -> Result<(), ExecutionError> {
+        let mut parts = self.storage.parts();
+        let row = parts
+            .reactors
+            .get_mut(update.reactor)
+            .ok_or(ExecutionError::Effect)?;
+        match update.outcome {
+            DeferredOutcome::Committed => {
+                row.commitments = row
+                    .commitments
+                    .checked_add(1)
+                    .ok_or(ExecutionError::Effect)?
+            }
+            DeferredOutcome::Failed => {
+                row.effect_failed = true;
+            }
+            DeferredOutcome::Unknown => {
+                row.effect_unknown = true;
+            }
+        }
+        Ok(())
+    }
+
     /// Processes one deferred-effect update. Returns true when it consumes the accounting unit.
     fn step_effects(&mut self) -> Result<bool, ExecutionError> {
         match self.effects.step() {
             Ok(EffectStep::Resolved(update)) => {
-                let mut parts = self.storage.parts();
-                let row = parts
-                    .reactors
-                    .get_mut(update.reactor)
-                    .ok_or(ExecutionError::Effect)?;
-                match update.outcome {
-                    DeferredOutcome::Committed => {
-                        row.commitments = row
-                            .commitments
-                            .checked_add(1)
-                            .ok_or(ExecutionError::Effect)?
-                    }
-                    DeferredOutcome::Failed => {
-                        row.effect_failed = true;
-                        self.failure.get_or_insert(ExecutionError::Effect);
-                        return Err(ExecutionError::Effect);
-                    }
-                    DeferredOutcome::Unknown => {
-                        row.effect_unknown = true;
-                        self.failure.get_or_insert(ExecutionError::Effect);
-                        return Err(ExecutionError::Effect);
-                    }
+                self.retain_effect(update)?;
+                if update.outcome != DeferredOutcome::Committed {
+                    self.failure.get_or_insert(ExecutionError::Effect);
+                    return Err(ExecutionError::Effect);
                 }
                 return Ok(true);
             }

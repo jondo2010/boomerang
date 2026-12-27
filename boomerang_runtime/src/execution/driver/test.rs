@@ -856,7 +856,7 @@ fn batch_imports_peer_journal_before_deferred_acknowledgment() {
                 _ => panic!("unexpected callback"),
             }
             CallbackOutcome {
-                effect: OutputOutcome::Direct(DirectOutcome::Unchanged),
+                effect: OutputOutcome::Pending,
                 failed: false,
             }
         }

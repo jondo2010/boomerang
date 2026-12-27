@@ -23,6 +23,9 @@ pub enum OutputOutcome {
     Unsupervised,
     /// An external reaction reported the result of its operation.
     Direct(DirectOutcome),
+    /// A driver submitted a reserved operation. Its handle supplies the final outcome.
+    #[cfg(feature = "deferred-effects")]
+    Pending,
 }
 impl From<()> for OutputOutcome {
     fn from(_: ()) -> Self {
@@ -32,5 +35,15 @@ impl From<()> for OutputOutcome {
 impl From<DirectOutcome> for OutputOutcome {
     fn from(value: DirectOutcome) -> Self {
         Self::Direct(value)
+    }
+}
+impl OutputOutcome {
+    /// Returns true if the report requires a submitted operation.
+    pub const fn is_pending(self) -> bool {
+        match self {
+            Self::NotReported | Self::Unsupervised | Self::Direct(_) => false,
+            #[cfg(feature = "deferred-effects")]
+            Self::Pending => true,
+        }
     }
 }

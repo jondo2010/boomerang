@@ -37,9 +37,9 @@ mod deferred;
 mod test;
 
 pub use boomerang_runtime_types::effects::{DirectOutcome, OutputOutcome};
-use boomerang_runtime_types::image::{LocalCapacityImage, ReactorIndex};
+use boomerang_runtime_types::image::{LocalCapacityImage, ReactionIndex, ReactorIndex};
 #[cfg(feature = "deferred-effects")]
-pub use deferred::{BoundedDeferred, PermitIndex, Permits};
+pub use deferred::{BoundedDeferred, CompletionHandle, PermitIndex, Permits};
 
 use crate::{
     error::{ExecutionError, SetupError},
@@ -177,6 +177,7 @@ pub trait EffectPolicy {
         &mut self,
         slot: crate::storage::BatchSlot,
         sequence: u64,
+        reaction: ReactionIndex,
         permits: Self::Permits,
     ) -> Result<(), ExecutionError>;
     /// Reports whether this lane and sequence still own unapplied permit entries.
@@ -189,6 +190,10 @@ pub trait EffectPolicy {
     /// [`EffectStep::Idle`] leaves that unit available for other scheduler work.
     /// Use [`Self::any_pending`] to test unresolved obligations; an idle ledger can still await a device acknowledgment.
     fn step(&mut self) -> Result<EffectStep, ExecutionError>;
+    /// Retire one unit of pending work after abort or failure, once all invocation reports have returned.
+    /// Preserve queued acknowledgments and resolve remaining submissions as unknown without waiting.
+    /// The machine repeats this call while [`Self::any_pending`] holds.
+    fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError>;
     /// Reports whether any operation still has an obligation.
     fn any_pending(&self) -> bool;
     /// Projects terminal outcomes still held in live records for the requested reactor.
@@ -255,6 +260,7 @@ impl EffectPolicy for NoDeferred {
         &mut self,
         _: crate::storage::BatchSlot,
         _: u64,
+        _: ReactionIndex,
         _: (),
     ) -> Result<(), ExecutionError> {
         Ok(())
@@ -265,6 +271,10 @@ impl EffectPolicy for NoDeferred {
     }
     /// Reports that no deferred maintenance work remains.
     fn step(&mut self) -> Result<EffectStep, ExecutionError> {
+        Ok(EffectStep::Idle)
+    }
+    /// Direct operations leave no submissions to cancel.
+    fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError> {
         Ok(EffectStep::Idle)
     }
     /// Returns false because no deferred operation can remain unresolved.

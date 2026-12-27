@@ -6,6 +6,7 @@
 
 - [Your first application](./quickstart.md)
 - [Reactor initialization](./reactor-initialization.md)
+- [Composite reactors and port connections](./composite-reactors.md)
 - [Logical time and microsteps](./logical-time.md)
 - [Modal reactors](./modal-reactors.md)
 

@@ -94,16 +94,8 @@ The hosted executor selects workers for one local enclave. Set `RunOptions::work
 The default drivers infer storage for primitives, tuples, fixed arrays and optional values.
 Implement [`PortPayload`](tests/authoring/README.md#payload-contracts) for application-specific types.
 Run `cargo check` to detect ambiguous bindings, invalid paths, incompatible payloads and missing triggers.
-Declare a child in the parent's resources with `Child::new(config)`.
-Use `.select::<Implementation>()` to select another implementation of the same declaration.
-Register explicit child implementations with `app.register::<Implementation>("name")?`.
-Add the top-level reactor with `app.component::<Main>("main", config)?`. The hosted builder assembles all declared descendants.
-Retrieve public ports with `app.ports("main/child")?`. See the [Gain example](boomerang/examples/gain.rs).
-Use an explicit child path such as `#[write(g.x)]` to publish to a direct child’s input.
-Use `connect` for sibling ports in a hosted application.
-Use `forward_input(parent, child)` for a container input and `forward_output(child, parent)` for a child output.
-The [hierarchy example](boomerang/examples/hierarchy.rs) forwards one child output to two container outputs.
-The compiler rejects unsupported resource projections before execution.
+
+See [Composite reactors and port connections](book/src/composite-reactors.md) for child reactors, forwarding, delays and banks.
 See the [working applications](tests/authoring/README.md) for build commands and current limits.
 
 ## License

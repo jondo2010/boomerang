@@ -164,17 +164,17 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         );
         invoke.push(quote!(<#ty as #api::Param>::get(frame,#index)?));
     }
-    let point = match effect {
+    let contract = match effect {
         Some(Effect::Unsupervised) => {
             quote!(::core::option::Option::Some(#api::EffectContract::Unsupervised))
         }
-        Some(Effect::Supervised(name)) => {
-            quote!(::core::option::Option::Some(#api::EffectContract::Supervised(#api::CommitmentPoint::#name)))
+        Some(Effect::Supervised) => {
+            quote!(::core::option::Option::Some(#api::EffectContract::Supervised))
         }
         None => quote!(::core::option::Option::None),
     };
     let signature = quote!(#api::Signature{
-        id:stringify!(#id),effect:#point,priority:#priority,mode:#mode,mutable:#mutable,
+        id:stringify!(#id),effect:#contract,priority:#priority,mode:#mode,mutable:#mutable,
         deadline:#deadline,triggers:&[#(#triggers),*],args:&[#(#args),*],
     });
     let call = quote!(self.#id(#(#invoke),*));
@@ -183,7 +183,7 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
             #call;
             ::core::result::Result::Ok(#api::OutputOutcome::Unsupervised)
         }),
-        Some(Effect::Supervised(_)) => {
+        Some(Effect::Supervised) => {
             quote!(::core::result::Result::Ok(#api::OutputOutcome::from(#api::EffectReturn::effect(#call))))
         }
         None => quote!(#api::ReactionReturn::outcome(#call).map(#api::OutputOutcome::from)),

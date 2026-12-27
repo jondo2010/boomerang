@@ -15,21 +15,11 @@ use tinymap::{IndexSpan, SliceRange};
 pub(super) fn effect_contract(
     contract: Option<boomerang_runtime_types::image::EffectContract>,
 ) -> TokenStream {
-    use boomerang_runtime_types::image::CommitmentPoint::*;
     use boomerang_runtime_types::image::EffectContract;
     match contract {
         None => quote!(None),
         Some(EffectContract::Unsupervised) => quote!(Some(EffectContract::Unsupervised)),
-        Some(EffectContract::Supervised(point)) => {
-            let name = match point {
-                DriverDefined => quote!(DriverDefined),
-                QueueAcceptance => quote!(QueueAcceptance),
-                DmaSubmission => quote!(DmaSubmission),
-                RegisterWrite => quote!(RegisterWrite),
-                Application => quote!(Application),
-            };
-            quote!(Some(EffectContract::Supervised(CommitmentPoint::#name)))
-        }
+        Some(EffectContract::Supervised) => quote!(Some(EffectContract::Supervised)),
     }
 }
 

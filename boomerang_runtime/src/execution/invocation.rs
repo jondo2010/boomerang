@@ -42,8 +42,8 @@ pub fn callback_failure(
         }
         (None, OutputOutcome::NotReported)
         | (Some(EffectContract::Unsupervised), OutputOutcome::Unsupervised)
-        | (Some(EffectContract::Supervised(_)), OutputOutcome::Direct(_)) => {}
-        (Some(EffectContract::Supervised(_)), report) if report.is_pending() => {}
+        | (Some(EffectContract::Supervised), OutputOutcome::Direct(_)) => {}
+        (Some(EffectContract::Supervised), report) if report.is_pending() => {}
         (Some(_), OutputOutcome::NotReported | OutputOutcome::Unsupervised) => {
             return Some(ExecutionError::Effect);
         }

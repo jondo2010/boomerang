@@ -26,12 +26,12 @@ impl Timed {
     }
     #[reaction(startup)]
     #[deadline(limit, late)]
-    #[effect(RegisterWrite)]
+    #[effect]
     fn body(&mut self) -> DirectOutcome {
         self.0 += 1;
         DirectOutcome::Unchanged
     }
-    #[effect(RegisterWrite)]
+    #[effect]
     fn late(&mut self) -> DirectOutcome {
         self.1 += 1;
         DirectOutcome::Committed

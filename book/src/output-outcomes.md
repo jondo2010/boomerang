@@ -52,7 +52,7 @@ That event is the **commitment point**. Choose it according to what the consumer
 | --- | --- | --- |
 | The driver accepted the command | Try to enqueue it. Return `Committed` on acceptance. | A driver worker handles the device independently. |
 | The motor reached its target before a later action | Report queue acceptance. Send the device acknowledgment back as an [external input](./external-inputs.md). | A later reaction handles the acknowledgment and releases the interlock. |
-| The write itself must confirm application | Declare `Application`. Report `Committed` only after confirmation. | Use a bounded synchronous call or a [deferred binding](#defer-a-commitment-in-a-portable-binding). |
+| The write itself must confirm application | Report `Committed` only after confirmation. | Use a bounded synchronous call or a [deferred binding](#defer-a-commitment-in-a-portable-binding). |
 
 A synchronous driver call occupies the execution worker until it returns.
 Other work on that worker waits. Logical time does not advance on that worker during the call.
@@ -78,7 +78,7 @@ Its reaction sends the logical tag and displacement to the host.
 ```
 
 1. `#[reaction]` declares the method. The `command` input triggers it.
-2. `#[effect(QueueAcceptance)]` declares the event that counts as commitment.
+2. `#[effect]` requires physical release before the actuator runs.
 3. `try_send` returns immediately. Success transfers the command to the queue.
 4. The reaction returns a `DirectOutcome`. Boomerang records the result for this actuator instance.
 
@@ -107,7 +107,7 @@ If every command matters, arrange capacity before submission. A worker can send 
 
 | `DirectOutcome` | When to return it | Scheduler consequence |
 | --- | --- | --- |
-| `Committed` | The driver confirms the declared event. | Add one commitment to this reactor's count. Execution continues. |
+| `Committed` | The driver confirms the documented event. | Add one commitment to this reactor's count. Execution continues. |
 | `Unchanged` | No external change occurred. The application accepts this result. | Leave the count unchanged. Execution continues. |
 | `Failed` | The operation failed before commitment. For example, the queue rejected the command. | Set the reactor's `failed` flag. Fail the run. |
 | `Unknown` | The driver cannot determine whether commitment occurred. For example, the device lost its reply after a write. | Set the reactor's `unknown` flag. Fail the run. |
@@ -136,25 +136,20 @@ This reduces the channel capacity from two commands to one.
 One actuator commits. The other returns `Failed`. The host receives `Failed(Effect)`.
 The program exits with an error.
 
-## Choose the commitment point
+## Document what `Committed` means
 
-For a supervised operation, start with `#[effect]` and document what the driver confirms.
-Name the point when a deployment needs to check that contract.
-A named point requires a driver outcome. A unit return gives a compile error.
-The attribute does not insert a wait or inspect the device.
-The driver supplies the evidence.
+Use the same `#[effect]` attribute for each driver.
+The return type selects supervision. The driver defines what success means.
+Document the event that permits the driver to return `Committed`.
 
-| Declaration | Evidence required for `Committed` |
-| --- | --- |
-| `#[effect(QueueAcceptance)]` | The queue accepted the command. |
-| `#[effect(DmaSubmission)]` | The DMA engine accepted the transfer. |
-| `#[effect(RegisterWrite)]` | The driver completed the register write. |
-| `#[effect(Application)]` | The device or simulator applied the command. |
-| `#[effect]` with a driver result | The driver confirmed its documented event. This selects `DriverDefined`. |
+For example, the actuator reports success when the queue accepts the command.
+The host applies that command later. If the actuator waits for application, the host and actuator deadlock.
+For a register write, the driver can instead report success after the device confirms the write.
+
+Boomerang checks the reported outcome. It cannot verify the device state or compare the guarantees of two drivers.
+Check the driver contract before you use its report to release an interlock.
 
 Use [native pacing](./hosted-physical-clocks.md) for both supervised and unsupervised effects.
-A deployment can require a specific point through `BindingRegistry::required_commitment`.
-Setup rejects a missing or different declaration before initialization.
 
 ### Run a direct driver
 
@@ -289,7 +284,7 @@ impl EffectReturn for WriteResult {
 }
 ```
 
-A reaction with `#[effect(RegisterWrite)]` can now return `WriteResult` directly.
+A reaction with `#[effect]` can now return `WriteResult` directly.
 Here, `AlreadySet` means the driver verified the requested value and skipped the write.
 `ReplyLost` means the driver sent the write but cannot establish whether it completed.
 
@@ -302,9 +297,9 @@ Use `Signature::effect` to declare the contract. Return the matching `OutputOutc
 | --- | --- |
 | `None` | `Ok(().into())` produces `OutputOutcome::NotReported`. |
 | `Some(EffectContract::Unsupervised)` | `Ok(OutputOutcome::Unsupervised)` confirms callback return only. |
-| `Some(EffectContract::Supervised(point))` | `Ok(DirectOutcome::Committed.into())` reports a known commitment at `point`. |
+| `Some(EffectContract::Supervised)` | `Ok(DirectOutcome::Committed.into())` confirms the operation according to the driver contract. |
 
-The macro generates the unsupervised report for a bare `#[effect]` method with an omitted return type or an explicit `-> ()`.
+The macro generates the unsupervised report for an `#[effect]` method with an omitted return type or an explicit `-> ()`.
 A missing report from an executed effectful callback fails execution.
 An unsupervised report cannot satisfy a supervised contract.
 An ordinary callback that reports an undeclared effect also fails execution.
@@ -337,7 +332,7 @@ let result = CallbackOutcome {
 
 1. Mark the permit submitted before the driver can acknowledge it. `Pending` requires a submitted operation.
 2. Return the callback report without waiting. Completion through the operation's tag remains pending.
-3. At the declared event, call `handle.resolve(DeferredOutcome::Committed)`. Report `Failed` for a definite rejection or `Unknown` for uncertainty.
+3. At the documented event, call `handle.resolve(DeferredOutcome::Committed)`. Report `Failed` for a definite rejection or `Unknown` for uncertainty.
 4. Deliver the pair through bounded storage. Wake the scheduler owner after publication.
 5. Call `Machine::acknowledge(id, outcome)` on the owner. Treat a delivery failure as an execution fault.
 

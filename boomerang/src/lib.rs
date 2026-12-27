@@ -153,11 +153,10 @@ pub mod prelude {
     #[cfg(feature = "builder")]
     pub use crate::{config_factory, Bank, ConfiguredGraph, TopologyBuilder};
     pub use crate::{
-        reactions, BankInfo, Child, CommitmentPoint, Deadline, DeadlineInfo, DirectOutcome,
-        EffectContract, Error, Initialize, Input, Inputs, Interface, InvocationResult, Logical,
-        Mode, Modes, Once, Out, Output, OutputOutcome, Outputs, Physical, PhysicalClock,
-        PortPayload, Presence, ReactionResult, Reactor, Resources, Schedule, SchemaKey, Stop, Tag,
-        Timer, Transition,
+        reactions, BankInfo, Child, Deadline, DeadlineInfo, DirectOutcome, EffectContract, Error,
+        Initialize, Input, Inputs, Interface, InvocationResult, Logical, Mode, Modes, Once, Out,
+        Output, OutputOutcome, Outputs, Physical, PhysicalClock, PortPayload, Presence,
+        ReactionResult, Reactor, Resources, Schedule, SchemaKey, Stop, Tag, Timer, Transition,
     };
     #[cfg(feature = "hosted")]
     pub use crate::{

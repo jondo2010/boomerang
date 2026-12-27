@@ -64,8 +64,8 @@ struct BadEffect;
 #[rx::reactions]
 impl BadEffect {
     #[reaction]
-    #[effect(QueueAcceptance)]
-    fn incomplete(&self) {}
+    #[effect]
+    fn incomplete(&self) -> bool { false }
 }
 
 #[cfg(feature = "escape")]

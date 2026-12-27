@@ -65,7 +65,7 @@ impl Actuator {
     }
 
     #[reaction]
-    #[effect(QueueAcceptance)]
+    #[effect]
     fn apply(&self, #[trigger(command)] displacement: &i32, tag: Tag) -> DirectOutcome {
         match self.0.try_send((tag, *displacement)) {
             Ok(()) => DirectOutcome::Committed,

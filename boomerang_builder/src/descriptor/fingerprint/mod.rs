@@ -128,12 +128,12 @@ impl ComponentDescriptor {
         self.encode_fingerprint(false)
     }
 
-    /// Preserve existing supervised codes. Zero denotes an ordinary callback.
+    /// Reserve zero for ordinary callbacks.
     fn effect_code(contract: boomerang_runtime_types::image::EffectContract) -> u8 {
         use boomerang_runtime_types::image::EffectContract;
         match contract {
             EffectContract::Unsupervised => 0xff,
-            EffectContract::Supervised(point) => point as u8,
+            EffectContract::Supervised => 1,
         }
     }
 

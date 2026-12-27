@@ -48,7 +48,7 @@ flowchart LR
 6. Apply the queued displacements to the plant.
 
 The physical action adds 1 ms to the admission time.
-Both actuators declare `#[effect(QueueAcceptance)]`. A successful enqueue commits the command.
+Both actuators declare `#[effect]`. A successful enqueue commits the command.
 Only the host changes the simulated position.
 The bounded channel holds one command per actuator. Neither actuator waits for space.
 

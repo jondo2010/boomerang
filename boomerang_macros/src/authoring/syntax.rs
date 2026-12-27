@@ -104,12 +104,12 @@ impl Binding {
         Ok(binding.unwrap_or(Self::Infer))
     }
 }
-/// A bare unit-returning effect opts out of driver confirmation.
+/// The return type determines whether an effect reports a driver outcome.
 pub enum Effect {
     /// The reaction returns unit.
     Unsupervised,
-    /// The reaction returns a driver report at this point.
-    Supervised(Ident),
+    /// The reaction returns a driver report.
+    Supervised,
 }
 /// Parsed callback signature shared by both expansion paths.
 pub struct Reaction {
@@ -216,19 +216,14 @@ pub fn parse_method(
                     matches!(ty.as_ref(), Type::Tuple(t) if t.elems.is_empty())
                 }
             };
-            if matches!(attr.meta, Meta::Path(_)) {
-                if unit {
-                    return Ok(Effect::Unsupervised);
-                }
-                return Ok(Effect::Supervised(Ident::new("DriverDefined", id.span())));
+            if !matches!(attr.meta, Meta::Path(_)) {
+                return Err(Error::new_spanned(attr, "use #[effect] without arguments"));
             }
-            if unit {
-                return Err(Error::new_spanned(
-                    attr,
-                    "a named commitment point requires a driver outcome",
-                ));
-            }
-            attr.parse_args::<Ident>().map(Effect::Supervised)
+            Ok(if unit {
+                Effect::Unsupervised
+            } else {
+                Effect::Supervised
+            })
         })
         .transpose()?;
     let mode = take(&mut method.attrs, "mode")?

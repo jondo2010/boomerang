@@ -1,6 +1,7 @@
 //! Check command capacity and retain device outcomes across journal rejection.
 
 use super::*;
+use boomerang_runtime_types::image::EffectContract;
 
 impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     /// Selects the actual callback only when the deadline companion authorizes its handler.
@@ -45,7 +46,9 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             OutputOutcome::NotReported if reaction.external_effect() && !skipped => {
                 state.effect_unknown = true
             }
-            OutputOutcome::Unsupervised if reaction.commitment().is_some() && !skipped => {
+            OutputOutcome::Unsupervised
+                if reaction.effect_contract() == Some(EffectContract::Supervised) && !skipped =>
+            {
                 state.effect_unknown = true
             }
             _ => {}

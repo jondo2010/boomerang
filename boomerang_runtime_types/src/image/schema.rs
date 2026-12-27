@@ -431,30 +431,13 @@ impl PortImage {
     }
 }
 
-/// The acceptance event that a driver promises to report.
-/// The numeric codes form part of the deployment fingerprint.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[repr(u8)]
-pub enum CommitmentPoint {
-    /// The driver defines the event outside the deployment schema.
-    DriverDefined = 1,
-    /// The device queue accepted the command.
-    QueueAcceptance = 2,
-    /// The DMA engine accepted the transfer.
-    DmaSubmission = 3,
-    /// The driver completed the register write.
-    RegisterWrite = 4,
-    /// The device or simulator applied the command.
-    Application = 5,
-}
-
 /// An external callback always requires physical release, even without supervision.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum EffectContract {
     /// The callback reports its return without claiming driver acceptance.
     Unsupervised,
-    /// The driver reports an outcome at the specified commitment point.
-    Supervised(CommitmentPoint),
+    /// The driver reports an outcome according to its documented contract.
+    Supervised,
 }
 
 /// An immutable reaction scheduler record.
@@ -509,22 +492,14 @@ impl ReactionImage {
         }
     }
 
-    /// Declares whether the callback performs an external effect.
+    /// Mark the callback as a supervised effect or an ordinary callback.
     pub const fn with_external_effect(mut self, external_effect: bool) -> Self {
         self.effect = if external_effect {
-            Some(EffectContract::Supervised(CommitmentPoint::DriverDefined))
+            Some(EffectContract::Supervised)
         } else {
             None
         };
         self
-    }
-
-    /// Return the promised acceptance event, if this reaction supervises a driver.
-    pub const fn commitment(&self) -> Option<CommitmentPoint> {
-        match self.effect {
-            Some(EffectContract::Supervised(point)) => Some(point),
-            _ => None,
-        }
     }
 
     /// Return the external operation contract, or None for an ordinary callback.

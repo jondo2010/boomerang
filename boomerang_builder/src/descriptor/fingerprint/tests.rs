@@ -320,12 +320,11 @@ fn descriptor_fingerprint_detects_reordered_reaction_declarations() {
 #[test]
 fn descriptor_fingerprint_changes_with_external_effect_declaration() {
     let mut input = complete_descriptor(InputOrder::Forward);
-    use boomerang_runtime_types::image::{CommitmentPoint, EffectContract};
+    use boomerang_runtime_types::image::EffectContract;
     let ordinary = input.fingerprint();
     input.reaction_slots[0].external_effect = Some(EffectContract::Unsupervised);
     let unsupervised = input.fingerprint();
-    input.reaction_slots[0].external_effect =
-        Some(EffectContract::Supervised(CommitmentPoint::RegisterWrite));
+    input.reaction_slots[0].external_effect = Some(EffectContract::Supervised);
     let supervised = input.fingerprint();
     assert_ne!(ordinary, unsupervised);
     assert_ne!(unsupervised, supervised);

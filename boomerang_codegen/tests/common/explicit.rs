@@ -113,11 +113,9 @@ impl Definition {
                 id: id.clone(),
                 reactor: root.clone(),
                 declaration_position: i as u32,
-                external_effect: body.external.then_some(
-                    boomerang_runtime_types::image::EffectContract::Supervised(
-                        boomerang_runtime_types::image::CommitmentPoint::DriverDefined,
-                    ),
-                ),
+                external_effect: body
+                    .external
+                    .then_some(boomerang_runtime_types::image::EffectContract::Supervised),
             });
             for (kind, names) in [
                 (Role::Trigger, body.trigger.as_slice()),

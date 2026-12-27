@@ -8,8 +8,8 @@ use super::*;
 
 /// Convert a supervised reaction's return value into a driver outcome.
 ///
-/// A bare `#[effect]` method with no return type or an explicit `()` opts out of supervision.
-/// The binding reports its return separately. A named commitment point requires this trait.
+/// An `#[effect]` method with no return type or an explicit `()` opts out of supervision.
+/// The binding reports its return separately.
 pub trait EffectReturn {
     /// Report what happened to the external operation.
     fn effect(self) -> DirectOutcome;

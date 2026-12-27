@@ -35,7 +35,7 @@ mod initialization {
         fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
             emit(&[Signature {
                 id: "apply",
-                effect: Some(EffectContract::Supervised(CommitmentPoint::DriverDefined)),
+                effect: Some(EffectContract::Supervised),
                 priority: 0,
                 deadline: None,
                 mode: "",
@@ -215,8 +215,7 @@ mod outcomes {
         fn describe<T>(emit: impl FnOnce(&[Signature<'_>]) -> T) -> T {
             emit(&[Signature {
                 id: "apply",
-                effect: DECLARED
-                    .then_some(EffectContract::Supervised(CommitmentPoint::DriverDefined)),
+                effect: DECLARED.then_some(EffectContract::Supervised),
                 priority: 0,
                 deadline: None,
                 mode: "",

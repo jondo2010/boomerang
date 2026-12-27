@@ -4,7 +4,7 @@
 /// Report the actual outcome even if the reaction cannot submit its remaining commands.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DirectOutcome {
-    /// The operation reached its declared commitment point.
+    /// The driver confirmed the event that its contract defines as success.
     Committed,
     /// No external change occurred. The application accepts this as a successful no-op.
     Unchanged,

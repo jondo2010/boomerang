@@ -406,9 +406,7 @@ fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()
     ));
     body.arguments.clear();
     handler.triggers.clear();
-    handler.external_effect = Some(boomerang_runtime_types::image::EffectContract::Supervised(
-        boomerang_runtime_types::image::CommitmentPoint::RegisterWrite,
-    ));
+    handler.external_effect = Some(boomerang_runtime_types::image::EffectContract::Supervised);
     handler.arguments = vec![
         ReactionArgument::OptionalRead("input".into()),
         ReactionArgument::Write("output".into()),
@@ -448,8 +446,8 @@ fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()
         [CallbackArgument::Input(_), CallbackArgument::Output(_)]
     ));
     assert_eq!(
-        enclave.reactions()[key].commitment(),
-        Some(boomerang_runtime_types::image::CommitmentPoint::RegisterWrite)
+        enclave.reactions()[key].effect_contract(),
+        Some(boomerang_runtime_types::image::EffectContract::Supervised)
     );
     Ok(())
 }

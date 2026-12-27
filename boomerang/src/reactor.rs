@@ -7,7 +7,7 @@
 
 use super::*;
 pub use boomerang_runtime_types::effects::{DirectOutcome, OutputOutcome};
-pub use boomerang_runtime_types::image::{CommitmentPoint, DeadlineMiss, EffectContract};
+pub use boomerang_runtime_types::image::{DeadlineMiss, EffectContract};
 /// Static diagnostic returned by reactor configuration, initialization or execution.
 pub type Error = &'static str;
 /// Result of a reaction that completes successfully or reports a reactor error.

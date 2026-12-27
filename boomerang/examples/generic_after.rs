@@ -94,12 +94,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
     let delay = app.component::<Delay<u32>>("delay", ())?;
-    app.connect(&source.ports.out, &delay.ports.input)?;
-    app.connect_after(
-        &delay.ports.out,
-        &sink.ports.input,
-        Duration::from_millis(50),
-    )?;
+    app.connections([
+        connect(&source.ports.out, &delay.ports.input),
+        connect(&delay.ports.out, &sink.ports.input).after(Duration::from_millis(50)),
+    ])?;
     runner.run(app.finish()?)
 }
 

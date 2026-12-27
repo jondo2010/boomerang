@@ -50,20 +50,63 @@ impl Node {
     }
 }
 
+#[derive(Resources)]
+struct Children {
+    nodes: [Child<Node>; WIDTH],
+    peers: [Child<Node>; WIDTH],
+}
+
+fn node_bank() -> Result<[Child<Node>; WIDTH], Error> {
+    Ok([
+        Child::new(0)?,
+        Child::new(1)?,
+        Child::new(2)?,
+        Child::new(3)?,
+    ])
+}
+
+struct Network;
+
+impl Reactor for Network {
+    type Config = ();
+    type Interface = ();
+    type Resources = Children;
+
+    fn configure(_: &()) -> Result<Children, Error> {
+        Ok(Children {
+            nodes: node_bank()?,
+            peers: node_bank()?,
+        })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        // Output j of sender i arrives on input i of both receivers at index j.
+        (0..WIDTH).flat_map(move |i| {
+            (0..WIDTH).flat_map(move |j| {
+                let out = &children.nodes[i].output[j];
+                [
+                    connect(out, &children.peers[j].input[i]),
+                    connect(out, &children.nodes[j].input[i]),
+                ]
+            })
+        })
+    }
+}
+
+#[reactions]
+impl Network {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
+    }
+}
+
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("fully_connected_addressable")?;
-    let nodes = (0..WIDTH)
-        .map(|i| app.component::<Node>(&format!("node{i}"), i))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    let peers = (0..WIDTH)
-        .map(|i| app.component::<Node>(&format!("peer{i}"), i))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    for (i, node) in nodes.iter().enumerate() {
-        for (j, peer) in peers.iter().enumerate() {
-            app.connect(&node.ports.output[j], &peer.ports.input[i])?;
-            app.connect(&node.ports.output[j], &nodes[j].ports.input[i])?;
-        }
-    }
+    app.component::<Network>("main", ())?;
     runner.run(app.finish()?)
 }
 

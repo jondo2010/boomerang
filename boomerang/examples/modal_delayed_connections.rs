@@ -112,6 +112,13 @@ impl Reactor for Parent {
             pending: Logical::new(5),
         })
     }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [connect(&children.source.out, &children.sink.input).after(Duration::from_nanos(5))]
+    }
 }
 
 #[reactions]
@@ -188,9 +195,6 @@ impl Parent {
 fn execute(runner: Runner, history: bool) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("modal_delay")?;
     app.component::<Parent>("main", history)?;
-    let out = app.ports("main/source")?.output::<Ticket>("out")?;
-    let input = app.ports("main/sink")?.input::<Ticket>("input")?;
-    app.connect_after(&out, &input, Duration::from_nanos(5))?;
     runner
         .with_timeout(Duration::from_nanos(15))
         .run(app.finish()?)

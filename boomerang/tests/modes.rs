@@ -135,7 +135,7 @@ mod banks {
         let run = execute(Runner::logical())?;
         for i in 0..WIDTH {
             assert!(
-                run.state::<Node>(&format!("main/node{i}"))
+                run.state::<Node>(&format!("main/nodes[{i}]"))
                     .unwrap()
                     .received
             );

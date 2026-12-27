@@ -40,7 +40,7 @@ mod broadcast {
 
     #[test]
     fn connect_broadcast() -> anyhow::Result<()> {
-        let run = broadcast(Runner::logical())?;
+        let run = execute(Runner::logical())?;
         assert!(run.state::<Sink>("sink").unwrap().seen);
         Ok(())
     }
@@ -86,8 +86,12 @@ mod loopback {
     #[test]
     fn bank_members_loop_back_to_matching_indices() -> anyhow::Result<()> {
         let run = execute(Runner::logical())?;
-        for i in 0..WIDTH {
-            assert!(run.state::<Node>(&format!("node{i}")).unwrap().received);
+        for i in 0..NODES {
+            assert!(
+                run.state::<Node>(&format!("main/nodes[{i}]"))
+                    .unwrap()
+                    .received
+            );
         }
         Ok(())
     }
@@ -110,9 +114,9 @@ mod addressing {
     #[test]
     fn selected_lanes_reach_both_destination_banks() -> anyhow::Result<()> {
         let run = execute(Runner::logical())?;
-        for bank in ["node", "peer"] {
+        for bank in ["nodes", "peers"] {
             for i in 0..WIDTH {
-                let name = format!("{bank}{i}");
+                let name = format!("main/{bank}[{i}]");
                 assert!(run.state::<Node>(&name).unwrap().received, "{name}");
             }
         }
@@ -126,7 +130,113 @@ mod parallel {
     #[test]
     fn parallel_outputs_join_at_one_tag() -> anyhow::Result<()> {
         let run = execute(Runner::logical())?;
-        assert!(run.state::<Destination>("b").unwrap().0 > 0);
+        assert!(run.state::<Destination>("main/destination").unwrap().0 > 0);
+        Ok(())
+    }
+}
+
+mod dynamic {
+    use boomerang::prelude::*;
+
+    #[derive(Interface)]
+    struct Ports<const N: usize> {
+        input: Input<u32>,
+        output: [Output<u32>; N],
+    }
+
+    impl<const N: usize> Default for Ports<N> {
+        fn default() -> Self {
+            Self {
+                input: Input::default(),
+                output: std::array::from_fn(|_| Output::default()),
+            }
+        }
+    }
+
+    #[derive(Default, Interface)]
+    struct MemberPorts {
+        input: Input<u32>,
+        output: Bank<Output<u32>>,
+    }
+
+    struct Member;
+
+    impl Reactor for Member {
+        type Config = ();
+        type Interface = MemberPorts;
+        type Resources = ();
+        fn configure(_: &()) -> Result<(), Error> {
+            Ok(())
+        }
+        fn interface(_: &()) -> Result<MemberPorts, Error> {
+            Ok(MemberPorts {
+                input: Input::default(),
+                output: Bank::new(1, |_| Output::default()),
+            })
+        }
+    }
+
+    #[reactions]
+    impl Member {
+        #[init]
+        fn new(_: ()) -> Self {
+            Self
+        }
+    }
+
+    struct Opaque;
+    impl boomerang::Resource for Opaque {
+        fn visit(&self, _: &mut dyn boomerang::Visitor) {}
+    }
+
+    #[derive(Resources)]
+    struct Group {
+        opaque: Opaque,
+        members: Bank<Child<Member>>,
+    }
+
+    struct Router;
+    impl Reactor for Router {
+        type Interface = Ports<2>;
+        type Resources = Group;
+        type Config = usize;
+        fn configure(width: &usize) -> Result<Group, Error> {
+            Ok(Group {
+                opaque: Opaque,
+                members: Bank::new(*width, |_| Child::new(()).unwrap()),
+            })
+        }
+        fn connections(
+            ports: &ReactorPorts<Self>,
+            children: &ReactorChildren<Self>,
+        ) -> impl IntoIterator<Item = Connection> {
+            [
+                broadcast(&ports.input, &children.members.input),
+                connect(children.members.output.flatten(), &ports.output),
+            ]
+        }
+    }
+    #[reactions]
+    impl Router {
+        #[init]
+        fn new(_: usize) -> Self {
+            Self
+        }
+    }
+
+    #[test]
+    fn width_mismatch_leaves_the_instance_name_available() -> anyhow::Result<()> {
+        let mut app = TopologyBuilder::new("retry")?;
+        let error = app
+            .component::<Router>("router", 3)
+            .err()
+            .expect("unequal widths");
+        assert!(
+            error.to_string().contains("source 3, destination 2"),
+            "{error}"
+        );
+        app.component::<Router>("router", 2)?;
+        assert_eq!(app.finish()?.topology().connections().count(), 4);
         Ok(())
     }
 }

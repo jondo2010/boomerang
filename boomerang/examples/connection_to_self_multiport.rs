@@ -29,7 +29,7 @@ impl Node {
     #[reaction(startup)]
     fn send(&self, #[write(output)] mut output: Outputs<i32>) -> ReactionResult {
         for i in 0..WIDTH {
-            output.set(i, i as i32)?;
+            output.set(i, (self.index * WIDTH + i) as i32)?;
         }
         Ok(())
     }
@@ -42,7 +42,7 @@ impl Node {
             .collect::<Vec<_>>();
         assert_eq!(values.len(), WIDTH);
         for (i, v) in values {
-            assert_eq!(v, i as i32);
+            assert_eq!(v, (self.index * WIDTH + i) as i32);
         }
         self.received = true;
     }
@@ -52,16 +52,45 @@ impl Node {
     }
 }
 
+const NODES: usize = 3;
+
+#[derive(Resources)]
+struct Members {
+    nodes: [Child<Node>; NODES],
+}
+
+struct Loopback;
+
+impl Reactor for Loopback {
+    type Interface = ();
+    type Config = ();
+    type Resources = Members;
+
+    fn configure(_: &()) -> Result<Members, Error> {
+        Ok(Members {
+            nodes: [Child::new(0)?, Child::new(1)?, Child::new(2)?],
+        })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [connect(&children.nodes.output, &children.nodes.input)]
+    }
+}
+
+#[reactions]
+impl Loopback {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
+    }
+}
+
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("connection_to_self_multiport")?;
-    let nodes = (0..WIDTH)
-        .map(|i| app.component::<Node>(&format!("node{i}"), i))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    for node in &nodes {
-        for i in 0..WIDTH {
-            app.connect(&node.ports.output[i], &node.ports.input[i])?;
-        }
-    }
+    app.component::<Loopback>("main", ())?;
     runner.run(app.finish()?)
 }
 

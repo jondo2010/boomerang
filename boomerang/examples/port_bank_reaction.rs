@@ -77,9 +77,8 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("port_bank_reaction")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", 12)?;
-    for (out, i) in source.ports.out.iter().zip([0, 2, 10]) {
-        app.connect(out, &sink.ports.input[i])?;
-    }
+    let inputs = [0, 2, 10].map(|i| &sink.ports.input[i]);
+    app.connections([connect(&source.ports.out, &inputs)])?;
     runner.run(app.finish()?)
 }
 

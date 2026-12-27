@@ -68,13 +68,7 @@ impl Node {
 struct Local {
     modes: Modes<State>,
     #[mode(State::Active)]
-    node0: Child<Node>,
-    #[mode(State::Active)]
-    node1: Child<Node>,
-    #[mode(State::Active)]
-    node2: Child<Node>,
-    #[mode(State::Active)]
-    node3: Child<Node>,
+    nodes: [Child<Node>; WIDTH],
 }
 
 struct Parent;
@@ -85,11 +79,23 @@ impl Reactor for Parent {
     fn configure(_: &()) -> Result<Local, Error> {
         Ok(Local {
             modes: Default::default(),
-            node0: Child::new(0)?,
-            node1: Child::new(1)?,
-            node2: Child::new(2)?,
-            node3: Child::new(3)?,
+            nodes: [
+                Child::new(0)?,
+                Child::new(1)?,
+                Child::new(2)?,
+                Child::new(3)?,
+            ],
         })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        children
+            .nodes
+            .iter()
+            .map(|node| connect(&children.nodes.output, &node.input))
     }
 }
 
@@ -109,17 +115,6 @@ impl Parent {
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("modal_bank")?;
     app.component::<Parent>("main", ())?;
-    for i in 0..WIDTH {
-        let out = app
-            .ports(&format!("main/node{i}"))?
-            .output::<i32>("output")?;
-        for j in 0..WIDTH {
-            let input = app
-                .ports(&format!("main/node{j}"))?
-                .input::<i32>(&format!("input[{i}]"))?;
-            app.connect(&out, &input)?;
-        }
-    }
     runner
         .with_timeout(std::time::Duration::from_nanos(1))
         .run(app.finish()?)

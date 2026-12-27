@@ -14,7 +14,7 @@ use boomerang_runtime::{
         invocation::{callback_failure, ActualInvocation, Invocation},
     },
     sched::{
-        effects::{DirectOutcome, EffectPolicy},
+        effects::{EffectPolicy, OutputOutcome},
         machine::Machine,
     },
     storage::{scheduler::SchedulerStorage, BatchSlot},
@@ -265,7 +265,7 @@ fn run_frame<F: CallbackFrame>(
         }
         return BatchCallbackOutcome {
             actual: ActualInvocation::Skipped,
-            effect: DirectOutcome::None,
+            effect: OutputOutcome::NotReported,
         };
     }
 
@@ -284,7 +284,7 @@ fn run_frame<F: CallbackFrame>(
     trace.record("enter");
     let outcome = match catch_unwind(AssertUnwindSafe(|| frame.run(journal, &mut reject))) {
         Ok(outcome) => {
-            let failure = callback_failure(&outcome, false);
+            let failure = callback_failure(&outcome, None);
             if let Some(error) = failure {
                 latch(error);
             }
@@ -301,7 +301,7 @@ fn run_frame<F: CallbackFrame>(
             latch_panic(signal, enclave, panic);
             BatchCallbackOutcome {
                 actual: ActualInvocation::Failed,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
             }
         }
     };

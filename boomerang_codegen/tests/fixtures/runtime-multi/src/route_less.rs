@@ -18,11 +18,11 @@ pub fn trace() {
     let mut rejected = DeploymentRunner::new(ExecutionOptions::default());
     let partial = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
     rejected
-        .add_prepared_enclave(partial.sink, NativeClock::new(profile.epoch))
+        .add_prepared_enclave(partial.sink, NativeClock::new().bind(profile.epoch))
         .unwrap();
     let complete = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
     assert!(rejected
-        .add_prepared_deployment(complete, NativeClock::new(profile.epoch))
+        .add_prepared_deployment(complete, NativeClock::new())
         .is_err());
     let failed = rejected.run();
     assert!(failed.failure.is_some(), "{failed:?}");
@@ -33,7 +33,7 @@ pub fn trace() {
     );
 
     let parts = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
-    let clock = NativeClock::new(profile.epoch);
+    let clock = NativeClock::new();
     let mut runner = DeploymentRunner::new(ExecutionOptions {
         idle: IdlePolicy::StopWhenIdle,
         ..Default::default()

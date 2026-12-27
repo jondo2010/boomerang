@@ -55,10 +55,19 @@ fn an_early_acknowledgment_survives_until_submission_report() {
     let mut permits = prepare(&mut effects, request(1, 0));
     let id = permits.submit(PermitIndex::new(0)).unwrap();
     effects.acknowledge(id, DeferredOutcome::Committed).unwrap();
+    assert_eq!(
+        effects.acknowledge(id, DeferredOutcome::Committed),
+        Err(ExecutionError::Effect)
+    );
     assert!(drain(&mut effects).is_empty());
     assert!(effects.pending(ReactorIndex::new(0), ProgressBound::ThroughTag(Tag::ZERO)));
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, permits)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            permits,
+        )
         .unwrap();
     let updates = drain(&mut effects);
     assert_eq!(
@@ -69,7 +78,10 @@ fn an_early_acknowledgment_survives_until_submission_report() {
         }]
     );
     assert!(!effects.pending(ReactorIndex::new(0), ProgressBound::ThroughTag(Tag::ZERO)));
-    effects.acknowledge(id, DeferredOutcome::Committed).unwrap();
+    assert_eq!(
+        effects.acknowledge(id, DeferredOutcome::Committed),
+        Err(ExecutionError::Effect)
+    );
     assert!(drain(&mut effects).is_empty());
     assert_eq!(
         effects.acknowledge(id, DeferredOutcome::Failed),
@@ -90,7 +102,12 @@ fn an_acknowledgment_for_an_unused_permit_is_a_protocol_failure() {
     effects.acknowledge(id, DeferredOutcome::Committed).unwrap();
     drain(&mut effects);
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, permits)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            permits,
+        )
         .unwrap();
     assert_eq!(effects.step(), Err(crate::error::ExecutionError::Effect));
 }
@@ -106,13 +123,23 @@ fn operation_and_acknowledgment_capacity_have_separate_failures() {
     let mut a = prepare(&mut effects, request(1, 0));
     let aid = a.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, a)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            a,
+        )
         .unwrap();
     drain(&mut effects);
     let mut b = prepare(&mut effects, request(2, 1));
     let bid = b.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 2, b)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            2,
+            ReactionIndex::new(0),
+            b,
+        )
         .unwrap();
     drain(&mut effects);
     assert!(matches!(
@@ -147,13 +174,23 @@ fn recycling_rejects_old_identity_without_losing_pending_work() {
     let a = prepare(&mut effects, request(1, 0));
     let old = a.identity(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, a)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            a,
+        )
         .unwrap();
     drain(&mut effects);
     let mut b = prepare(&mut effects, request(2, 1));
     let current = b.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 2, b)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            2,
+            ReactionIndex::new(0),
+            b,
+        )
         .unwrap();
     drain(&mut effects);
     assert_eq!(
@@ -169,9 +206,19 @@ fn recycling_rejects_old_identity_without_losing_pending_work() {
     assert!(effects.pending(ReactorIndex::new(1), ProgressBound::ThroughTag(Tag::ZERO)));
 }
 
-/// Verifies that machine completion waits for deferred effects without an observer.
-#[test]
-fn machine_completion_waits_for_deferred_effects_without_an_observer() {
+/// Run a check after a submitted operation reaches an idle effect wait.
+fn with_pending_operation(
+    check: impl FnOnce(
+        &mut crate::sched::machine::Machine<
+            '_,
+            crate::storage::scheduler::InlineSchedulerStorage<8, 8>,
+            BoundedDeferred<2, 2>,
+        >,
+        &mut crate::sched::admission::DeterministicGate<'_, 8, 8>,
+        crate::storage::OperationId,
+        ProgressBound,
+    ),
+) {
     use crate::{
         execution::{invocation::*, setup::*},
         sched::{admission::*, machine::*, progress::*},
@@ -206,7 +253,7 @@ fn machine_completion_waits_for_deferred_effects_without_an_observer() {
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::Unchanged,
+                    effect: OutputOutcome::Pending,
                     commands: &mut [],
                 },
             )
@@ -230,9 +277,18 @@ fn machine_completion_waits_for_deferred_effects_without_an_observer() {
             machine.completion(CompletionScope::Enclave, bound),
             Completion::Pending
         );
+        check(&mut machine, &mut gate, id, bound);
+    });
+}
+
+/// Verifies that machine completion waits for deferred effects without an observer.
+#[test]
+fn machine_completion_waits_for_deferred_effects_without_an_observer() {
+    use crate::sched::{machine::Transition, progress::*};
+    with_pending_operation(|machine, gate, id, bound| {
         machine.acknowledge(id, DeferredOutcome::Committed).unwrap();
         for _ in 0..2000 {
-            if matches!(machine.advance(&mut gate).unwrap(), Transition::Pending(_)) {
+            if matches!(machine.advance(gate).unwrap(), Transition::Pending(_)) {
                 break;
             }
         }
@@ -249,6 +305,70 @@ fn machine_completion_waits_for_deferred_effects_without_an_observer() {
         );
     });
 }
+
+/// Cancellation must settle the ledger without rewriting the cause or losing queued evidence.
+#[test]
+fn terminal_cleanup_settles_submissions_and_rejects_late_reports() {
+    use crate::sched::{
+        lifecycle::StopRequest,
+        machine::{Terminal, Transition},
+        progress::*,
+    };
+    let cause = ExecutionError::Invocation;
+    for (terminal, completion) in [
+        (Terminal::Aborted, Completion::Canceled(Terminal::Aborted)),
+        (Terminal::Failed(cause), Completion::Failed(cause)),
+    ] {
+        for queued in [false, true] {
+            with_pending_operation(|machine, gate, id, bound| {
+                if queued {
+                    machine.acknowledge(id, DeferredOutcome::Committed).unwrap();
+                }
+                if terminal == Terminal::Aborted {
+                    machine.request_stop(StopRequest::Abort).unwrap();
+                } else {
+                    machine.fail(cause);
+                }
+                let actual = (0..2000).find_map(|_| match machine.advance(gate).unwrap() {
+                    Transition::Terminal(t) => Some(t),
+                    _ => None,
+                });
+                assert_eq!(actual, Some(terminal));
+                assert!(!machine.effect_policy().any_pending());
+                let outcome = if queued {
+                    DeferredOutcome::Committed
+                } else {
+                    DeferredOutcome::Unknown
+                };
+                assert_eq!(machine.effect_policy().outcome(id), Ok(Some(outcome)));
+                assert_eq!(
+                    machine.acknowledge(id, DeferredOutcome::Committed),
+                    Err(ExecutionError::StaleIdentity)
+                );
+                assert_eq!(
+                    machine.operation_timeout(id),
+                    Err(ExecutionError::StaleIdentity)
+                );
+                assert_eq!(
+                    machine.direct_effects(ReactorIndex::new(0)),
+                    Ok(EffectSummary {
+                        commitments: u64::from(queued),
+                        failed: false,
+                        unknown: !queued,
+                    })
+                );
+                assert_eq!(
+                    machine.completion(CompletionScope::Enclave, bound),
+                    completion
+                );
+                assert!(
+                    matches!(machine.advance(gate).unwrap(), Transition::Terminal(t) if t == terminal)
+                );
+            });
+        }
+    }
+}
+
 /// Verifies that independent timeout needs no additional application event.
 #[test]
 fn independent_timeout_needs_no_additional_application_event() {
@@ -261,7 +381,12 @@ fn independent_timeout_needs_no_additional_application_event() {
     let mut permits = prepare(&mut effects, request(1, 0));
     let id = permits.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, permits)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            permits,
+        )
         .unwrap();
     drain(&mut effects);
     assert_eq!(
@@ -295,7 +420,12 @@ fn foreign_epoch_permits_remain_accountable_without_reclaiming_current_operation
     foreign_request.epoch = ExecutionEpoch(2);
     let replacement = prepare(&mut foreign, foreign_request);
     assert_eq!(
-        current.report(crate::storage::BatchSlot::new(0), 1, replacement),
+        current.report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            replacement
+        ),
         Err(crate::error::ExecutionError::StaleIdentity)
     );
     assert!(current.pending(ReactorIndex::new(0), ProgressBound::ThroughTag(Tag::ZERO)));
@@ -320,13 +450,23 @@ fn terminal_evidence_retains_known_and_unknown_outcomes_without_an_owner_turn() 
     let mut a = prepare(&mut effects, request(1, 0));
     let aid = a.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, a)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            a,
+        )
         .unwrap();
     drain(&mut effects);
     let mut b = prepare(&mut effects, request(2, 1));
     let bid = b.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 2, b)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            2,
+            ReactionIndex::new(0),
+            b,
+        )
         .unwrap();
     drain(&mut effects);
     effects
@@ -338,7 +478,7 @@ fn terminal_evidence_retains_known_and_unknown_outcomes_without_an_owner_turn() 
     );
     assert_eq!(
         effects.unfolded_summary(ReactorIndex::new(0)),
-        DirectSummary {
+        EffectSummary {
             commitments: 1,
             failed: false,
             unknown: false
@@ -362,7 +502,12 @@ fn an_idle_effect_ledger_can_still_have_pending_operations() {
     let mut permits = prepare(&mut effects, request(1, 0));
     let operation = permits.submit(PermitIndex::new(0)).unwrap();
     effects
-        .report(crate::storage::BatchSlot::new(0), 1, permits)
+        .report(
+            crate::storage::BatchSlot::new(0),
+            1,
+            ReactionIndex::new(0),
+            permits,
+        )
         .unwrap();
     assert_eq!(effects.step(), Ok(EffectStep::Progress));
     assert!(drain(&mut effects).is_empty());
@@ -411,10 +556,20 @@ fn batch_permit_returns_preserve_both_sequences_and_early_acknowledgments() {
         .acknowledge(operation, DeferredOutcome::Committed)
         .unwrap();
     effects
-        .report(second.slot, second.sequence, second_permits)
+        .report(
+            second.slot,
+            second.sequence,
+            ReactionIndex::new(0),
+            second_permits,
+        )
         .unwrap();
     effects
-        .report(first.slot, first.sequence, first_permits)
+        .report(
+            first.slot,
+            first.sequence,
+            ReactionIndex::new(0),
+            first_permits,
+        )
         .unwrap();
     assert!(effects.applying_report(first.slot, first.sequence));
     assert!(effects.applying_report(second.slot, second.sequence));
@@ -434,4 +589,82 @@ fn batch_permit_returns_preserve_both_sequences_and_early_acknowledgments() {
     assert!(!effects.any_pending());
     assert!(!effects.applying_report(first.slot, first.sequence));
     assert!(!effects.applying_report(second.slot, second.sequence));
+}
+
+/// The delivery adapter receives exactly one report on resolution or worker loss.
+#[test]
+fn worker_exit_without_resolution_faults_only_the_reserved_operation() {
+    let capacities = LocalCapacityImage {
+        deferred_operations: 1,
+        acknowledgments: 1,
+        ..CAPACITIES
+    };
+    for outcome in [Some(DeferredOutcome::Committed), None] {
+        let mut effects = BoundedDeferred::<1, 1>::new(capacities, ExecutionEpoch(1)).unwrap();
+        let mut permits = prepare(&mut effects, request(1, 0));
+        let handle = permits
+            .submit_with(PermitIndex::new(0), |id, actual| {
+                effects.acknowledge(id, actual).unwrap()
+            })
+            .unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(move || {
+                if let Some(actual) = outcome {
+                    handle.resolve(actual);
+                }
+            });
+        });
+        let owner = ReactorIndex::new(0);
+        assert_eq!(effects.unfolded_summary(owner).commitments, 0);
+        assert!(drain(&mut effects).is_empty());
+        effects
+            .report(
+                crate::storage::BatchSlot::new(0),
+                1,
+                ReactionIndex::new(0),
+                permits,
+            )
+            .unwrap();
+        assert_eq!(
+            effects.unfolded_summary(owner).commitments,
+            u64::from(outcome.is_some())
+        );
+        assert_eq!(
+            drain(&mut effects),
+            [EffectUpdate {
+                reactor: ReactorIndex::new(0),
+                outcome: outcome.unwrap_or(DeferredOutcome::Unknown)
+            }]
+        );
+        assert!(!effects.any_pending());
+    }
+}
+
+/// A repeated abort between settlement and terminal publication cannot reopen the ledger.
+#[test]
+fn repeated_abort_keeps_settled_operations_closed() {
+    use crate::sched::{
+        lifecycle::StopRequest,
+        machine::{Terminal, Transition},
+    };
+    with_pending_operation(|machine, gate, id, _| {
+        machine.request_stop(StopRequest::Abort).unwrap();
+        for _ in 0..2000 {
+            if !machine.effect_policy().any_pending() {
+                break;
+            }
+            machine.advance(gate).unwrap();
+        }
+        assert!(!machine.effect_policy().any_pending());
+        machine.request_stop(StopRequest::Abort).unwrap();
+        machine.advance(gate).unwrap();
+        assert_eq!(
+            machine.acknowledge(id, DeferredOutcome::Committed),
+            Err(ExecutionError::StaleIdentity)
+        );
+        assert!((0..2000).any(|_| matches!(
+            machine.advance(gate).unwrap(),
+            Transition::Terminal(Terminal::Aborted)
+        )));
+    });
 }

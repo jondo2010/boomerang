@@ -89,7 +89,7 @@ fn dispatch(
         .expect("expected dispatch")
 }
 
-fn returned(invocation: Invocation<()>, effect: DirectOutcome) -> Returned<()> {
+fn returned(invocation: Invocation<()>, effect: OutputOutcome) -> Returned<()> {
     Returned {
         invocation,
         actual: ActualInvocation::Body,
@@ -129,11 +129,11 @@ fn callback_records_match_dispatch_when_workers_return_in_reverse_order() {
             let b = machine.trace_ticket(&second);
             b.record("return");
             machine
-                .record_return(returned(second, DirectOutcome::None))
+                .record_return(returned(second, OutputOutcome::NotReported))
                 .unwrap();
             a.record("return");
             machine
-                .record_return(returned(first, DirectOutcome::None))
+                .record_return(returned(first, OutputOutcome::NotReported))
                 .unwrap();
             let log = LOG.with(Cell::take);
             assert_eq!(log.len(), 4);
@@ -158,7 +158,10 @@ fn independent_returns_wait_for_dispatch_order_and_hold_progress() {
             assert_ne!(first.slot(), second.slot());
             assert_eq!(machine.active_invocations(), 2);
             let later = machine
-                .record_return(returned(second, DirectOutcome::Committed))
+                .record_return(returned(
+                    second,
+                    OutputOutcome::Direct(DirectOutcome::Committed),
+                ))
                 .unwrap();
             assert_eq!(
                 machine
@@ -179,7 +182,7 @@ fn independent_returns_wait_for_dispatch_order_and_hold_progress() {
                 .finality
                 .is_some_and(|bound| bound.covers(Tag::ZERO)));
             let earlier = machine
-                .record_return(returned(first, DirectOutcome::None))
+                .record_return(returned(first, OutputOutcome::NotReported))
                 .unwrap();
             assert_eq!(
                 machine.import_report(&earlier, &mut []).unwrap(),
@@ -226,7 +229,7 @@ fn reactor_ownership_and_dependency_levels_end_filling() {
                         first,
                         InvocationReport {
                             actual: ActualInvocation::Body,
-                            effect: DirectOutcome::None,
+                            effect: OutputOutcome::NotReported,
                             commands: &mut [],
                         },
                     )
@@ -249,7 +252,10 @@ fn rejected_identity_returns_ticket_and_failure_keeps_peer_commitment() {
             let origin = second.origin;
             second.origin = InvocationOrigin::new("foreign-enclave");
             let rejected = machine
-                .record_return(returned(second, DirectOutcome::Committed))
+                .record_return(returned(
+                    second,
+                    OutputOutcome::Direct(DirectOutcome::Committed),
+                ))
                 .unwrap_err();
             assert_eq!(rejected.error, ExecutionError::StaleIdentity);
             assert_eq!(machine.active_invocations(), 2);
@@ -258,7 +264,10 @@ fn rejected_identity_returns_ticket_and_failure_keeps_peer_commitment() {
             let generation = second.generation;
             second.generation += 1;
             let rejected = machine
-                .record_return(returned(second, DirectOutcome::Committed))
+                .record_return(returned(
+                    second,
+                    OutputOutcome::Direct(DirectOutcome::Committed),
+                ))
                 .unwrap_err();
             assert_eq!(rejected.error, ExecutionError::StaleIdentity);
             assert_eq!(machine.active_invocations(), 2);
@@ -268,12 +277,15 @@ fn rejected_identity_returns_ticket_and_failure_keeps_peer_commitment() {
                 .record_return(Returned {
                     invocation: first,
                     actual: ActualInvocation::Failed,
-                    effect: DirectOutcome::None,
+                    effect: OutputOutcome::NotReported,
                     error: None,
                 })
                 .unwrap();
             machine
-                .record_return(returned(second, DirectOutcome::Committed))
+                .record_return(returned(
+                    second,
+                    OutputOutcome::Direct(DirectOutcome::Committed),
+                ))
                 .unwrap();
             assert_eq!(
                 machine
@@ -387,7 +399,10 @@ fn abort_retains_all_live_lanes_until_actual_returns() {
                 ));
             }
             machine
-                .record_return(returned(second, DirectOutcome::Committed))
+                .record_return(returned(
+                    second,
+                    OutputOutcome::Direct(DirectOutcome::Committed),
+                ))
                 .unwrap();
             for _ in 0..1024 {
                 if matches!(machine.advance(&mut gate).unwrap(), Transition::Terminal(_)) {
@@ -417,7 +432,7 @@ fn reused_lane_rejects_stale_return_and_report_keys() {
             let ticket = dispatch(&mut machine);
             machine.seal_batch();
             let key = machine
-                .record_return(returned(ticket, DirectOutcome::None))
+                .record_return(returned(ticket, OutputOutcome::NotReported))
                 .unwrap();
             machine.import_report(&key, &mut []).unwrap();
             machine.advance_work().unwrap();
@@ -429,13 +444,13 @@ fn reused_lane_rejects_stale_return_and_report_keys() {
             let generation = next.generation;
             next.generation = key.generation;
             let rejected = machine
-                .record_return(returned(next, DirectOutcome::None))
+                .record_return(returned(next, OutputOutcome::NotReported))
                 .unwrap_err();
             assert_eq!(rejected.error, ExecutionError::StaleIdentity);
             let mut next = rejected.item.invocation;
             next.generation = generation;
             assert!(machine
-                .record_return(returned(next, DirectOutcome::None))
+                .record_return(returned(next, OutputOutcome::NotReported))
                 .is_ok());
         },
         false,
@@ -461,7 +476,7 @@ fn nonempty_journals_import_in_dispatch_order() {
             let mut first_commands = [Some(Command::Stop(earlier))];
             let mut second_commands = [Some(Command::Stop(later))];
             let second = machine
-                .record_return(returned(second, DirectOutcome::None))
+                .record_return(returned(second, OutputOutcome::NotReported))
                 .unwrap();
             assert_eq!(
                 machine
@@ -471,7 +486,7 @@ fn nonempty_journals_import_in_dispatch_order() {
             );
             assert!(second_commands[0].is_some());
             let first = machine
-                .record_return(returned(first, DirectOutcome::None))
+                .record_return(returned(first, OutputOutcome::NotReported))
                 .unwrap();
             assert_eq!(
                 machine.import_report(&first, &mut first_commands).unwrap(),
@@ -540,9 +555,12 @@ fn parallel_return_case(failing: bool) {
             for ticket in tickets {
                 let slot = ticket.slot().as_u32();
                 let (actual, effect) = if self.failing && slot == 0 {
-                    (ActualInvocation::Failed, DirectOutcome::None)
+                    (ActualInvocation::Failed, OutputOutcome::NotReported)
                 } else {
-                    (ActualInvocation::Body, DirectOutcome::Committed)
+                    (
+                        ActualInvocation::Body,
+                        OutputOutcome::Direct(DirectOutcome::Committed),
+                    )
                 };
                 self.outcomes[slot as usize] = Some(BatchCallbackOutcome { actual, effect });
             }

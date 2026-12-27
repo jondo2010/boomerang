@@ -316,7 +316,9 @@ impl<V, const N: usize> Staging<V, N> {
         mut emit: impl FnMut(Command) -> Result<(), Command>,
         mut reject: impl FnMut(ExecutionError),
     ) -> Result<(), ExecutionError> {
-        if let Err(error) = check_capacity(pool, self.payload_count()) {
+        // Each command owns at most one payload. Count them only if space is tight.
+        if !pool.has_capacity(self.len) && !pool.has_capacity(self.payload_count()) {
+            let error = ExecutionError::Invocation;
             reject(error);
             return Err(error);
         }

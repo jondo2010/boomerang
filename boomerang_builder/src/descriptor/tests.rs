@@ -74,7 +74,7 @@ fn reaction_declaration_positions_reject_duplicates_and_gaps() {
             .zip(positions)
             .map(|(name, declaration_position)| ReactionSlot {
                 declaration_position,
-                external_effect: false,
+                external_effect: None,
                 id: ReactionSlotId::new(format!("Root/{name}")).unwrap(),
                 reactor: ReactorSlotId::new("Root").unwrap(),
             })
@@ -100,7 +100,7 @@ fn canonical_types_and_local_deployment_slots_are_preserved() {
         reactors: vec![reactor()],
         reactions: vec![ReactionSlot {
             declaration_position: 0,
-            external_effect: false,
+            external_effect: None,
             id: relation.reaction.clone(),
             reactor: root.clone(),
         }],
@@ -168,7 +168,7 @@ fn duplicate_slots_and_dangling_relations_are_rejected() {
 
     let reaction = ReactionSlot {
         declaration_position: 0,
-        external_effect: false,
+        external_effect: None,
         id: ReactionSlotId::new("Root/reaction").unwrap(),
         reactor: ReactorSlotId::new("Root").unwrap(),
     };
@@ -207,7 +207,7 @@ fn dangling_structural_references_are_rejected() {
     dangling!("reactor", reactors: vec![ReactorSlot { capabilities: None, id: ReactorSlotId::new("Root").unwrap(), parent: Some(missing_reactor.clone()) }]);
     dangling!("port", ports: vec![PortSlot { id: PortSlotId::new("Root/p").unwrap(), reactor: missing_reactor.clone(), direction: PortDirection::Input }]);
     dangling!("action", actions: vec![ActionSlot { id: ActionSlotId::new("Root/a").unwrap(), reactor: missing_reactor.clone() }]);
-    dangling!("reaction", reactions: vec![ReactionSlot { declaration_position: 0, external_effect: false, id: ReactionSlotId::new("Root/r").unwrap(), reactor: missing_reactor.clone() }]);
+    dangling!("reaction", reactions: vec![ReactionSlot { declaration_position: 0, external_effect: None, id: ReactionSlotId::new("Root/r").unwrap(), reactor: missing_reactor.clone() }]);
     dangling!("mode", modes: vec![ModeSlot { id: ModeSlotId::new("Root/m").unwrap(), reactor: missing_reactor.clone(), parent: None, initial: false }]);
     dangling!("state", states: vec![StateSlot { id: StateSlotId::new("Root/s").unwrap(), reactor: missing_reactor.clone() }]);
     dangling!("mode", modes: vec![ModeSlot { id: ModeSlotId::new("Root/m").unwrap(), reactor: ReactorSlotId::new("Root").unwrap(), parent: Some(ModeSlotId::new("Root/missing").unwrap()), initial: false }]);

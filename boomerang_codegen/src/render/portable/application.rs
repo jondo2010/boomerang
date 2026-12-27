@@ -229,7 +229,7 @@ fn standalone_application(
             }
             #input_methods
             /// Associate direct-effect evidence with stable authored reactor identities.
-            pub fn direct_effects(&self) -> Result<[(&'static str, runtime::sched::effects::DirectSummary); #reactor_count], runtime::error::ExecutionError> { Ok([#(#summaries),*]) }
+            pub fn direct_effects(&self) -> Result<[(&'static str, runtime::sched::effects::EffectSummary); #reactor_count], runtime::error::ExecutionError> { Ok([#(#summaries),*]) }
             #[allow(dead_code)]
             fn states(&self) -> &States { &self.inner.bindings().states }
             /// Return the number of reported callback invocations.

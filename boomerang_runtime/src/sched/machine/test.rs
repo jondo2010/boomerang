@@ -45,7 +45,7 @@ fn overlapping_shutdown_projections_fit_one_event_slot() {
                         ticket,
                         InvocationReport {
                             actual: ActualInvocation::Body,
-                            effect: DirectOutcome::None,
+                            effect: OutputOutcome::NotReported,
                             commands: &mut [],
                         },
                     )
@@ -149,9 +149,10 @@ fn effect_preparation_runs_outside_the_admission_gate() {
             &mut self,
             slot: crate::storage::BatchSlot,
             sequence: u64,
+            reaction: ReactionIndex,
             permits: (),
         ) -> Result<(), ExecutionError> {
-            NoDeferred.report(slot, sequence, permits)
+            NoDeferred.report(slot, sequence, reaction, permits)
         }
         fn applying_report(&self, _: crate::storage::BatchSlot, _: u64) -> bool {
             false
@@ -159,10 +160,13 @@ fn effect_preparation_runs_outside_the_admission_gate() {
         fn step(&mut self) -> Result<EffectStep, ExecutionError> {
             NoDeferred.step()
         }
+        fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError> {
+            NoDeferred.cancel_pending()
+        }
         fn any_pending(&self) -> bool {
             false
         }
-        fn unfolded_summary(&self, reactor: ReactorIndex) -> DirectSummary {
+        fn unfolded_summary(&self, reactor: ReactorIndex) -> EffectSummary {
             NoDeferred.unfolded_summary(reactor)
         }
         fn pending(&self, reactor: ReactorIndex, bound: ProgressBound) -> bool {
@@ -206,7 +210,7 @@ impl BindingRegistry for Registry {
 #[test]
 fn peer_failure_does_not_discard_accepted_local_commands() {
     use crate::execution::invocation::ActualInvocation;
-    use crate::sched::effects::DirectOutcome;
+    use crate::sched::effects::OutputOutcome;
 
     let image = scheduling_local();
     let mut gate = DeterministicGate::<8, 8>::new(image.reborrow(), profile().epoch).unwrap();
@@ -241,7 +245,7 @@ fn peer_failure_does_not_discard_accepted_local_commands() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         )
@@ -471,7 +475,7 @@ fn reset_preflight_reserves_the_queue_peak_and_reuses_discarded_slots() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         );
@@ -587,7 +591,7 @@ fn modal_reports_respect_committed_finality_through_the_production_gate() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::Committed,
+                effect: OutputOutcome::Direct(DirectOutcome::Committed),
                 commands: &mut commands,
             },
         );
@@ -703,7 +707,7 @@ fn readiness_budget(indices: &[u32]) {
                 invocation,
                 crate::execution::invocation::InvocationReport {
                     actual: crate::execution::invocation::ActualInvocation::Body,
-                    effect: crate::sched::effects::DirectOutcome::None,
+                    effect: crate::sched::effects::OutputOutcome::NotReported,
                     commands: &mut [],
                 },
             )
@@ -806,7 +810,7 @@ fn readiness_bounds_preserve_rank_and_later_lower_index_readiness() {
                 invocation,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: crate::sched::effects::DirectOutcome::None,
+                    effect: crate::sched::effects::OutputOutcome::NotReported,
                     commands: &mut [],
                 },
             )
@@ -928,11 +932,11 @@ fn modal_lifecycle_inputs_are_present_at_dispatch() {
                     payload: Some(pool.insert(42).unwrap()),
                 });
             }
-            DirectOutcome::None
+            OutputOutcome::NotReported
         } else {
             let reaction = &machine.image().enclave().reactions()[ticket.reaction()];
             commands[0] = Some(Command::Mode(reaction.mode_effect().unwrap()));
-            DirectOutcome::None
+            OutputOutcome::NotReported
         };
         machine
             .complete(
@@ -998,7 +1002,7 @@ fn initial_inactive_readiness_survives_history_activation() {
             invocation,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: crate::sched::effects::DirectOutcome::None,
+                effect: crate::sched::effects::OutputOutcome::NotReported,
                 commands: &mut commands,
             },
         )

@@ -135,7 +135,7 @@ fn completed_ingress_restarts_after_revision_change() {
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::None,
+                    effect: OutputOutcome::NotReported,
                     commands: &mut [],
                 },
             )

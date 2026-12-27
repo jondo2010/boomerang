@@ -47,10 +47,20 @@
 //! Ordinary worker claims acquire destination admission alone.
 //! Callbacks, clock reads, payload destruction, and blocking thread waits execute outside admission locks.
 
+mod clock;
 mod config;
 pub(crate) mod control;
 mod destinations;
 mod input;
+#[cfg(feature = "output-observation")]
+pub(crate) mod output;
+#[cfg(feature = "output-observation")]
+/// Only registered workers allocate observation slots.
+type OutputService = Option<output::Service>;
+#[cfg(not(feature = "output-observation"))]
+/// No observation fields or services in the ordinary worker.
+#[derive(Default)]
+struct OutputService;
 mod report;
 mod runner;
 mod setup;

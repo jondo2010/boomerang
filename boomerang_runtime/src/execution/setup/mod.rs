@@ -110,6 +110,7 @@ impl<'i> Prepared<'i> {
             }
         }
         for (reaction, policy) in image.local().reactions.iter() {
+            let row = &image.enclave().reactions()[reaction];
             if image
                 .enclave()
                 .reaction_actions(reaction)
@@ -143,7 +144,7 @@ impl<'i> Prepared<'i> {
                 });
             }
             if policy.deferred_operations > 0
-                && !image.enclave().reactions()[reaction].external_effect()
+                && row.effect_contract() != Some(EffectContract::Supervised)
             {
                 return Err(SetupError::Policy { reaction });
             }

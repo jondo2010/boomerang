@@ -104,6 +104,13 @@ impl Binding {
         Ok(binding.unwrap_or(Self::Infer))
     }
 }
+/// The return type determines whether an effect reports a driver outcome.
+pub enum Effect {
+    /// The reaction returns unit.
+    Unsupervised,
+    /// The reaction returns a driver report.
+    Supervised,
+}
 /// Parsed callback signature shared by both expansion paths.
 pub struct Reaction {
     /// Whether the method handles a missed deadline.
@@ -119,7 +126,7 @@ pub struct Reaction {
     /// Optional start limit and response policy.
     pub deadline: Option<Deadline>,
     /// Whether the method declares external effects.
-    pub effect: bool,
+    pub effect: Option<Effect>,
     /// Optional mode that enables the callback.
     pub mode: Option<Path>,
     /// Parameter types and binding rules in signature order.
@@ -201,10 +208,24 @@ pub fn parse_method(
         .map(|a| a.parse_args::<LitInt>()?.base10_parse())
         .transpose()?
         .unwrap_or(0);
-    let effect = take(&mut method.attrs, "effect")?;
-    if let Some(attr) = &effect {
-        attr.meta.require_path_only()?;
-    }
+    let effect = take(&mut method.attrs, "effect")?
+        .map(|attr| {
+            let unit = match &method.sig.output {
+                syn::ReturnType::Default => true,
+                syn::ReturnType::Type(_, ty) => {
+                    matches!(ty.as_ref(), Type::Tuple(t) if t.elems.is_empty())
+                }
+            };
+            if !matches!(attr.meta, Meta::Path(_)) {
+                return Err(Error::new_spanned(attr, "use #[effect] without arguments"));
+            }
+            Ok(if unit {
+                Effect::Unsupervised
+            } else {
+                Effect::Supervised
+            })
+        })
+        .transpose()?;
     let mode = take(&mut method.attrs, "mode")?
         .map(|attr| attr.parse_args())
         .transpose()?;
@@ -221,7 +242,7 @@ pub fn parse_method(
         triggers,
         priority,
         deadline,
-        effect: effect.is_some(),
+        effect,
         mode,
         params,
     }))))

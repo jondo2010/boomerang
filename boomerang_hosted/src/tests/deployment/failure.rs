@@ -25,7 +25,7 @@ fn callback_panic_reports_failure_before_blocked_peer_returns() {
                 enter.wait();
                 leave.wait();
                 CallbackOutcome {
-                    effect: DirectOutcome::Committed,
+                    effect: OutputOutcome::Direct(DirectOutcome::Committed),
                     failed: false,
                 }
             }))
@@ -188,7 +188,7 @@ fn input_failure_notifies_observer_while_the_worker_cannot_take_another_turn() {
                 entered.send(()).unwrap();
                 held.wait();
                 CallbackOutcome {
-                    effect: DirectOutcome::Committed,
+                    effect: OutputOutcome::Direct(DirectOutcome::Committed),
                     failed: false,
                 }
             }))
@@ -243,9 +243,21 @@ fn callback_failure_is_observable_before_report_import_or_another_worker_turn() 
 #[test]
 fn returned_failure_precedes_report_access_and_later_peer_failure() {
     for (effect, failed, expected) in [
-        (DirectOutcome::Committed, true, ExecutionError::Invocation),
-        (DirectOutcome::Failed, false, ExecutionError::Effect),
-        (DirectOutcome::Unknown, false, ExecutionError::Effect),
+        (
+            OutputOutcome::Direct(DirectOutcome::Committed),
+            true,
+            ExecutionError::Invocation,
+        ),
+        (
+            OutputOutcome::Direct(DirectOutcome::Failed),
+            false,
+            ExecutionError::Effect,
+        ),
+        (
+            OutputOutcome::Direct(DirectOutcome::Unknown),
+            false,
+            ExecutionError::Effect,
+        ),
     ] {
         let release_report = Arc::new(Barrier::new(2));
         let held_report = release_report.clone();
@@ -297,10 +309,16 @@ fn returned_failure_precedes_report_access_and_later_peer_failure() {
             report.workers[&EnclaveId::new("first")].execution.effects[&ReactorIndex::new(0)];
         assert_eq!(
             summary.commitments,
-            u64::from(effect == DirectOutcome::Committed)
+            u64::from(effect == OutputOutcome::Direct(DirectOutcome::Committed))
         );
-        assert_eq!(summary.failed, effect == DirectOutcome::Failed);
-        assert_eq!(summary.unknown, effect == DirectOutcome::Unknown);
+        assert_eq!(
+            summary.failed,
+            effect == OutputOutcome::Direct(DirectOutcome::Failed)
+        );
+        assert_eq!(
+            summary.unknown,
+            effect == OutputOutcome::Direct(DirectOutcome::Unknown)
+        );
     }
 }
 
@@ -311,20 +329,24 @@ fn report_access_panic_preserves_actual_or_unknown_callback_effects() {
         let cleaned = cleanup.clone();
         let mut runner = DeploymentRunner::new(options());
         runner
-            .add::<Definition<0>>(images::profile(), clock(), move |_| {
-                let mut body = Body::new(move || {
-                    assert!(returned, "callback interrupted before actual outcome");
-                    CallbackOutcome {
-                        effect: DirectOutcome::Committed,
-                        failed: false,
-                    }
-                });
-                body.report_panic = true;
-                body.cleanup = Some(Box::new(move || {
-                    cleaned.fetch_add(1, Ordering::SeqCst);
-                }));
-                Ok(body)
-            })
+            .add::<crate::test_support::DriverDefinition>(
+                crate::test_support::driver_profile(),
+                clock(),
+                move |_| {
+                    let mut body = Body::new(move || {
+                        assert!(returned, "callback interrupted before actual outcome");
+                        CallbackOutcome {
+                            effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                            failed: false,
+                        }
+                    });
+                    body.report_panic = true;
+                    body.cleanup = Some(Box::new(move || {
+                        cleaned.fetch_add(1, Ordering::SeqCst);
+                    }));
+                    Ok(body)
+                },
+            )
             .unwrap();
         let mut execution = super::launch(runner);
         let report = execution.join();

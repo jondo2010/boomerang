@@ -431,11 +431,20 @@ impl PortImage {
     }
 }
 
+/// An external callback always requires physical release, even without supervision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EffectContract {
+    /// The callback reports its return without claiming driver acceptance.
+    Unsupervised,
+    /// The driver reports an outcome according to its documented contract.
+    Supervised,
+}
+
 /// An immutable reaction scheduler record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReactionImage {
     /// Declared external-effect callback.
-    external_effect: bool,
+    effect: Option<EffectContract>,
     /// Dense reactor that owns the reaction.
     reactor: ReactorIndex,
     /// Static execution scope containing the reaction.
@@ -479,19 +488,34 @@ impl ReactionImage {
             actions,
             enabled_modes,
             mode_effect: None,
-            external_effect: false,
+            effect: None,
         }
     }
 
-    /// Declares whether the callback performs an external effect.
+    /// Mark the callback as a supervised effect or an ordinary callback.
     pub const fn with_external_effect(mut self, external_effect: bool) -> Self {
-        self.external_effect = external_effect;
+        self.effect = if external_effect {
+            Some(EffectContract::Supervised)
+        } else {
+            None
+        };
+        self
+    }
+
+    /// Return the external operation contract, or None for an ordinary callback.
+    pub const fn effect_contract(&self) -> Option<EffectContract> {
+        self.effect
+    }
+
+    /// Set the external operation contract.
+    pub const fn with_effect_contract(mut self, effect: Option<EffectContract>) -> Self {
+        self.effect = effect;
         self
     }
 
     /// Returns whether the callback declares an external effect.
     pub const fn external_effect(&self) -> bool {
-        self.external_effect
+        self.effect.is_some()
     }
 
     /// Attaches the reaction's canonical compiled mode transition effect.

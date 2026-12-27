@@ -15,7 +15,7 @@ hosted-storage = []
 ## Collect scheduler observations for the host.
 telemetry = ["boomerang_runtime_types/hosted-observation"]
 ## Enable deferred effect handling in the scheduler.
-deferred-effects = []
+deferred-effects = ["boomerang_runtime_types/deferred-effects"]
 
 [dependencies]
 document-features.workspace = true

@@ -13,7 +13,11 @@ use crate::{
 use boomerang_runtime::{
     error::ExecutionError,
     execution::invocation::CallbackOutcome,
-    sched::{effects::DirectOutcome, lifecycle::StopRequest, machine::Terminal},
+    sched::{
+        effects::{DirectOutcome, OutputOutcome},
+        lifecycle::StopRequest,
+        machine::Terminal,
+    },
     time::ExecutionEpoch,
 };
 use boomerang_runtime_types::image::*;

@@ -26,7 +26,8 @@ A successful laptop test cannot establish a deadline bound on a device.
 
 The current hosted federation uses fixed membership.
 It stops on transport failure. It has no automatic rejoin or distributed clock synchronization.
-Manual simulation time, timestamped source progress and passive output observation remain future work.
+The [cosimulation example](output-outcomes.md#drive-a-simulation-from-the-host) uses manual time and passive output observation.
+Independent timestamped source progress remains future work.
 [Diagnostics](diagnostics.md) help you investigate a run, but cannot reconstruct all inputs.
 
 Boomerang makes no hard real-time, fault isolation or safety certification claims.

@@ -23,7 +23,7 @@
 //!
 //! The shared `Participant` applies deployment commands around bounded application turns.
 //! [`drive`] performs native waits only after inspecting the participant's retained wait registration.
-//! Physical deadlines come from the application's native clock.
+//! Physical deadlines come from the application's clock.
 //! A retained signal interrupts those waits after input, stop, progress, or failure publication.
 //!
 //! Before application destruction, the worker copies available effect summaries into native diagnostic records.
@@ -32,6 +32,7 @@
 //! The execution owner later verifies actual thread exit through `JoinHandle::join`.
 //! Callbacks, clock reads, waits, and payload destruction execute outside lifecycle and admission locks.
 
+use super::clock::{HostedClock, WorkerWait};
 use super::{
     control::{Control, Message, WorkerControl},
     destinations::Destinations,
@@ -40,7 +41,7 @@ use super::{
     setup::BindingSetup,
     supervision::WorkerActivity,
 };
-use crate::{ingress::inbox::Inbox, HostedSignal, InputSender, NativeClock, SharedGate};
+use crate::{ingress::inbox::Inbox, HostedSignal, InputSender, SharedGate};
 use boomerang_runtime::{
     error::{ExecutionError, SetupError},
     execution::{
@@ -53,7 +54,7 @@ use boomerang_runtime::{
         timing::Clock,
     },
     sched::{
-        effects::{DirectOutcome, EffectPolicy},
+        effects::{DirectOutcome, EffectPolicy, OutputOutcome},
         lifecycle::DriverRelease,
         machine::{Machine, Terminal},
     },
@@ -64,11 +65,12 @@ use boomerang_runtime::{
     execution::{driver::BatchCallbackOutcome, invocation::Invocation},
     storage::BatchSlot,
 };
-use boomerang_runtime_types::image::{ActionIndex, EnclaveId, ReactionIndex, RouteIndex};
+use boomerang_runtime_types::image::{
+    ActionIndex, EffectContract, EnclaveId, ReactionIndex, RouteIndex,
+};
 use std::{
     panic::{catch_unwind, AssertUnwindSafe},
     sync::{Arc, OnceLock},
-    time::Duration,
 };
 
 /// Copies an available string panic payload or supplies a diagnostic for non-string payloads.
@@ -193,7 +195,7 @@ impl<B: Bindings<()>, P: Executor<B>> SupervisedBindings<'_, B, P> {
     /// Tracks callback activity and retains runtime failures or panic details.
     fn supervise_callback(
         &mut self,
-        external_effect: bool,
+        external_effect: Option<EffectContract>,
         call: impl FnOnce(&mut B, &HostedSignal) -> CallbackOutcome,
     ) -> CallbackOutcome {
         self.activity.enter(WorkerPhase::Callback);
@@ -220,7 +222,7 @@ impl<B: Bindings<()>, P: Executor<B>> SupervisedBindings<'_, B, P> {
                     cause: FailureCause::Panic(panic_message(panic)),
                 });
                 CallbackOutcome {
-                    effect: DirectOutcome::Unknown,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unknown),
                     failed: true,
                 }
             }
@@ -280,7 +282,7 @@ impl<B: Bindings<()>, P: Executor<B>> Bindings<()> for SupervisedBindings<'_, B,
         access: CallbackAccess<'_, ()>,
         machine: &Machine<'_, S, E>,
     ) -> CallbackOutcome {
-        let external_effect = machine.image().enclave().reactions()[selected].external_effect();
+        let external_effect = machine.image().enclave().reactions()[selected].effect_contract();
         self.supervise_callback(external_effect, |inner, _| {
             inner.invoke(selected, access, machine)
         })
@@ -293,7 +295,7 @@ impl<B: Bindings<()>, P: Executor<B>> Bindings<()> for SupervisedBindings<'_, B,
         machine: &Machine<'_, S, E>,
         mut reject: impl FnMut(ExecutionError),
     ) -> CallbackOutcome {
-        let external_effect = machine.image().enclave().reactions()[selected].external_effect();
+        let external_effect = machine.image().enclave().reactions()[selected].effect_contract();
         let enclave = self.enclave;
         self.supervise_callback(external_effect, |inner, signal| {
             inner.stage_result(selected, access, machine, |error| {
@@ -403,6 +405,8 @@ impl<B: Bindings<()>, P: Executor<B>> CallbackResult for &mut SupervisedBindings
 
 /// Shared execution identity and native ownership transferred into one worker's entry function.
 pub(super) struct WorkerStart {
+    /// Passive evidence requests selected at registration.
+    pub output: super::OutputService,
     /// Shared execution identity.
     pub diagnostics: boomerang_runtime::diagnostics::Diagnostics,
     /// Worker-owned duplex endpoint for startup barriers and participant exchanges.
@@ -423,10 +427,8 @@ pub(super) type PreparedInput<D> =
     OnceLock<InputSender<SharedGate<<D as ApplicationDefinition>::Gate>>>;
 
 /// Captures worker constructors for deferred launch.
-pub(super) fn entry<D, R: 'static, B, X, P>(
-    prepare_driver: impl FnOnce(NativeClock, &WorkerStart) -> Result<(X, P), ExecutionError>
-        + Send
-        + 'static,
+pub(super) fn entry<D, R: 'static, B, X, P, C: HostedClock>(
+    prepare_driver: impl FnOnce(C, &WorkerStart) -> Result<(X, P), ExecutionError> + Send + 'static,
     prepare_execution_resources: impl FnOnce() -> Result<DefinedResources<D>, SetupError<'static>>
         + Send
         + 'static,
@@ -434,16 +436,16 @@ pub(super) fn entry<D, R: 'static, B, X, P>(
         impl FnOnce(ExecutionEpoch) -> Result<R, ExecutionError> + Send + 'static,
         impl FnOnce(FactoryContext<'_>, R) -> Result<B, ExecutionError> + Send + 'static,
     >,
-) -> impl FnOnce(WorkerStart, NativeClock, &PreparedInput<D>) + Send + 'static
+) -> impl FnOnce(WorkerStart, C, &PreparedInput<D>) + Send + 'static
 where
     D: ApplicationDefinition,
     D::Gate: IngressGate<Value: Send + 'static> + Send + 'static,
     B: Bindings<()> + IngressBinding<<D::Gate as IngressGate>::Value>,
-    X: ExecutionPolicy<NativeClock>,
+    X: ExecutionPolicy<C>,
     P: Executor<B>,
 {
     move |start, clock, prepared_input| {
-        run::<D, R, B, X, P>(
+        run::<D, R, B, X, P, C>(
             start,
             clock,
             prepare_driver,
@@ -462,10 +464,10 @@ where
 /// Its initializer receives that storage and same-deployment route access after the barrier.
 /// The worker publishes its inbox sender through `prepared_input` before the preparation barrier.
 /// An outer unwind boundary records failures outside the narrower callback and factory boundaries.
-fn run<D, R: 'static, B, X, P>(
+fn run<D, R: 'static, B, X, P, C: HostedClock>(
     start: WorkerStart,
-    clock: NativeClock,
-    prepare_driver: impl FnOnce(NativeClock, &WorkerStart) -> Result<(X, P), ExecutionError>,
+    mut clock: C,
+    prepare_driver: impl FnOnce(C, &WorkerStart) -> Result<(X, P), ExecutionError>,
     prepare_execution_resources: impl FnOnce() -> Result<DefinedResources<D>, SetupError<'static>>,
     binding_setup: BindingSetup<
         impl FnOnce(ExecutionEpoch) -> Result<R, ExecutionError>,
@@ -477,7 +479,7 @@ fn run<D, R: 'static, B, X, P>(
     D::Gate: IngressGate + Send + 'static,
     <D::Gate as IngressGate>::Value: Send + 'static,
     B: Bindings<()> + IngressBinding<<D::Gate as IngressGate>::Value>,
-    X: ExecutionPolicy<NativeClock>,
+    X: ExecutionPolicy<C>,
     P: Executor<B>,
 {
     let control = start.control.clone();
@@ -491,12 +493,10 @@ fn run<D, R: 'static, B, X, P>(
     let activity = WorkerActivity::new(&control, enclave);
     let result = catch_unwind(AssertUnwindSafe(|| {
         let prepared = (|| {
-            clock
-                .deadline(boomerang_runtime::time::ClockSample {
-                    epoch,
-                    elapsed: Duration::ZERO,
-                })
-                .map_err(FailureCause::Runtime)?;
+            if clock.epoch() != epoch {
+                return Err(FailureCause::Runtime(ExecutionError::Timing));
+            }
+            clock.prepare_worker::<D>();
             let driver = prepare_driver(clock, &start).map_err(FailureCause::Runtime)?;
             let mut execution_resources = prepare_execution_resources()
                 .map_err(|error| FailureCause::Setup(error.to_string()))?
@@ -530,6 +530,7 @@ fn run<D, R: 'static, B, X, P>(
             }
         };
         let WorkerStart {
+            output,
             access,
             destinations,
             signal,
@@ -587,7 +588,7 @@ fn run<D, R: 'static, B, X, P>(
         if ready {
             activity.stage(WorkerPhase::Running);
             let outcome = catch_unwind(AssertUnwindSafe(|| {
-                drive::<D, _, X>(&mut participant, &activity)
+                drive::<D, _, X, C>(&mut participant, &activity, &output)
             }));
             match outcome {
                 // The participant reports terminal classification through its typed protocol.
@@ -600,6 +601,8 @@ fn run<D, R: 'static, B, X, P>(
                 }),
             }
         }
+        #[cfg(feature = "output-observation")]
+        drop(output);
         let app = participant.into_application();
         let effects =
             crate::EnclaveReport::collect_effects::<D>(|reactor| app.direct_effects(reactor));
@@ -633,10 +636,10 @@ fn run<D, R: 'static, B, X, P>(
     activity.stage(WorkerPhase::Exited);
 }
 /// Shared participant over the definition's original storage with native gate, signal, clock, and supervised bindings.
-type WorkerParticipant<D, B, X> = Participant<
+type WorkerParticipant<D, B, X, C> = Participant<
     DefinedInstance<
         D,
-        NativeClock,
+        C,
         HostedSignal,
         Inbox<SharedGate<<D as ApplicationDefinition>::Gate>>,
         B,
@@ -645,22 +648,44 @@ type WorkerParticipant<D, B, X> = Participant<
     WorkerControl,
 >;
 
-/// Advances shared participant turns and performs interruptible native waits for retained prerequisites.
+/// Advances shared participant turns and performs interruptible waits for retained prerequisites.
 /// Driver errors latch the shared failure before later turns drain the failed machine.
-fn drive<D, B, X>(
-    participant: &mut WorkerParticipant<D, B, X>,
+fn drive<D, B, X, C: HostedClock>(
+    participant: &mut WorkerParticipant<D, B, X, C>,
     activity: &WorkerActivity<'_>,
+    _output: &super::OutputService,
 ) -> Result<Terminal, ExecutionError>
 where
     D: ApplicationDefinition,
     D::Gate: IngressGate + Send + 'static,
     B: Bindings<()> + IngressBinding<<D::Gate as IngressGate>::Value>,
-    X: ExecutionPolicy<NativeClock>,
+    X: ExecutionPolicy<C>,
 {
     loop {
         let observed = participant.application().signal().token();
         let step = participant.step();
         let app = participant.application();
+        #[cfg(feature = "output-observation")]
+        let requested = _output.as_ref().and_then(|service| {
+            if step.is_err() {
+                return None;
+            }
+            service.poll(
+                matches!(
+                    step,
+                    Ok(DriverStep::Pending {
+                        registration: WaitRegistration::Armed,
+                        ..
+                    })
+                ),
+                |owner, bound| {
+                    (
+                        app.output_completion(owner, bound),
+                        app.direct_effects(owner),
+                    )
+                },
+            )
+        });
         match step {
             Ok(DriverStep::Continue) => {}
             Ok(DriverStep::Terminal(terminal)) => return Ok(terminal),
@@ -669,20 +694,20 @@ where
                 if registration == WaitRegistration::Ready {
                     continue;
                 }
-                let deadline = wait
-                    .physical_release
-                    .map(|release| app.clock().deadline(release))
-                    .transpose()?;
+                let clock = app.clock();
+                #[cfg(feature = "output-observation")]
+                let deadline = clock.observation_deadline(_output, requested);
                 activity.stage(WorkerPhase::Waiting);
-                app.diagnostic_scope()
-                    .record(boomerang_runtime::diagnostics::Event::Lifecycle(
-                        "worker_wait",
-                    ));
-                app.signal().wait(observed, deadline);
-                app.diagnostic_scope()
-                    .record(boomerang_runtime::diagnostics::Event::Lifecycle(
-                        "worker_wake",
-                    ));
+                clock.wait(
+                    WorkerWait {
+                        signal: app.signal(),
+                        observed,
+                        release: wait.physical_release,
+                        scope: app.diagnostic_scope(),
+                    },
+                    #[cfg(feature = "output-observation")]
+                    deadline,
+                )?;
                 activity.stage(WorkerPhase::Running);
             }
         }

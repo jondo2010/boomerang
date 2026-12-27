@@ -1,6 +1,7 @@
 //! Check command capacity and retain device outcomes across journal rejection.
 
 use super::*;
+use boomerang_runtime_types::image::EffectContract;
 
 impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     /// Selects the actual callback only when the deadline companion authorizes its handler.
@@ -27,22 +28,27 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     pub(super) fn record_direct_outcome(
         &mut self,
         actual: ReactionIndex,
-        outcome: DirectOutcome,
+        outcome: OutputOutcome,
         skipped: bool,
     ) -> Result<bool, ExecutionError> {
         let reaction = &self.prepared.image().enclave().reactions()[actual];
         let mut parts = self.storage.parts();
         let state = &mut parts.reactors[reaction.reactor()];
         match outcome {
-            DirectOutcome::Committed => {
+            OutputOutcome::Direct(DirectOutcome::Committed) => {
                 state.commitments = state
                     .commitments
                     .checked_add(1)
                     .ok_or(ExecutionError::Effect)?
             }
-            DirectOutcome::Failed => state.effect_failed = true,
-            DirectOutcome::Unknown => state.effect_unknown = true,
-            DirectOutcome::None if reaction.external_effect() && !skipped => {
+            OutputOutcome::Direct(DirectOutcome::Failed) => state.effect_failed = true,
+            OutputOutcome::Direct(DirectOutcome::Unknown) => state.effect_unknown = true,
+            OutputOutcome::NotReported if reaction.external_effect() && !skipped => {
+                state.effect_unknown = true
+            }
+            OutputOutcome::Unsupervised
+                if reaction.effect_contract() == Some(EffectContract::Supervised) && !skipped =>
+            {
                 state.effect_unknown = true
             }
             _ => {}
@@ -402,15 +408,34 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
 impl<S: SchedulerStorage, const N: usize, const A: usize, const B: usize>
     Machine<'_, S, crate::sched::effects::BoundedDeferred<N, A, B>>
 {
+    /// Abort and failure keep ingress closed even if route cleanup restarts.
+    fn check_effect_ingress(&self) -> Result<(), ExecutionError> {
+        if self.lifecycle.abort
+            || self.failure.is_some()
+            || matches!(
+                self.lifecycle.stage,
+                ShutdownStage::Finality(_)
+                    | ShutdownStage::RouteFinality(_)
+                    | ShutdownStage::RouteSettlement(_)
+                    | ShutdownStage::Done
+            )
+        {
+            return Err(ExecutionError::StaleIdentity);
+        }
+        Ok(())
+    }
+
     /// Queues one bounded deferred-operation outcome for later owner maintenance.
     ///
     /// Operation identity checks reject stale epochs and generations.
+    /// Returns `StaleIdentity` after terminal settlement closes driver ingress.
     /// Accepted evidence restarts ingress coordination; the machine retains protocol or capacity failures without discarding known commitments.
     pub fn acknowledge(
         &mut self,
         operation: crate::storage::OperationId,
         outcome: DeferredOutcome,
     ) -> Result<(), ExecutionError> {
+        self.check_effect_ingress()?;
         let result = self.effects.acknowledge(operation, outcome);
         self.boundary.restart_ingress();
         if let Err(error) = result {
@@ -424,10 +449,12 @@ impl<S: SchedulerStorage, const N: usize, const A: usize, const B: usize>
     ///
     /// The ledger preserves any known terminal outcome and marks an otherwise unresolved commitment unknown.
     /// A non-stale failure enters the machine's retained failure accounting.
+    /// Returns `StaleIdentity` after terminal settlement closes driver ingress.
     pub fn operation_timeout(
         &mut self,
         operation: crate::storage::OperationId,
     ) -> Result<(), ExecutionError> {
+        self.check_effect_ingress()?;
         let result = self.effects.timeout(operation);
         if let Err(error) = result {
             if error != ExecutionError::StaleIdentity {

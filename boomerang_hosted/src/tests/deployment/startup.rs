@@ -175,7 +175,7 @@ fn compiled_target_and_selected_enclave_identity_fail_before_factories() {
         images,
     )
     .unwrap();
-    assert!(DeploymentRunner::for_federate(
+    assert!(DeploymentRunner::<NativeClock>::for_federate(
         FederateImageView::new(image.descriptor().clone(), images).unwrap(),
         TargetId::new("board"),
         RuntimeBackendId::new("native"),
@@ -206,7 +206,7 @@ fn native_clock_epoch_is_checked_before_authored_factory() {
     runner
         .add::<Definition<0>>(
             images::profile(),
-            NativeClock::new(ExecutionEpoch(2)),
+            NativeClock::new().bind(ExecutionEpoch(2)),
             move |_| {
                 observed.fetch_add(1, Ordering::SeqCst);
                 Ok(Body::new(CallbackOutcome::unit))

@@ -36,13 +36,17 @@ use std::{
     sync::{mpsc, Arc, Barrier, Mutex},
 };
 
-pub(crate) struct Definition<const ID: usize, const BAD: bool = false>;
-impl<const ID: usize, const BAD: bool> BindingRegistry for Definition<ID, BAD> {
+pub(crate) struct Definition<const ID: usize, const BAD: bool = false, const EFFECT: bool = false>;
+impl<const ID: usize, const BAD: bool, const EFFECT: bool> BindingRegistry
+    for Definition<ID, BAD, EFFECT>
+{
     fn kind(&self, slot: BindingSlotIndex) -> Option<BindingKind> {
         images::Bindings.kind(slot)
     }
 }
-impl<const ID: usize, const BAD: bool> ApplicationDefinition for Definition<ID, BAD> {
+impl<const ID: usize, const BAD: bool, const EFFECT: bool> ApplicationDefinition
+    for Definition<ID, BAD, EFFECT>
+{
     const REGISTRY: &'static Self = &Self;
     type Storage = InlineSchedulerStorage<8, 8>;
     type Gate = IngressBacking<'static, u32, 2, 1>;
@@ -50,6 +54,12 @@ impl<const ID: usize, const BAD: bool> ApplicationDefinition for Definition<ID, 
     const ALLOW_EXECUTE_LATE: bool = false;
     fn schedule() -> LocalScheduleView<'static> {
         let mut image = images::IMAGE.clone();
+        if EFFECT {
+            static ROWS: std::sync::LazyLock<[ReactionImage; 1]> = std::sync::LazyLock::new(|| {
+                [images::REACTIONS[0].clone().with_external_effect(true)]
+            });
+            image.reactions = tinymap::TinyMapRef::from_slice(&*ROWS);
+        }
         image.enclave_id = EnclaveId::new(if ID == 0 { "first" } else { "second" });
         LocalScheduleView::new(EnclaveImageView::new(image).unwrap(), images::LOCAL).unwrap()
     }
@@ -66,6 +76,13 @@ impl<const ID: usize, const BAD: bool> ApplicationDefinition for Definition<ID, 
         epoch: ExecutionEpoch,
     ) -> Result<Self::Gate, ExecutionError> {
         IngressBacking::new(local, epoch)
+    }
+}
+pub(crate) type DriverDefinition = Definition<0, false, true>;
+pub(crate) fn driver_profile() -> boomerang_runtime::execution::setup::ExecutionProfile {
+    boomerang_runtime::execution::setup::ExecutionProfile {
+        physical_mapping: true,
+        ..images::profile()
     }
 }
 pub(crate) struct Body {
@@ -141,7 +158,7 @@ pub(crate) fn options() -> ExecutionOptions {
     }
 }
 pub(crate) fn clock() -> NativeClock {
-    NativeClock::new(images::profile().epoch)
+    NativeClock::new().bind(images::profile().epoch)
 }
 
 /// Runs the blocking public entrypoint on a harness-owned caller thread.

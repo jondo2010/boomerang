@@ -40,7 +40,7 @@ pub fn trace() {
         ..Default::default()
     });
     let mut inputs = runner
-        .add_prepared_deployment(parts, NativeClock::new(profile.epoch))
+        .add_prepared_deployment(parts, NativeClock::new())
         .unwrap();
     assert!(!inputs.is_ready());
     let rejected = inputs.submit_source_action_Source_2fnative(91).unwrap_err();
@@ -100,7 +100,7 @@ fn generated_worker_preserves_input_order_under_sustained_backpressure() {
         });
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     let mut inputs = runner
-        .add_prepared_deployment(parts, NativeClock::new(profile.epoch))
+        .add_prepared_deployment(parts, NativeClock::new())
         .unwrap();
     let control = runner.handle();
     let worker = std::thread::spawn(move || runner.run());

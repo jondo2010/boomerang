@@ -80,6 +80,12 @@ impl Default for HostedSignal {
 }
 
 impl HostedSignal {
+    /// Index in the roster that also owns this worker's physical deadline.
+    #[cfg(feature = "manual-clock")]
+    pub(crate) fn worker_index(&self) -> usize {
+        self.worker
+    }
+
     /// Allocates `workers` notification states with shared failure broadcast during setup.
     ///
     /// The returned vector contains one handle per worker, in notification-index order.

@@ -81,6 +81,7 @@ members = [
     "tests/vehicle",
     "tests/vehicle/vehicle-*",
     "examples/deployment",
+    "examples/cosimulation",
     "examples/parallel-fanout",
     "examples/snake",
     "examples/snake/game",

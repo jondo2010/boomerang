@@ -6,11 +6,15 @@
 //! Each call to [`ReactorImplementation::invoke`] borrows a [`Frame`] for that invocation only.
 
 use super::*;
-pub use boomerang_runtime_types::image::DeadlineMiss;
+pub use boomerang_runtime_types::effects::{DirectOutcome, OutputOutcome};
+pub use boomerang_runtime_types::image::{DeadlineMiss, EffectContract};
 /// Static diagnostic returned by reactor configuration, initialization or execution.
 pub type Error = &'static str;
 /// Result of a reaction that completes successfully or reports a reactor error.
 pub type ReactionResult = Result<(), Error>;
+
+/// A callback returns a report or a binding error.
+pub type InvocationResult = Result<OutputOutcome, Error>;
 
 /// Public shape and private resources for one configured instance.
 pub trait Reactor {
@@ -75,12 +79,12 @@ pub trait Describe: Sized + 'static {
 /// The `reactions` attribute generates this implementation for annotated methods.
 pub trait ReactorImplementation: Describe {
     /// Invoke by name for explicit callers and handwritten implementations.
-    fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> ReactionResult;
+    fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> InvocationResult;
 
     /// Hosted plans retain the implementation-local position in Describe::describe.
     /// Handwritten implementations can keep their original name-based entry point.
     #[doc(hidden)]
-    fn invoke_index(&mut self, index: usize, frame: &Frame<'_>) -> ReactionResult {
+    fn invoke_index(&mut self, index: usize, frame: &Frame<'_>) -> InvocationResult {
         Self::describe(|rows| {
             let row = rows.get(index).ok_or("unknown callback")?;
             self.invoke(row.id, frame)
@@ -93,7 +97,7 @@ pub trait ReactorImplementation: Describe {
 #[doc(hidden)]
 pub trait InvokeReaction<Key>: ReactorImplementation {
     /// Invoke the reaction selected by the generated method key.
-    fn invoke_reaction(&mut self, frame: &Frame<'_>) -> ReactionResult;
+    fn invoke_reaction(&mut self, frame: &Frame<'_>) -> InvocationResult;
 }
 /// Access that one reaction parameter requests from its invocation frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,8 +151,8 @@ pub struct Arg {
 pub struct Signature<'a> {
     /// Declared priority for ordering reactions.
     pub priority: i32,
-    /// Whether the reaction reports the outcome of an external operation.
-    pub effect: bool,
+    /// External operation contract, or None for an ordinary reaction.
+    pub effect: Option<EffectContract>,
     /// Named deadline resource and the selected response to a late start.
     pub deadline: Option<(&'static str, DeadlineMiss<&'static str>)>,
     /// Name of the mode that enables this reaction, or an empty string if unrestricted.
@@ -192,7 +196,7 @@ pub struct Slot<'a> {
     /// Current scalar value, if the slot supplies one.
     pub value: Option<&'a dyn Any>,
 }
-/// Receive commands and direct effect reports from a reaction.
+/// Receive commands from a reaction.
 /// A rejected scheduling request must leave the original value in its publication slot.
 pub trait Sink {
     /// Schedule a value at `path` with an additional delay in nanoseconds.
@@ -203,11 +207,6 @@ pub trait Sink {
     fn command(&self, _: Role, _: &str, _: u64, _: &mut dyn Any) -> ReactionResult {
         Err("unsupported command")
     }
-    /// Record an external outcome independently of the reaction's command result.
-    fn effect(&self, _: DirectOutcome) -> ReactionResult {
-        Err("unsupported effect")
-    }
-
     /// Submit an output value to the port at `path`.
     fn publish(&self, path: &str, value: &mut dyn Publication) -> ReactionResult;
 }
@@ -220,7 +219,7 @@ pub struct Frame<'a> {
     pub(crate) info: Info,
     /// Retains command errors until the callback finishes.
     pub(crate) failure: core::cell::Cell<Option<Error>>,
-    /// Routes commands and direct effects to the execution adapter.
+    /// Routes commands to the execution adapter.
     pub(crate) sink: &'a dyn Sink,
 }
 impl Frame<'_> {
@@ -232,8 +231,9 @@ impl Frame<'_> {
         result
     }
     /// Gives the first command failure priority over the callback result.
-    pub fn finish(&self, result: ReactionResult) -> ReactionResult {
-        self.failure.get().map_or(result, Err)
+    pub(crate) fn finish(&self, result: InvocationResult) -> (OutputOutcome, ReactionResult) {
+        let report = result.unwrap_or(OutputOutcome::NotReported);
+        (report, self.failure.get().map_or(result.map(|_| ()), Err))
     }
 
     /// Check every positional capability before the adapter borrows any value.
@@ -251,10 +251,6 @@ impl Frame<'_> {
             }
         }
         Ok(())
-    }
-    /// Report the actual external outcome and retain any reporting error.
-    pub fn effect(&self, outcome: DirectOutcome) -> ReactionResult {
-        self.retain(self.sink.effect(outcome))
     }
 }
 impl<'a, T: 'static> Param<'a> for &'a T {

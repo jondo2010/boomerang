@@ -137,9 +137,9 @@ fn storage_domains_require_exact_shape() {
     ));
 }
 
-/// Verifies that deferred submissions require a declared external effect.
+/// Verifies that deferred submissions require a supervised external effect.
 #[test]
-fn deferred_submissions_require_a_declared_external_effect() {
+fn deferred_submissions_require_a_supervised_external_effect() {
     let base = local();
     let policies = [ReactionPolicyImage {
         deferred_operations: 1,
@@ -154,8 +154,19 @@ fn deferred_submissions_require_a_declared_external_effect() {
         },
         ..*base.local()
     };
-    let view = LocalScheduleView::new(base.enclave().reborrow(), local_image).unwrap();
-    assert!(
-        matches!(Prepared::new(view,ExecutionProfile{physical_mapping:true,..profile()},&Bindings,true),Err(SetupError::Policy{reaction}) if reaction==ReactionIndex::new(0))
-    );
+    for contract in [None, Some(EffectContract::Unsupervised)] {
+        let reactions = [REACTIONS[0].clone().with_effect_contract(contract)];
+        let image = EnclaveImageView::new(EnclaveImage {
+            reactions: TinyMapRef::from_slice(&reactions),
+            ..IMAGE.clone()
+        })
+        .unwrap();
+        let view = LocalScheduleView::new(image, local_image).unwrap();
+        let profile = ExecutionProfile {
+            physical_mapping: true,
+            ..profile()
+        };
+        assert!(matches!(Prepared::new(view, profile, &Bindings, true),
+            Err(SetupError::Policy { reaction }) if reaction == ReactionIndex::new(0)));
+    }
 }

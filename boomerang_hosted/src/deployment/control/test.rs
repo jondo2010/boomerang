@@ -13,7 +13,11 @@ use boomerang_runtime::{
         failure::FailureSignal,
         invocation::{CallbackOutcome, Command},
     },
-    sched::{effects::DirectOutcome, lifecycle::StopRequest, machine::Terminal},
+    sched::{
+        effects::{DirectOutcome, OutputOutcome},
+        lifecycle::StopRequest,
+        machine::Terminal,
+    },
     time::Tag,
 };
 use boomerang_runtime_types::image::*;
@@ -89,18 +93,22 @@ fn callback_returns_to_its_journal_without_lifecycle_access() {
         let (journal, imported) = mpsc::channel();
         let mut runner = DeploymentRunner::new(opts);
         runner
-            .add::<Definition<0>>(images::profile(), clock(), move |_| {
-                let mut body = Body::new(move || {
-                    entered.send(()).unwrap();
-                    held_callback.wait();
-                    CallbackOutcome {
-                        effect: DirectOutcome::Committed,
-                        failed: false,
-                    }
-                });
-                body.report_hold = Some((journal, held_journal));
-                Ok(body)
-            })
+            .add::<crate::test_support::DriverDefinition>(
+                crate::test_support::driver_profile(),
+                clock(),
+                move |_| {
+                    let mut body = Body::new(move || {
+                        entered.send(()).unwrap();
+                        held_callback.wait();
+                        CallbackOutcome {
+                            effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                            failed: false,
+                        }
+                    });
+                    body.report_hold = Some((journal, held_journal));
+                    Ok(body)
+                },
+            )
             .unwrap();
         let (control, mut execution) = launch(runner);
         ready.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -135,7 +143,8 @@ fn external_abort_interrupts_native_physical_waits() {
         runner
             .add::<Definition<0>>(
                 opts,
-                NativeClock::new(opts.epoch)
+                NativeClock::new()
+                    .bind(opts.epoch)
                     .with_origin_for_test(Instant::now() + Duration::from_secs(3600)),
                 move |_| {
                     Ok(Body::new(move || {
@@ -516,14 +525,22 @@ fn ordinary_gate_work_completes_while_lifecycle_control_is_held() {
 fn completed_commitment_survives_a_later_peer_failure() {
     let fail = Arc::new(Barrier::new(2));
     let held = fail.clone();
+    let (sent, committed) = mpsc::channel();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     runner
-        .add::<Definition<0>>(images::profile(), clock(), |_| {
-            Ok(Body::new(|| CallbackOutcome {
-                effect: DirectOutcome::Committed,
-                failed: false,
-            }))
-        })
+        .add::<crate::test_support::DriverDefinition>(
+            crate::test_support::driver_profile(),
+            clock(),
+            move |_| {
+                Ok(Body::new(move || {
+                    sent.send(()).unwrap();
+                    CallbackOutcome {
+                        effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                        failed: false,
+                    }
+                }))
+            },
+        )
         .unwrap();
     runner
         .add::<Definition<1>>(images::profile(), clock(), move |_| {
@@ -534,6 +551,8 @@ fn completed_commitment_survives_a_later_peer_failure() {
         })
         .unwrap();
     let (_control, mut execution) = launch(runner);
+    // A physical release wait can also precede the callback.
+    committed.recv_timeout(Duration::from_secs(5)).unwrap();
     wait_phase(
         &execution.observer(),
         EnclaveId::new("first"),
@@ -549,5 +568,107 @@ fn completed_commitment_survives_a_later_peer_failure() {
         report.workers[&EnclaveId::new("first")].execution.effects[&ReactorIndex::new(0)]
             .commitments,
         1
+    );
+}
+
+#[cfg(feature = "output-observation")]
+#[test]
+fn output_waits_are_local_to_the_selected_enclave_and_epoch() {
+    use crate::ObserveError;
+    use boomerang_runtime::time::ProgressBound;
+    let mut runner = DeploymentRunner::new(ExecutionOptions::default());
+    let (release, held) = mpsc::channel();
+    let (entered, started) = mpsc::channel();
+    runner
+        .add::<fixtures::DriverDefinition>(fixtures::driver_profile(), clock(), |_| {
+            Ok(Body::new(|| CallbackOutcome {
+                effect: OutputOutcome::Direct(DirectOutcome::Committed),
+                failed: false,
+            }))
+        })
+        .unwrap();
+    runner
+        .add::<Definition<1>>(fixtures::driver_profile(), clock(), move |_| {
+            Ok(Body::new(move || {
+                entered.send(()).unwrap();
+                held.recv_timeout(Duration::from_secs(10)).unwrap();
+                CallbackOutcome::unit()
+            }))
+        })
+        .unwrap();
+    let owner = ReactorIndex::new(0);
+    let first = runner
+        .output_observer(EnclaveId::new("first"), owner)
+        .unwrap();
+    let second = runner
+        .output_observer(EnclaveId::new("second"), owner)
+        .unwrap();
+    let bound = ProgressBound::ThroughTime(Duration::from_millis(55));
+    let pending = second.request(bound).unwrap();
+    let request = first.request(bound).unwrap();
+    assert!(matches!(first.request(bound), Err(ObserveError::Busy)));
+    let (_, mut execution) = launch(runner);
+    started.recv_timeout(Duration::from_secs(5)).unwrap();
+    let proof = request.wait_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(proof.bound, bound);
+    assert_eq!(proof.enclave, EnclaveId::new("first"));
+    assert_eq!(proof.epoch, images::profile().epoch);
+    assert_eq!(proof.reactor, owner);
+    assert_eq!(proof.effects.commitments, 1);
+    assert_eq!(
+        pending.wait_timeout(Duration::ZERO),
+        Err(ObserveError::Timeout)
+    );
+    let next = second
+        .request(ProgressBound::ThroughTag(Tag::ZERO))
+        .unwrap();
+    release.send(()).unwrap();
+    assert_eq!(
+        next.wait_timeout(Duration::from_secs(5)).unwrap().bound,
+        ProgressBound::ThroughTag(Tag::ZERO)
+    );
+    let unfinished = first
+        .request(ProgressBound::ThroughTime(Duration::from_secs(3600)))
+        .unwrap();
+    execution.stop(StopRequest::Abort).unwrap();
+    execution.join();
+    assert!(unfinished.wait().is_err());
+    assert!(first.request(bound).is_err());
+}
+
+#[cfg(feature = "output-observation")]
+#[test]
+fn deployment_failure_during_proof_precedes_reply() {
+    use boomerang_runtime::{
+        error::ExecutionError,
+        sched::{effects::EffectSummary, progress::Completion},
+        time::{ExecutionEpoch, ProgressBound},
+    };
+    let (control, _coordinator) = super::Control::new(ExecutionOptions::default());
+    let service = crate::deployment::output::Service::new(
+        ExecutionEpoch(1),
+        EnclaveId::new("first"),
+        Some(std::time::Instant::now()),
+        control.clone(),
+    );
+    let observer = service.observer(ReactorIndex::new(0));
+    let request = observer
+        .request(ProgressBound::ThroughTime(Duration::ZERO))
+        .unwrap();
+    service.poll(false, |_, _| {
+        control.failure.set(ExecutionError::Invocation).unwrap();
+        (
+            Completion::Complete,
+            Ok(EffectSummary {
+                commitments: 1,
+                failed: false,
+                unknown: false,
+            }),
+        )
+    });
+    drop(_coordinator);
+    assert_eq!(
+        request.wait(),
+        Err(crate::ObserveError::Failed(ExecutionError::Invocation))
     );
 }

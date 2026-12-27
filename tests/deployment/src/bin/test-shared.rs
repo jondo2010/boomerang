@@ -22,7 +22,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         allow_execute_late: false,
     })?;
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
-    let _inputs = runner.add_prepared_deployment(parts, NativeClock::new(epoch))?;
+    let _inputs = runner.add_prepared_deployment(parts, NativeClock::new())?;
     let report = runner.run();
     assert!(report.failure.is_none(), "{report:?}");
     assert_eq!(report.workers.len(), 1);

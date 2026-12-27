@@ -137,8 +137,8 @@ impl ReactionArgument {
 pub struct ReactionDeclaration {
     /// Relative start deadline in nanoseconds and selected response.
     pub deadline: Option<(u64, DeadlineMiss<String>)>,
-    /// This body reports an explicit external effect outcome.
-    pub external_effect: bool,
+    /// External operation contract, or None for an ordinary reaction.
+    pub external_effect: Option<boomerang_runtime_types::image::EffectContract>,
     /// Optional reactor-local mode scope.
     pub mode: Option<String>,
     /// Exclusive state access requested by the receiver.

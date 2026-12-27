@@ -468,10 +468,10 @@ fn rejected_conversion_discards_nested_submission_before_reuse() {
     let drops = Cell::new(0);
     let mut rows = FixedCommands::<Owned<'_>, 2>::default();
     let port = PortIndex::new(0);
-    let mut effect = crate::sched::effects::DirectOutcome::None;
+
     let mut original = Some(Owned(&drops));
     {
-        let writer = rows.writer(None, &mut effect);
+        let writer = rows.writer(None);
         let result = writer.publish(port, || {
             writer.publish(port, || Ok(Owned(&drops)))?;
             assert_eq!(
@@ -484,7 +484,7 @@ fn rejected_conversion_discards_nested_submission_before_reuse() {
         assert_eq!(drops.get(), 0);
     }
     {
-        let writer = rows.writer(None, &mut effect);
+        let writer = rows.writer(None);
         assert_eq!(drops.get(), 1);
         writer
             .publish(port, || Ok(original.take().unwrap()))
@@ -492,21 +492,4 @@ fn rejected_conversion_discards_nested_submission_before_reuse() {
     }
     drop(rows);
     assert_eq!(drops.get(), 2);
-}
-
-#[test]
-fn committed_effect_survives_unwind_and_resets_on_reuse() {
-    extern crate std;
-    use crate::sched::effects::DirectOutcome;
-    let mut rows = FixedCommands::<(), 0>::default();
-    let mut effect = DirectOutcome::None;
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        let writer = rows.writer(None, &mut effect);
-        writer.record_effect(DirectOutcome::Committed);
-        panic!("device failed after committing");
-    }));
-    assert!(result.is_err());
-    assert_eq!(effect, DirectOutcome::Committed);
-    let _ = rows.writer(None, &mut effect);
-    assert_eq!(effect, DirectOutcome::None);
 }

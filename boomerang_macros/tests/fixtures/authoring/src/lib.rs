@@ -65,7 +65,7 @@ struct BadEffect;
 impl BadEffect {
     #[reaction]
     #[effect]
-    fn incomplete(&self) {}
+    fn incomplete(&self) -> bool { false }
 }
 
 #[cfg(feature = "escape")]

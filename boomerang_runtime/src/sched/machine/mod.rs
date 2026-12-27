@@ -41,7 +41,8 @@ use crate::{
         setup::Prepared,
     },
     sched::effects::{
-        DeferredOutcome, DirectOutcome, DirectSummary, EffectPolicy, EffectReservation, EffectStep,
+        DeferredOutcome, DirectOutcome, EffectPolicy, EffectReservation, EffectStep, EffectSummary,
+        EffectUpdate, OutputOutcome,
     },
     storage::{
         scheduler::{CommandJournal, EventQueue, SchedulerStorage},
@@ -562,6 +563,10 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         ) {
             return Err(self.failure.unwrap_or(ExecutionError::Invocation));
         }
+        // Once abort takes effect, further stop requests cannot restart cleanup.
+        if self.lifecycle.abort {
+            return Ok(());
+        }
         #[cfg(feature = "diagnostics")]
         self.record(crate::diagnostics::Event::Lifecycle(match request {
             StopRequest::Graceful { .. } => "stop_requested",
@@ -640,11 +645,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     ///
     /// The projection exposes known commitments before another owner turn without double counting folded records.
     /// It does not establish computational finality or expand the reactor's direct-effect boundary.
-    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<DirectSummary, ExecutionError> {
+    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<EffectSummary, ExecutionError> {
         let rows = self.storage.reactor_values();
         let row = rows.get(reactor).ok_or(ExecutionError::StaleIdentity)?;
         let pending = self.effects.unfolded_summary(reactor);
-        Ok(DirectSummary {
+        Ok(EffectSummary {
             commitments: row
                 .commitments
                 .checked_add(pending.commitments)
@@ -768,7 +773,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             .record_return(Returned {
                 invocation,
                 actual: ActualInvocation::Skipped,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 error: None,
             })
             .map_err(|rejected| rejected.error)?;
@@ -1306,32 +1311,38 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         self.unit(None, output, Some(typed), &mut 0)
     }
 
+    /// Retain device evidence independently of the execution's terminal cause.
+    fn retain_effect(&mut self, update: EffectUpdate) -> Result<(), ExecutionError> {
+        let mut parts = self.storage.parts();
+        let row = parts
+            .reactors
+            .get_mut(update.reactor)
+            .ok_or(ExecutionError::Effect)?;
+        match update.outcome {
+            DeferredOutcome::Committed => {
+                row.commitments = row
+                    .commitments
+                    .checked_add(1)
+                    .ok_or(ExecutionError::Effect)?
+            }
+            DeferredOutcome::Failed => {
+                row.effect_failed = true;
+            }
+            DeferredOutcome::Unknown => {
+                row.effect_unknown = true;
+            }
+        }
+        Ok(())
+    }
+
     /// Processes one deferred-effect update. Returns true when it consumes the accounting unit.
     fn step_effects(&mut self) -> Result<bool, ExecutionError> {
         match self.effects.step() {
             Ok(EffectStep::Resolved(update)) => {
-                let mut parts = self.storage.parts();
-                let row = parts
-                    .reactors
-                    .get_mut(update.reactor)
-                    .ok_or(ExecutionError::Effect)?;
-                match update.outcome {
-                    DeferredOutcome::Committed => {
-                        row.commitments = row
-                            .commitments
-                            .checked_add(1)
-                            .ok_or(ExecutionError::Effect)?
-                    }
-                    DeferredOutcome::Failed => {
-                        row.effect_failed = true;
-                        self.failure.get_or_insert(ExecutionError::Effect);
-                        return Err(ExecutionError::Effect);
-                    }
-                    DeferredOutcome::Unknown => {
-                        row.effect_unknown = true;
-                        self.failure.get_or_insert(ExecutionError::Effect);
-                        return Err(ExecutionError::Effect);
-                    }
+                self.retain_effect(update)?;
+                if update.outcome != DeferredOutcome::Committed {
+                    self.failure.get_or_insert(ExecutionError::Effect);
+                    return Err(ExecutionError::Effect);
                 }
                 return Ok(true);
             }

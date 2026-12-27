@@ -128,6 +128,15 @@ impl ComponentDescriptor {
         self.encode_fingerprint(false)
     }
 
+    /// Reserve zero for ordinary callbacks.
+    fn effect_code(contract: boomerang_runtime_types::image::EffectContract) -> u8 {
+        use boomerang_runtime_types::image::EffectContract;
+        match contract {
+            EffectContract::Unsupervised => 0xff,
+            EffectContract::Supervised => 1,
+        }
+    }
+
     /// Keep the configured encoding unchanged and omit only instance timer offsets for catalog matching.
     fn encode_fingerprint(&self, configured: bool) -> DescriptorFingerprint {
         let mut writer = CanonicalWriter::new();
@@ -184,7 +193,7 @@ impl ComponentDescriptor {
         writer.u64(u64::try_from(self.reaction_slots.len()).expect("slot count exceeds u64"));
         for slot in &self.reaction_slots {
             writer.u32(slot.declaration_position);
-            writer.u8(u8::from(slot.external_effect));
+            writer.u8(slot.external_effect.map_or(0, Self::effect_code));
             writer.slot_id(&slot.id);
             writer.slot_id(&slot.reactor);
         }
@@ -374,7 +383,7 @@ impl ComponentDescriptor {
             writer.u64(declaration.reactions.len() as u64);
             for method in &declaration.reactions {
                 writer.u32(method.priority);
-                writer.u8(u8::from(method.external_effect));
+                writer.u8(method.external_effect.map_or(0, Self::effect_code));
                 // Preserve the original absent (0) and handler (1) encodings.
                 use boomerang_runtime_types::image::DeadlineMiss;
                 match &method.deadline {

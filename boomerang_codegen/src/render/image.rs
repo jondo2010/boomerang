@@ -11,6 +11,18 @@ use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
 use tinymap::{IndexSpan, SliceRange};
 
+/// Emit the same external effect contract for scheduler and authored target tables.
+pub(super) fn effect_contract(
+    contract: Option<boomerang_runtime_types::image::EffectContract>,
+) -> TokenStream {
+    use boomerang_runtime_types::image::EffectContract;
+    match contract {
+        None => quote!(None),
+        Some(EffectContract::Unsupervised) => quote!(Some(EffectContract::Unsupervised)),
+        Some(EffectContract::Supervised) => quote!(Some(EffectContract::Supervised)),
+    }
+}
+
 /// Emit immutable runtime tables under an enclave-specific prefix.
 pub(super) fn render_enclave_image(
     index: usize,
@@ -260,7 +272,7 @@ fn render_reactions(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> 
         let effect_ports = slice_range(value.effect_ports());
         let actions = slice_range(value.actions());
         let enabled_modes = slice_range(value.enabled_modes());
-        let external_effect = value.external_effect();
+        let external_effect = effect_contract(value.effect_contract());
         let base = quote!(ReactionImage::new(
             #reactor,
             #scope,
@@ -270,7 +282,7 @@ fn render_reactions(prefix: &str, image: &EnclaveImage<'_>, keys: &KeySpace) -> 
             #effect_ports,
             #actions,
             #enabled_modes,
-        ).with_external_effect(#external_effect));
+        ).with_effect_contract(#external_effect));
         value.mode_effect().map_or_else(
             || base.clone(),
             |effect| {

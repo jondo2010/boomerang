@@ -126,7 +126,7 @@ impl Bindings<()> for Body {
 /// Measures 100 active native deliveries after one unmeasured setup delivery.
 pub fn deliver(meter: &mut impl Meter) {
     let profile = images::profile();
-    let clock = NativeClock::new(profile.epoch);
+    let clock = NativeClock::new().bind(profile.epoch);
     let observed = Arc::new(AtomicU32::new(0));
     let released = Arc::new(AtomicU32::new(0));
     let resume = Arc::new(AtomicU32::new(1));

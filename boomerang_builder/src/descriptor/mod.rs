@@ -98,7 +98,7 @@ pub struct ReactionSlot {
     /// Positions must be unique and contiguous, starting at zero.
     pub declaration_position: u32,
     /// Whether the reaction performs a declared external effect.
-    pub external_effect: bool,
+    pub external_effect: Option<boomerang_runtime_types::image::EffectContract>,
     /// Stable implementation-local identity.
     pub id: ReactionSlotId,
     /// Owning reactor slot.

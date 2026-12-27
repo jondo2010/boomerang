@@ -55,7 +55,14 @@ pub(super) fn render(
         .any(|image| !image.routes().is_empty());
     let definitions = factories.definitions(composition);
     let owners = parts.owners(&factories, routed, payload_slots);
-    let registration = parts.registration(&factories, &inputs);
+    // Placement rejects empty Federates. All members retain the same preparation profile.
+    let first = name(
+        slice
+            .enclaves()
+            .first()
+            .expect("compiled Federate has an Enclave"),
+    );
+    let registration = parts.registration(&factories, &inputs, &first);
     let endpoints = inputs.endpoints();
     quote!(#definitions #owners #registration #endpoints)
 }
@@ -246,7 +253,12 @@ impl Parts {
     }
 
     /// Generate registration of prepared enclaves and their external inputs.
-    fn registration(&self, factories: &Factories, inputs: &Inputs) -> TokenStream {
+    fn registration(
+        &self,
+        factories: &Factories,
+        inputs: &Inputs,
+        first: &syn::Ident,
+    ) -> TokenStream {
         let rt = quote!(::boomerang_runtime);
         let Self {
             part_types,
@@ -265,6 +277,9 @@ impl Parts {
             impl<L: #rt::storage::LeaseStorage, R, #(#generics),*> #rt::execution::deployment::PreparedDeployment<R> for DeploymentParts<L, #(#generics),*>
             where #(#bounds,)* #(#part_types: #rt::execution::deployment::PreparedEnclave,)* #(R: #rt::execution::deployment::EnclaveRegistrar<#part_types>,)* {
                 type Inputs = DeploymentInputs<L, #(#input_types),*>;
+                fn epoch(&self) -> #rt::time::ExecutionEpoch {
+                    self.#first.execution_resources.profile().epoch
+                }
                 fn visit_enclaves(&self, mut visit: impl FnMut(::boomerang_runtime_types::image::LocalScheduleView<'static>)) { #(visit(#schedules);)* }
                 fn register(self, registrar: &mut R, configuration: &R::Configuration) -> Result<Self::Inputs, R::Error> {
                     #(#register)*

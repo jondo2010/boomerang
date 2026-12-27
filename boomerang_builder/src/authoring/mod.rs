@@ -46,7 +46,7 @@
 //!     }
 //!     fields.begin_private();
 //!     let sample = Signature {
-//!         id: "sample", mutable: false, effect: false, priority: 0,
+//!         id: "sample", mutable: false, effect: None, priority: 0,
 //!         mode: "", deadline: None, triggers: &[], inferred_trigger: None,
 //!         args: vec![Parameter {
 //!             role: Read, path, payload: TypeId::of::<i32>(),

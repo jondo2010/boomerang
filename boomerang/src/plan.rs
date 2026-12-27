@@ -225,6 +225,9 @@ fn collect_plan<I: Describe>(
     })
 }
 /// Bind a validated method to a concrete reactor implementation.
+///
+/// A binding error prevents invocation. After invocation, inspect both the report and the
+/// command result. A rejected command cannot undo a device commitment.
 pub trait InvokeMethod {
     /// Invoke the method with the default tag and no optional context values.
     fn call<I: ReactorImplementation>(
@@ -232,7 +235,7 @@ pub trait InvokeMethod {
         state: &mut I,
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
-    ) -> ReactionResult;
+    ) -> Result<(OutputOutcome, ReactionResult), Error>;
     /// Invoke the method with explicit timing and bank information.
     /// The adapter matches input paths against the resolved parameters before it calls the reaction.
     fn call_with<I: ReactorImplementation>(
@@ -241,7 +244,7 @@ pub trait InvokeMethod {
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
         info: Info,
-    ) -> ReactionResult;
+    ) -> Result<(OutputOutcome, ReactionResult), Error>;
 }
 impl InvokeMethod for Method {
     fn call<I: ReactorImplementation>(
@@ -249,7 +252,7 @@ impl InvokeMethod for Method {
         state: &mut I,
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
-    ) -> ReactionResult {
+    ) -> Result<(OutputOutcome, ReactionResult), Error> {
         self.call_with(state, values, sink, Info::default())
     }
     fn call_with<I: ReactorImplementation>(
@@ -258,46 +261,59 @@ impl InvokeMethod for Method {
         values: &[(&str, &dyn Any)],
         sink: &dyn Sink,
         info: Info,
-    ) -> ReactionResult {
-        if TypeId::of::<I>() != self.owner() {
-            return Err("wrong implementation");
-        }
-        let groups: Vec<Vec<_>> = self
-            .members()
+    ) -> Result<(OutputOutcome, ReactionResult), Error> {
+        invoke_bound(self, state, values, sink, info)
+    }
+}
+
+/// Preserve the returned device report if a command failed in the same invocation.
+pub(crate) fn invoke_bound<I: ReactorImplementation>(
+    method: &Method,
+    state: &mut I,
+    values: &[(&str, &dyn Any)],
+    sink: &dyn Sink,
+    info: Info,
+) -> Result<(OutputOutcome, ReactionResult), Error> {
+    if TypeId::of::<I>() != method.owner() {
+        return Err("wrong implementation");
+    }
+    // Store bank members in one buffer. Scalar arguments require no member allocation.
+    let lookup = |path: &str| {
+        values
             .iter()
-            .map(|paths| {
-                paths
-                    .iter()
-                    .map(|path| Member {
-                        path,
-                        value: values
-                            .iter()
-                            .find(|(name, _)| name == path)
-                            .map(|(_, v)| *v),
-                    })
-                    .collect()
-            })
-            .collect();
-        let slots: Vec<_> = self
-            .args()
-            .iter()
-            .zip(&groups)
-            .map(|((path, role), members)| Slot {
+            .find(|(name, _)| *name == path)
+            .map(|(_, v)| *v)
+    };
+    let members: Vec<_> = method
+        .members()
+        .iter()
+        .flatten()
+        .map(|path| Member {
+            path,
+            value: lookup(path),
+        })
+        .collect();
+    let mut remaining = members.as_slice();
+    let slots: Vec<_> = method
+        .args()
+        .iter()
+        .zip(method.members())
+        .map(|((path, role), paths)| {
+            let (members, rest) = remaining.split_at(paths.len());
+            remaining = rest;
+            Slot {
                 members,
                 path,
                 role: *role,
-                value: values
-                    .iter()
-                    .find(|(name, _)| name == path)
-                    .map(|(_, v)| *v),
-            })
-            .collect();
-        let frame = Frame {
-            slots: &slots,
-            sink,
-            info,
-            failure: Default::default(),
-        };
-        frame.finish(state.invoke_index(self.index(), &frame))
-    }
+                value: lookup(path),
+            }
+        })
+        .collect();
+    let frame = Frame {
+        slots: &slots,
+        sink,
+        info,
+        failure: Default::default(),
+    };
+    Ok(frame.finish(state.invoke_index(method.index(), &frame)))
 }

@@ -48,7 +48,7 @@ fn run(worker_limit: u32) -> Result<(), Box<dyn std::error::Error>> {
     let mut deployment = DeploymentRunner::new(ExecutionOptions::default());
     let _inputs = deployment.add_prepared_parallel_enclave(
         parts.fanout,
-        NativeClock::new(epoch),
+        NativeClock::new().bind(epoch),
         worker_limit,
     )?;
 

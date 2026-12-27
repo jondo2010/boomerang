@@ -150,7 +150,32 @@ Computational finality means that no remaining work can affect the selected scop
 The compiler supplies the affected-reactor sets. A completion query reads existing evidence without closing input admission.
 Completion also requires resolution of applicable [external effects](../boomerang_runtime/src/sched/effects/mod.rs).
 For example, publishing a port value does not prove that a device accepted a command.
-A binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
+Both supervised and unsupervised effects require physical release.
+An unsupervised callback reports its return explicitly. Completion makes no claim about delivery and records no commitment for it.
+A supervised binding defines when an operation counts as committed. It reports immediate outcomes directly. The optional `deferred-effects` policy tracks acknowledgments in bounded storage.
+
+### Evidence for one reactor
+
+A supervisor selects one reactor index in one Enclave and one execution epoch.
+The scheduler uses the compiler's affected-reactor sets to constrain the proof.
+A child's effect belongs to the child. A data dependency can still delay the parent.
+
+1. Start with the scheduler's execution horizon. Startup and modal transitions can withhold a candidate.
+2. Restrict the candidate to precede each applicable event, active invocation, pending action and scheduled shutdown.
+3. Check unresolved input reservations and the earliest possible future input.
+4. Check inbound route progress, including delayed deliveries. Unknown upstream progress prevents publication.
+5. Recheck the admission revision under the gate. Restart the scan if a producer changed the revision.
+6. Publish the bound to the admission gate and the reactor together.
+
+A passive query reads that bound. It never installs a cutoff or schedules a callback.
+The scheduler also checks for unresolved operations through the requested bound.
+Failure, cancellation or uncertain device state precludes success.
+An idle interval needs no command. An unrelated pending operation cannot delay this reactor's effect check.
+
+The commitment count includes all known commitments at the time of observation.
+It does not identify the input that caused an operation.
+Measure response from admission to commitment only with a declared flow or correlation rule.
+Output closure alone cannot authorize a simulator step across a required timer or action.
 
 ## Cosimulation architecture
 
@@ -173,8 +198,23 @@ To read the output through 20 ms, the simulator needs evidence for [`ProgressBou
 A proof through the tag `(20 ms, 0)` leaves later microsteps at 20 ms unresolved.
 Reading the clock or observing a pending turn cannot establish completion.
 
-The live hosted runner and `DeploymentRunner` currently use `NativeClock`.
-The [S6 plan](scheduler-s6-recovery.md) adds external clock control, timestamped input batches with source progress, and an application interface for passive completion queries.
+The live hosted runner and `DeploymentRunner` use `NativeClock` by default.
+`DeploymentRunner::add_prepared_deployment` binds the clock source to the epoch from the prepared execution profile.
+`NativeClock::new()` captures a monotonic origin. A standalone application binds it explicitly with `.bind(epoch)`.
+With `manual-clock`, `ManualClock::new(domain)` returns a single-use registration source and a host controller.
+Registration selects the clock type for each `DeploymentRunner<C>`, its workers and its generated input handles.
+The [hosted clock adapter](../boomerang_hosted/src/deployment/clock.rs) defines each clock's wait and startup behavior.
+Native workers retain no manual clock state or runtime clock selection, even when the application enables both clocks.
+The host owns the only control handle. Each `ClockReader` shares its domain, epoch and atomic nanosecond counter.
+Each worker registers its earliest physical release or observation deadline.
+A sender whose route progress depends on physical time also requests the next clock tick.
+Registration and advancement use the same lock. A worker resamples immediately if its deadline has already passed.
+An advance signals each due worker once. Closure and failure interrupt every worker.
+Sampling takes no deadline lock. The deployment invalidates the readers when the runner exits.
+The [cosimulation example](../examples/cosimulation/README.md) holds time fixed during admission of its single synchronous source.
+The optional [output observer](../boomerang_hosted/src/deployment/output.rs) reads established evidence on the owning worker.
+A native worker combines requested wake times with its clock wait. A manual worker waits for signals.
+The [S6 plan](scheduler-s6-recovery.md) covers external clock control and timestamped input batches with source progress.
 Each service is independently selectable in that design.
 
 ## Coordination and termination

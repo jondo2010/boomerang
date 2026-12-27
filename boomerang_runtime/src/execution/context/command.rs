@@ -33,6 +33,8 @@ pub enum StagedCommand<V> {
 
 impl<V> StagedCommand<V> {
     /// Convert each owned value into a pool handle at its destination.
+    // Keep the payload conversion inside the command loop so each value moves directly to its destination.
+    #[inline(always)]
     pub(super) fn materialize(
         self,
         store: impl FnOnce(Option<PortIndex>, V) -> Result<PayloadHandle, ExecutionError>,

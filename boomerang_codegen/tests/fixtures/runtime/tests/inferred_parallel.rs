@@ -37,7 +37,7 @@ fn generated_capacities_dispatch_independent_reactions() {
         ..ExecutionOptions::default()
     });
     runner
-        .add_prepared_parallel_enclave(parts.first, NativeClock::new(epoch), u32::MAX)
+        .add_prepared_parallel_enclave(parts.first, NativeClock::new().bind(epoch), u32::MAX)
         .unwrap();
     let report = runner.run();
     assert_eq!(report.failure, None);

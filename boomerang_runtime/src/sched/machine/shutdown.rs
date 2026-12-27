@@ -271,10 +271,15 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                 self.step_scope_shutdown(*scopes, entries.clone())?
             }
             ShutdownStage::Wait => {
-                if !self.lifecycle.abort
-                    && self.failure.is_none()
-                    && (self.effects.any_pending() || !self.lifecycle.driver_released)
-                {
+                if self.lifecycle.abort || self.failure.is_some() {
+                    if self.effects.any_pending() {
+                        // The execution cause is already fixed. Retire one unit without waiting on the driver.
+                        if let EffectStep::Resolved(update) = self.effects.cancel_pending()? {
+                            self.retain_effect(update)?;
+                        }
+                        return Ok(Some(Handoff::Continue));
+                    }
+                } else if self.effects.any_pending() || !self.lifecycle.driver_released {
                     return Ok(Some(Handoff::Pending(WaitSet {
                         effects: self.effects.any_pending(),
                         lifecycle: true,

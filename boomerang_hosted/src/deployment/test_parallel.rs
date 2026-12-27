@@ -263,7 +263,9 @@ fn production_registration_runs_independent_callbacks_at_the_native_release() {
     profile.physical_mapping = true;
     let origin = Instant::now();
     let release = origin + Duration::from_millis(50);
-    let clock = NativeClock::new(profile.epoch).with_origin_for_test(origin);
+    let clock = NativeClock::new()
+        .bind(profile.epoch)
+        .with_origin_for_test(origin);
     let (first_send, first_recv) = crossbeam_channel::bounded(1);
     let (second_send, second_recv) = crossbeam_channel::bounded(1);
     let history = Arc::new(Mutex::new(Vec::new()));

@@ -37,8 +37,8 @@ pub struct Schema {
 }
 /// Static binding information for a reaction or a deadline handler.
 pub struct Method {
-    /// Whether the callback reports a direct external effect.
-    pub effect: bool,
+    /// External operation contract, or None for an ordinary callback.
+    pub effect: Option<EffectContract>,
     /// Start deadline in nanoseconds and the policy for a missed deadline.
     pub deadline: Option<(u64, DeadlineMiss<&'static str>)>,
     /// Required mode name, or an empty string for an unrestricted method.

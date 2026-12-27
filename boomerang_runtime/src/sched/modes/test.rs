@@ -3,7 +3,7 @@
 //! The traces exercise residual time, nested initial-mode restoration, physical actions, and move-only values.
 //! Equivalent inline and borrowed storage cases check that storage selection does not change modal behavior.
 use crate::execution::invocation::{ActualInvocation, Command, InvocationReport};
-use crate::sched::effects::{DirectOutcome, NoDeferred};
+use crate::sched::effects::{DirectOutcome, NoDeferred, OutputOutcome};
 use crate::storage::scheduler::{
     BorrowedSchedulerStorage, EventHeap, EventQueue, InlineSchedulerStorage, Journal,
     SchedulerBacking, SchedulerStorage,
@@ -51,7 +51,7 @@ fn periodic_trace<S: SchedulerStorage>(mut machine: Machine<'_, S, NoDeferred>) 
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::None,
+                    effect: OutputOutcome::NotReported,
                     commands: &mut commands,
                 },
             )
@@ -203,9 +203,9 @@ fn modal_case(kind: boomerang_runtime_types::image::TransitionKind, schedule_aft
                         InvocationReport {
                             actual: ActualInvocation::Body,
                             effect: if reaction == ReactionIndex::new(2) {
-                                DirectOutcome::Unchanged
+                                OutputOutcome::Direct(DirectOutcome::Unchanged)
                             } else {
-                                DirectOutcome::None
+                                OutputOutcome::NotReported
                             },
                             commands: &mut commands,
                         },
@@ -276,7 +276,7 @@ fn a_forged_mode_effect_cannot_change_the_canonical_mode() {
             ticket,
             InvocationReport {
                 actual: ActualInvocation::Body,
-                effect: DirectOutcome::None,
+                effect: OutputOutcome::NotReported,
                 commands: &mut commands
             }
         ),
@@ -538,7 +538,7 @@ fn nested_reset_case(committed: bool, affected: bool) {
         ticket,
         InvocationReport {
             actual: ActualInvocation::Body,
-            effect: DirectOutcome::None,
+            effect: OutputOutcome::NotReported,
             commands: &mut commands,
         },
     );

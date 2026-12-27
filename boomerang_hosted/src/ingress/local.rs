@@ -64,6 +64,9 @@ type InitialValue<V> = Box<dyn FnOnce() -> Option<V> + Send>;
 
 /// Per-execution endpoints. Dropping the receiver releases blocked producers.
 pub struct LocalInbox<V> {
+    /// Output requests do not keep input admission open.
+    #[cfg(feature = "output-observation")]
+    pub(crate) output: Option<(crate::deployment::output::Service, Receiver<()>)>,
     /// Source for producer handles before startup.
     sender: Option<Sender<Request<V>>>,
     /// Receives input requests on the execution owner.
@@ -81,6 +84,8 @@ impl<V> Default for LocalInbox<V> {
     fn default() -> Self {
         let (tx, rx) = bounded(0);
         Self {
+            #[cfg(feature = "output-observation")]
+            output: None,
             sender: Some(tx),
             receiver: Some(rx),
             stop: None,
@@ -91,6 +96,20 @@ impl<V> Default for LocalInbox<V> {
     }
 }
 impl<V> LocalInbox<V> {
+    /// Register one compiled reactor for passive observation before execution.
+    #[cfg(feature = "output-observation")]
+    pub fn output_observer(
+        &mut self,
+        owner: boomerang_runtime_types::image::ReactorIndex,
+    ) -> crate::OutputObserver {
+        self.output
+            .get_or_insert_with(|| {
+                let (send, recv) = bounded(1);
+                (crate::deployment::output::Service::local(send), recv)
+            })
+            .0
+            .observer(owner)
+    }
     /// Reserve one stop request independently of input capacity before execution.
     pub fn stop_handle(&mut self) -> StopHandle {
         self.stop
@@ -167,7 +186,8 @@ impl<V> LocalInbox<V> {
         // Disable a disconnected lane so it cannot mask a wake on the other lane.
         let no_control = never();
         let no_input = never();
-        select_biased! {
+        macro_rules! service {
+            ($($extra:tt)*) => {select_biased! {
             recv(self.control.as_ref().unwrap_or(&no_control)) -> stop => {
                 self.control = None;
                 if stop.is_ok() {
@@ -180,8 +200,16 @@ impl<V> LocalInbox<V> {
                 }
                 Err(_) => self.receiver = None,
             },
+            $($extra)*
             default(timeout) => {}
+        }}
         }
+        #[cfg(feature = "output-observation")]
+        if let Some((_, wake)) = &self.output {
+            service!(recv(wake) -> _ => {},);
+            return InboxStatus::Open;
+        }
+        service!();
         InboxStatus::Open
     }
     /// Publishes a timestamped input or returns the rejected payload.

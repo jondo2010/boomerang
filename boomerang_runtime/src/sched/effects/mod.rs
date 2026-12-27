@@ -1,11 +1,12 @@
 //! Accounting for external operations performed by reaction bindings.
 //!
 //! An effect is an operation outside scheduler state, such as a device write or a transmitted command.
-//! A binding defines the acceptance boundary that makes that operation a commitment.
+//! A supervised binding defines the acceptance boundary that makes that operation a commitment.
+//! An unsupervised effect requires physical release but supplies no commitment evidence.
 //! Commitment is separate from callback return, device submission, and physical application.
 //! Failure preserves known commitments; it does not imply rollback or automatic replay.
 //!
-//! A callback reports an immediate result through [`DirectOutcome`](crate::sched::effects::DirectOutcome).
+//! A callback reports an immediate result through [`OutputOutcome`](crate::sched::effects::OutputOutcome).
 //! A deferred external operation tracks its outcome separately from callback return, usually through a device acknowledgment.
 //! For example, a reaction submits a device command whose acceptance becomes known through a separate driver report.
 //! Deferred describes outcome reporting; the binding can submit the operation during the callback.
@@ -15,7 +16,7 @@
 //! Later driver acknowledgments resolve those operations through bounded maintenance steps.
 //! Early acknowledgments remain recorded until the invocation's submission report returns.
 //!
-//! The machine combines resolved outcomes in each owning reactor's [`DirectSummary`](crate::sched::effects::DirectSummary).
+//! The machine combines resolved outcomes in each owning reactor's [`EffectSummary`](crate::sched::effects::EffectSummary).
 //! A reactor's completion requires its computational finality and resolved applicable effects.
 //! Another reactor's unresolved operations do not join that direct-effect scope.
 //! No observer service is required for effect accounting.
@@ -27,7 +28,7 @@
 //! Here, direct means that an operation belongs to the executing reactor instance's external-effect boundary.
 //! It does not mean a port connection to a downstream reactor.
 //! Publishing a Boomerang port through `Command::SetPort` changes logical state and triggers dataflow; it does not itself establish external commitment.
-//! A reaction that also writes a device reports that operation through this module's outcome contract.
+//! An effectful reaction reports either a supervised outcome or an unsupervised return.
 //! Output observation, including future cosimulation observation, combines these outcomes with computational finality instead of treating a port write as completion.
 
 #[cfg(feature = "deferred-effects")]
@@ -35,39 +36,22 @@ mod deferred;
 #[cfg(all(test, feature = "deferred-effects"))]
 mod test;
 
-use boomerang_runtime_types::image::{LocalCapacityImage, ReactorIndex};
+pub use boomerang_runtime_types::effects::{DirectOutcome, OutputOutcome};
+use boomerang_runtime_types::image::{LocalCapacityImage, ReactionIndex, ReactorIndex};
 #[cfg(feature = "deferred-effects")]
-pub use deferred::{BoundedDeferred, PermitIndex, Permits};
+pub use deferred::{BoundedDeferred, CompletionHandle, PermitIndex, Permits};
 
 use crate::{
     error::{ExecutionError, SetupError},
     time::{ExecutionEpoch, ProgressBound, Tag},
 };
 
-/// The immediate external-operation evidence returned with an invocation report.
-///
-/// The binding defines its acceptance boundary and reports whether it crossed that boundary.
-/// An ordinary callback can report `None`; a declared effect callback needs a valid outcome or its external result remains unknown.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DirectOutcome {
-    /// No effect result was supplied.
-    None,
-    /// The driver reports no external change.
-    Unchanged,
-    /// The declared commitment boundary was crossed.
-    Committed,
-    /// The operation failed with no declared commitment.
-    Failed,
-    /// An external change remains possible.
-    Unknown,
-}
-
 /// Known external outcomes owned directly by one reactor.
 ///
 /// The machine combines immediate invocation outcomes with resolved deferred operations in this summary.
 /// It excludes operations owned by other reactors and does not claim that a commitment has physically applied at a device.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct DirectSummary {
+pub struct EffectSummary {
     /// Number of known commitments, including resolved deferred operations.
     pub commitments: u64,
     /// A declared operation failed.
@@ -193,6 +177,7 @@ pub trait EffectPolicy {
         &mut self,
         slot: crate::storage::BatchSlot,
         sequence: u64,
+        reaction: ReactionIndex,
         permits: Self::Permits,
     ) -> Result<(), ExecutionError>;
     /// Reports whether this lane and sequence still own unapplied permit entries.
@@ -205,13 +190,17 @@ pub trait EffectPolicy {
     /// [`EffectStep::Idle`] leaves that unit available for other scheduler work.
     /// Use [`Self::any_pending`] to test unresolved obligations; an idle ledger can still await a device acknowledgment.
     fn step(&mut self) -> Result<EffectStep, ExecutionError>;
+    /// Retire one unit of pending work after abort or failure, once all invocation reports have returned.
+    /// Preserve queued acknowledgments and resolve remaining submissions as unknown without waiting.
+    /// The machine repeats this call while [`Self::any_pending`] holds.
+    fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError>;
     /// Reports whether any operation still has an obligation.
     fn any_pending(&self) -> bool;
     /// Projects terminal outcomes still held in live records for the requested reactor.
     ///
     /// The machine adds these to its folded summary when queried, so a known outcome remains visible before the next maintenance turn.
     /// An implementation must avoid counting evidence already transferred into that summary.
-    fn unfolded_summary(&self, reactor: ReactorIndex) -> DirectSummary;
+    fn unfolded_summary(&self, reactor: ReactorIndex) -> EffectSummary;
     /// Checks obligations owned by this reactor at tags covered by the requested bound.
     ///
     /// Completion queries combine this result with computational finality.
@@ -271,6 +260,7 @@ impl EffectPolicy for NoDeferred {
         &mut self,
         _: crate::storage::BatchSlot,
         _: u64,
+        _: ReactionIndex,
         _: (),
     ) -> Result<(), ExecutionError> {
         Ok(())
@@ -283,13 +273,17 @@ impl EffectPolicy for NoDeferred {
     fn step(&mut self) -> Result<EffectStep, ExecutionError> {
         Ok(EffectStep::Idle)
     }
+    /// Direct operations leave no submissions to cancel.
+    fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError> {
+        Ok(EffectStep::Idle)
+    }
     /// Returns false because no deferred operation can remain unresolved.
     fn any_pending(&self) -> bool {
         false
     }
     /// Returns an empty deferred summary for every reactor.
-    fn unfolded_summary(&self, _: ReactorIndex) -> DirectSummary {
-        DirectSummary {
+    fn unfolded_summary(&self, _: ReactorIndex) -> EffectSummary {
+        EffectSummary {
             commitments: 0,
             failed: false,
             unknown: false,

@@ -51,7 +51,7 @@ fn panic_failure_precedes_panic_payload_destruction() {
     );
 
     assert_eq!(outcome.actual, ActualInvocation::Failed);
-    assert_eq!(outcome.effect, DirectOutcome::None);
+    assert_eq!(outcome.effect, OutputOutcome::NotReported);
     assert_eq!(dropped.load(Ordering::Relaxed), 1);
 }
 

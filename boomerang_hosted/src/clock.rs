@@ -1,8 +1,8 @@
 //! Native physical time for hosted execution.
 //!
 //! Application wiring constructs a [`NativeClock`] before runtime setup.
-//! Each clock retains one immutable monotonic origin and execution epoch.
-//! The shared `Clock` implementation samples elapsed time without synchronization or allocation.
+//! Registration binds the captured origin to the prepared execution epoch.
+//! Native time reads use the monotonic host clock. Manual time reads use the shared atomic sample.
 //! [`NativeClock::deadline`] converts matching execution samples into checked native instants.
 //! The synchronous runner waits on the caller's thread; deployment workers use interruptible signal waits.
 
@@ -12,33 +12,55 @@ use boomerang_runtime::{
     time::{ClockSample, ExecutionEpoch},
 };
 use std::time::Instant;
+#[cfg(feature = "manual-clock")]
+pub(crate) mod manual;
 
 /// Application time measured from one native monotonic origin.
 ///
 /// Application wiring creates this clock before it prepares runtime resources.
-/// Clones preserve both the origin and execution epoch.
-/// Separate calls to [`Self::new`] capture separate origins, even with the same epoch.
+/// [`NativeClock::new`] captures the origin. Prepared deployments supply the epoch at registration.
+/// For standalone applications, call [`NativeClock::bind`] with the execution epoch.
+/// Only a bound clock implements the runtime clock trait.
 #[derive(Clone)]
-pub struct NativeClock {
+pub struct NativeClock<E = ExecutionEpoch> {
     /// Origin shared by samples and physical-release waits.
     origin: Instant,
     /// Execution identity attached to every clock sample.
-    epoch: ExecutionEpoch,
+    epoch: E,
     /// Test-only one-shot sample failure that detects an invalid retry after failure.
     #[cfg(test)]
     broken_sample: Option<bool>,
 }
 
-impl NativeClock {
-    /// Captures a monotonic origin for the execution identity `epoch` before application setup.
-    pub fn new(epoch: ExecutionEpoch) -> Self {
+impl Default for NativeClock<()> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl NativeClock<()> {
+    /// Capture the monotonic origin before application setup.
+    pub fn new() -> Self {
         Self {
             origin: Instant::now(),
-            epoch,
+            epoch: (),
             #[cfg(test)]
             broken_sample: None,
         }
     }
+
+    /// Bind this origin to an execution outside aggregate deployment registration.
+    pub fn bind(self, epoch: ExecutionEpoch) -> NativeClock {
+        NativeClock {
+            origin: self.origin,
+            epoch,
+            #[cfg(test)]
+            broken_sample: self.broken_sample,
+        }
+    }
+}
+
+impl NativeClock {
     /// Map a release to this execution's monotonic native origin.
     ///
     /// `release.elapsed` measures the required offset from this clock's origin.
@@ -63,6 +85,10 @@ impl NativeClock {
     pub(crate) fn with_sample_failure(mut self) -> Self {
         self.broken_sample = Some(false);
         self
+    }
+    /// Execution identity for worker preflight.
+    pub(crate) fn epoch(&self) -> ExecutionEpoch {
+        self.epoch
     }
     /// Read the execution origin for native pacing observations.
     pub fn origin(&self) -> Instant {

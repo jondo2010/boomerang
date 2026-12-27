@@ -29,7 +29,7 @@ fn gain(offset: u64) -> ReactorDeclaration {
         reactions: vec![
             ReactionDeclaration {
                 deadline: None,
-                external_effect: false,
+                external_effect: None,
                 mode: None,
                 mutable: false,
                 name: "scale".into(),
@@ -42,7 +42,7 @@ fn gain(offset: u64) -> ReactorDeclaration {
             },
             ReactionDeclaration {
                 deadline: None,
-                external_effect: false,
+                external_effect: None,
                 mode: None,
                 mutable: false,
                 name: "observe".into(),
@@ -406,7 +406,7 @@ fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()
     ));
     body.arguments.clear();
     handler.triggers.clear();
-    handler.external_effect = true;
+    handler.external_effect = Some(boomerang_runtime_types::image::EffectContract::Supervised);
     handler.arguments = vec![
         ReactionArgument::OptionalRead("input".into()),
         ReactionArgument::Write("output".into()),
@@ -445,7 +445,10 @@ fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()
         enclave.callback_arguments()[key.as_u32() as usize].as_slice(),
         [CallbackArgument::Input(_), CallbackArgument::Output(_)]
     ));
-    assert!(enclave.reactions()[key].external_effect());
+    assert_eq!(
+        enclave.reactions()[key].effect_contract(),
+        Some(boomerang_runtime_types::image::EffectContract::Supervised)
+    );
     Ok(())
 }
 

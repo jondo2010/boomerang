@@ -48,7 +48,7 @@ use crate::{
     error::ExecutionError,
     sched::{
         admission::AdmissionGate,
-        effects::{DirectOutcome, EffectPolicy},
+        effects::{EffectPolicy, OutputOutcome},
         lifecycle::DriverRelease,
         machine::*,
         modes::TransitionCheck,
@@ -59,7 +59,7 @@ use crate::{
     },
     time::{ClockSample, Tag},
 };
-use boomerang_runtime_types::image::{PortIndex, ReactionIndex};
+use boomerang_runtime_types::image::{EffectContract, PortIndex, ReactionIndex};
 
 mod result;
 mod storage;
@@ -173,14 +173,14 @@ impl<S: SchedulerStorage, E: EffectPolicy, F: FailureSignal> LogicalInvocation<'
     {
         if self.remaining != 0
             && !outcome.failed
-            && outcome.effect == DirectOutcome::None
+            && outcome.effect == OutputOutcome::NotReported
             && self.signal.failure().is_none()
         {
             self.publish_leading_output(port, &mut output, pool, ports, staging)?;
         }
         if let Err(_value) = staging.collect_output(port, &mut output, encode) {
             self.reject(
-                super::invocation::callback_failure(&outcome, false)
+                super::invocation::callback_failure(&outcome, None)
                     .unwrap_or(ExecutionError::Invocation),
             );
             outcome.failed = true;
@@ -195,7 +195,7 @@ impl<S: SchedulerStorage, E: EffectPolicy, F: FailureSignal> LogicalInvocation<'
     ) -> Result<CallbackOutcome, ExecutionError> {
         if staging.is_empty()
             && !outcome.failed
-            && outcome.effect == DirectOutcome::None
+            && outcome.effect == OutputOutcome::NotReported
             && self.signal.failure().is_none()
         {
             self.machine
@@ -287,7 +287,7 @@ pub struct BatchCallbackOutcome {
     /// Whether a body ran and its actual outcome.
     pub actual: ActualInvocation,
     /// Direct device evidence reported by the callback.
-    pub effect: DirectOutcome,
+    pub effect: OutputOutcome,
 }
 
 /// Application and device operations for [`Driver`].
@@ -614,7 +614,7 @@ fn stage_callback<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
     bindings: &mut impl Bindings<P>,
     selected: ReactionIndex,
     access: CallbackAccess<'_, P>,
-    external_effect: bool,
+    external_effect: Option<EffectContract>,
     entered: &mut bool,
 ) -> CallbackOutcome {
     *entered = true;
@@ -726,7 +726,7 @@ fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
             }
             return Ok(());
         }
-        if let Some(error) = super::invocation::callback_failure(&outcome, false) {
+        if let Some(error) = super::invocation::callback_failure(&outcome, None) {
             signal.latch(error);
         }
         outcome
@@ -743,13 +743,14 @@ fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
                 tag,
                 permits: &mut permits,
             },
-            false,
+            None,
             entered,
         )
     };
     // A sole local port needs no queue or sequence reservation. The binding retains
     // its value until the machine spends a publication unit.
-    if !outcome.failed && outcome.effect == DirectOutcome::None && signal.failure().is_none() {
+    if !outcome.failed && outcome.effect == OutputOutcome::NotReported && signal.failure().is_none()
+    {
         match bindings.retain_single_port(|port| machine.preflight_local_port(reaction, port)) {
             Ok(Some(port)) => {
                 machine.accept_owned_body(slot, ResultPlan::Port(port), || signal.failure())?;
@@ -799,7 +800,7 @@ fn submit_owned_result<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
         (true, None),
         |machine, commands| {
             let failure = || signal.failure();
-            if !outcome.failed && outcome.effect == DirectOutcome::None {
+            if !outcome.failed && outcome.effect == OutputOutcome::NotReported {
                 let plan = match &commands {
                     ResultCommands::Provisional(plan) => *plan,
                     ResultCommands::Borrowed([]) => Some(ResultPlan::Empty),
@@ -833,7 +834,7 @@ impl ModalResult {
         slot: BatchSlot,
         permits: P,
         actual: ActualInvocation,
-        effect: DirectOutcome,
+        effect: OutputOutcome,
     ) -> Result<Self, ExecutionError> {
         let ticket = machine.export_ticket(slot, permits);
         let coordinates = (ticket.reaction(), ticket.tag());
@@ -1199,7 +1200,7 @@ impl<C: Clock, P> Driver<C, P> {
             &mut self.clock,
             |selected| {
                 let external_effect =
-                    machine.image().enclave().reactions()[selected].external_effect();
+                    machine.image().enclave().reactions()[selected].effect_contract();
                 stage_callback(
                     machine,
                     signal,

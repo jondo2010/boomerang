@@ -469,7 +469,7 @@ fn a_latched_failure_precedes_a_failing_clock() {
 #[test]
 fn failure_rejects_callback_commands_before_releasing_payloads() {
     use crate::{
-        sched::effects::DirectOutcome,
+        sched::effects::{DirectOutcome, OutputOutcome},
         storage::{inline_table, InlineTable, PayloadPool, PayloadSlot, Slot},
     };
     struct ReportingBody<'a> {
@@ -595,63 +595,77 @@ fn failure_rejects_callback_commands_before_releasing_payloads() {
     }
     for (effect, failed, expected, typed, stream) in [
         (
-            DirectOutcome::Committed,
+            OutputOutcome::Direct(DirectOutcome::Committed),
+            false,
+            ExecutionError::Invocation,
+            false,
+            false,
+        ),
+        (
+            OutputOutcome::Direct(DirectOutcome::Unchanged),
+            false,
+            ExecutionError::Invocation,
+            false,
+            false,
+        ),
+        (
+            OutputOutcome::Direct(DirectOutcome::Committed),
             true,
             ExecutionError::Invocation,
             false,
             false,
         ),
         (
-            DirectOutcome::Failed,
+            OutputOutcome::Direct(DirectOutcome::Failed),
             false,
             ExecutionError::Effect,
             false,
             false,
         ),
         (
-            DirectOutcome::Unknown,
+            OutputOutcome::Direct(DirectOutcome::Unknown),
             false,
             ExecutionError::Effect,
             false,
             false,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Platform,
             false,
             false,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Platform,
             true,
             false,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Invocation,
             true,
             false,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Invocation,
             true,
             true,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Capacity { resource: "pool" },
             true,
             false,
         ),
         (
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             false,
             ExecutionError::Capacity { resource: "pool" },
             true,
@@ -700,6 +714,11 @@ fn failure_rejects_callback_commands_before_releasing_payloads() {
             }
         }
         assert_eq!(terminal, Some(Terminal::Failed(expected)));
+        let owner = machine.image().enclave().reactions()[ReactionIndex::new(0)].reactor();
+        assert_eq!(
+            machine.direct_effects(owner).unwrap().commitments,
+            u64::from(effect == OutputOutcome::Direct(DirectOutcome::Committed))
+        );
         assert!(body.released);
         assert!(body.commands[0].is_none());
     }
@@ -789,7 +808,7 @@ fn batch_physical_wait_retains_all_tickets_until_release_or_abort() {
 #[test]
 fn batch_imports_peer_journal_before_deferred_acknowledgment() {
     use crate::{
-        sched::effects::{BoundedDeferred, DeferredOutcome, DirectOutcome, PermitIndex, Permits},
+        sched::effects::{BoundedDeferred, DeferredOutcome, OutputOutcome, PermitIndex, Permits},
         storage::OperationId,
     };
     use boomerang_runtime_types::image::{
@@ -832,11 +851,12 @@ fn batch_imports_peer_journal_before_deferred_acknowledgment() {
                     self.commands[0] = Some(Command::Stop(StopRequest::Graceful {
                         delay: Duration::ZERO,
                     }));
+                    return CallbackOutcome::unit();
                 }
                 _ => panic!("unexpected callback"),
             }
             CallbackOutcome {
-                effect: DirectOutcome::Unchanged,
+                effect: OutputOutcome::Pending,
                 failed: false,
             }
         }

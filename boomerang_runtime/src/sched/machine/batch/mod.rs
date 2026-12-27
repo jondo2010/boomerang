@@ -545,7 +545,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         slot: BatchSlot,
         active: Active,
         actual: ActualInvocation,
-        effect: DirectOutcome,
+        effect: OutputOutcome,
         error: Option<ExecutionError>,
         permits: E::Permits,
     ) {
@@ -563,12 +563,14 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         let owner = selected.as_ref().copied().unwrap_or(active.reaction);
         let direct = self.record_direct_outcome(owner, effect, actual == ActualInvocation::Skipped);
         let submitted = self.effects.submitted(&permits);
-        let permit_result = self.effects.report(slot, active.sequence, permits);
+        let permit_result = self.effects.report(slot, active.sequence, owner, permits);
         let permitted = if actual == ActualInvocation::Skipped {
             0
         } else {
             self.image().local().reactions[owner].deferred_operations
         };
+        let error = error
+            .or_else(|| (effect.is_pending() && submitted == 0).then_some(ExecutionError::Effect));
         let failure = error
             .or_else(|| selected.err())
             .or(match direct {
@@ -672,7 +674,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         slot: BatchSlot,
         permits: E::Permits,
         actual: ActualInvocation,
-        effect: DirectOutcome,
+        effect: OutputOutcome,
         commands: ResultCommands<'_>,
         failure: impl FnOnce() -> Option<ExecutionError>,
     ) -> Result<(), ExecutionError> {
@@ -693,7 +695,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             slot,
             active,
             ActualInvocation::Skipped,
-            DirectOutcome::None,
+            OutputOutcome::NotReported,
             None,
             permits,
         );

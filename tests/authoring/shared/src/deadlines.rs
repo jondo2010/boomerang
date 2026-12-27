@@ -20,6 +20,7 @@ impl Timed {
     }
     #[reaction(startup)]
     #[deadline(limit, policy = Skip)]
+    #[effect]
     fn skip_on_miss(&mut self) {
         self.2 += 1;
     }

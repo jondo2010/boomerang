@@ -26,7 +26,7 @@ fn failed_child_releases_parent_after_one_configuration() {
                 physical_mapping: true,
                 allow_execute_late: false,
             },
-            boomerang_hosted::NativeClock::new(epoch),
+            boomerang_hosted::NativeClock::new().bind(epoch),
             boomerang_runtime::execution::failure::DeterministicSignal::default(),
             generated::StateFactories::default(),
             boomerang_hosted::diagnostics(),

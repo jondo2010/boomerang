@@ -13,7 +13,7 @@ use crate::{
     },
     sched::{
         admission::{AdmissionExt, AdmissionGate, NativeInput, Reservation},
-        effects::{DirectSummary, NoDeferred},
+        effects::{EffectSummary, NoDeferred},
         lifecycle::{IdlePolicy, StopRequest},
         machine::Machine,
     },
@@ -356,8 +356,25 @@ where
         self.gate.clone()
     }
 
+    /// Read established output evidence for one reactor in this execution.
+    ///
+    /// This query neither advances the scheduler nor closes admission.
+    /// Check the platform signal first because another worker can fail between turns.
+    pub fn output_completion(
+        &self,
+        reactor: ReactorIndex,
+        bound: crate::time::ProgressBound,
+    ) -> crate::sched::progress::Completion {
+        use crate::sched::progress::{Completion, CompletionScope};
+        if let Some(error) = self.signal.failure() {
+            return Completion::Failed(error);
+        }
+        self.machine
+            .completion(CompletionScope::Reactor(reactor), bound)
+    }
+
     /// Read retained direct-effect evidence for one reactor.
-    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<DirectSummary, ExecutionError> {
+    pub fn direct_effects(&self, reactor: ReactorIndex) -> Result<EffectSummary, ExecutionError> {
         self.machine.direct_effects(reactor)
     }
 

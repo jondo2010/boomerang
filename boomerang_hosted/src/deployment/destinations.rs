@@ -43,7 +43,7 @@ pub(super) struct Destinations {
 
 impl Destinations {
     /// Retains the already allocated publication cell for definition `D` during runner registration.
-    pub fn insert<D>(&mut self, inputs: &WorkerInputs<SharedGate<D::Gate>>)
+    pub fn insert<D>(&mut self, inputs: &WorkerInputs<SharedGate<D::Gate>, impl Sized>)
     where
         D: ApplicationDefinition,
         D::Gate: IngressGate + Send + 'static,

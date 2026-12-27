@@ -9,6 +9,7 @@
 #[cfg(any(test, feature = "hosted-observation"))]
 extern crate std;
 
+pub mod effects;
 pub mod image;
 
 /// Target-safe component compatibility values.

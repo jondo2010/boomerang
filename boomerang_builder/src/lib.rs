@@ -27,7 +27,7 @@
 //!         priority: 0,
 //!         mode: None,
 //!         deadline: None,
-//!         external_effect: false,
+//!         external_effect: None,
 //!     }],
 //! };
 //!

@@ -39,6 +39,32 @@ struct Permit {
     submitted: bool,
 }
 
+/// Authority to resolve exactly one operation. The worker cannot choose the identity or tag.
+///
+/// The delivery adapter must publish without waiting. It must fault the execution if it cannot deliver.
+/// Dropping the handle reports an uncertain outcome. The driver owns the command until resolution.
+#[must_use]
+pub struct CompletionHandle<F: FnOnce(OperationId, DeferredOutcome)> {
+    /// Identity selected by the scheduler before submission.
+    id: OperationId,
+    /// Single-use return path. Consumption prevents a second report on drop.
+    deliver: Option<F>,
+}
+
+impl<F: FnOnce(OperationId, DeferredOutcome)> CompletionHandle<F> {
+    /// Return the final device outcome to the execution owner.
+    pub fn resolve(mut self, outcome: DeferredOutcome) {
+        self.deliver.take().unwrap()(self.id, outcome);
+    }
+}
+impl<F: FnOnce(OperationId, DeferredOutcome)> Drop for CompletionHandle<F> {
+    fn drop(&mut self) {
+        if let Some(deliver) = self.deliver.take() {
+            deliver(self.id, DeferredOutcome::Unknown);
+        }
+    }
+}
+
 /// Owned deferred-operation permissions carried by one invocation ticket.
 ///
 /// Preparation has already reserved a ledger record for every permit in the prefix.
@@ -91,6 +117,18 @@ impl<const N: usize> Permits<N> {
             .map(|p| p.id)
             .ok_or(ExecutionError::StaleIdentity)
     }
+    /// Mark the operation submitted before giving the handle to the driver.
+    /// The supplied return path must retain the report even if it arrives before callback return.
+    pub fn submit_with<F: FnOnce(OperationId, DeferredOutcome)>(
+        &mut self,
+        index: PermitIndex,
+        deliver: F,
+    ) -> Result<CompletionHandle<F>, ExecutionError> {
+        Ok(CompletionHandle {
+            id: self.submit(index)?,
+            deliver: Some(deliver),
+        })
+    }
     /// Marks one reserved permit submitted before the binding gives its identity to a device.
     ///
     /// That ordering lets the ledger retain an acknowledgment that arrives before callback return.
@@ -114,8 +152,8 @@ impl<const N: usize> Permits<N> {
 struct Record {
     /// Invocation ownership, tag, and quota that created this operation.
     request: EffectReservation,
-    /// The actual invocation report confirms device submission.
-    submitted: bool,
+    /// Confirmed callback identity, including deadline replacement.
+    submitted_by: Option<ReactionIndex>,
     /// Retained device outcome, including an acknowledgment before report return.
     ack: Option<DeferredOutcome>,
 }
@@ -166,6 +204,8 @@ struct Preparation<const N: usize> {
 struct Report<const N: usize> {
     /// Sequence of the validated machine ticket, separate from returned permit evidence.
     sequence: u64,
+    /// Actual callback selected by the scheduler.
+    reaction: ReactionIndex,
     /// Returned permit ownership, including its checked invocation sequence.
     permits: Permits<N>,
     /// Next permit entry for bounded application.
@@ -236,6 +276,36 @@ impl<const N: usize, const A: usize, const B: usize> BoundedDeferred<N, A, B> {
             scan: None,
         })
     }
+    /// Fold at most one submission. Only terminal cleanup can resolve a missing acknowledgment.
+    fn scan_record(&mut self, index: usize, cancel: bool) -> EffectStep {
+        let Some(slot) = self.slots.as_ref().keys().nth(index) else {
+            self.scan = None;
+            return EffectStep::Progress;
+        };
+        self.scan = Some(index + 1);
+        let mut slots = self.slots.as_mut();
+        let entry = &mut slots[slot];
+        let Some(record) = &entry.record else {
+            return EffectStep::Progress;
+        };
+        if record.submitted_by.is_none() {
+            return EffectStep::Progress;
+        }
+        let Some(outcome) = record
+            .ack
+            .or_else(|| cancel.then_some(DeferredOutcome::Unknown))
+        else {
+            return EffectStep::Progress;
+        };
+        let update = EffectUpdate {
+            reactor: record.request.reactor,
+            outcome,
+        };
+        self.pending -= 1;
+        entry.record = None;
+        entry.last = Some(Tombstone::Resolved(outcome));
+        EffectStep::Resolved(update)
+    }
     /// Validates an operation identity against the execution epoch and current slot generation.
     fn entry(&self, id: OperationId) -> Result<&Entry, ExecutionError> {
         if id.epoch != self.epoch {
@@ -248,7 +318,7 @@ impl<const N: usize, const A: usize, const B: usize> BoundedDeferred<N, A, B> {
             .ok_or(ExecutionError::StaleIdentity)
     }
     /// Admits one outcome or rejects it without discarding existing records.
-    /// Equal duplicates are idempotent. Contradictory current outcomes fail the protocol.
+    /// Reject duplicate reports without changing the first outcome.
     pub fn acknowledge(
         &mut self,
         id: OperationId,
@@ -263,19 +333,14 @@ impl<const N: usize, const A: usize, const B: usize> BoundedDeferred<N, A, B> {
                 None => return Err(ExecutionError::StaleIdentity),
             },
         };
-        if let Some(known) = known {
-            return if known == outcome {
-                Ok(())
-            } else {
-                Err(ExecutionError::Effect)
-            };
-        }
-        if let Some(queued) = self.acknowledgments.iter().flatten().find(|a| a.id == id) {
-            return if queued.outcome == outcome {
-                Ok(())
-            } else {
-                Err(ExecutionError::Effect)
-            };
+        if known.is_some()
+            || self
+                .acknowledgments
+                .iter()
+                .flatten()
+                .any(|ack| ack.id == id)
+        {
+            return Err(ExecutionError::Effect);
         }
         if self.ack_len == self.ack_capacity {
             return Err(ExecutionError::Capacity {
@@ -402,7 +467,7 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
             self.pending += 1;
             entry.record = Some(Record {
                 request,
-                submitted: false,
+                submitted_by: None,
                 ack: None,
             });
             preparation.permits.rows[preparation.permits.len] = Some(Permit {
@@ -431,7 +496,7 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
             || entry
                 .record
                 .as_ref()
-                .is_some_and(|r| r.submitted || r.ack.is_some())
+                .is_some_and(|r| r.submitted_by.is_some() || r.ack.is_some())
         {
             return Err(ExecutionError::Effect);
         }
@@ -449,6 +514,7 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
         &mut self,
         slot: crate::storage::BatchSlot,
         sequence: u64,
+        reaction: ReactionIndex,
         permits: Self::Permits,
     ) -> Result<(), ExecutionError> {
         if self.reports.as_ref().get(slot).is_none_or(Option::is_some) {
@@ -458,6 +524,7 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
             permits.epoch == self.epoch && permits.sequence == sequence && permits.slot == slot;
         self.reports.as_mut()[slot] = Some(Report {
             sequence,
+            reaction,
             permits,
             index: 0,
             next: None,
@@ -526,7 +593,7 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
                 let permit = permits.rows[report.index].take().unwrap();
                 report.index += 1;
                 if permit.submitted {
-                    record.submitted = true;
+                    record.submitted_by = Some(report.reaction);
                     self.scan = Some(0);
                 } else {
                     if record.ack.is_some() {
@@ -545,39 +612,25 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
             }
             return Ok(EffectStep::Progress);
         }
-        if let Some(index) = self.scan {
-            let Some(slot) = self.slots.as_ref().keys().nth(index) else {
-                self.scan = None;
-                return Ok(EffectStep::Progress);
-            };
-            self.scan = Some(index + 1);
-            let mut slots = self.slots.as_mut();
-            let entry = &mut slots[slot];
-            if let Some(record) = &entry.record {
-                if record.submitted {
-                    if let Some(outcome) = record.ack {
-                        let update = EffectUpdate {
-                            reactor: record.request.reactor,
-                            outcome,
-                        };
-                        self.pending -= 1;
-                        entry.record = None;
-                        entry.last = Some(Tombstone::Resolved(outcome));
-                        return Ok(EffectStep::Resolved(update));
-                    }
-                }
-            }
-            return Ok(EffectStep::Progress);
+        Ok(match self.scan {
+            Some(index) => self.scan_record(index, false),
+            None => EffectStep::Idle,
+        })
+    }
+    /// Consume queued evidence first. Resume a partial scan and wrap to any earlier unresolved slots.
+    fn cancel_pending(&mut self) -> Result<EffectStep, ExecutionError> {
+        if self.ack_len > 0 || self.report_head.is_some() {
+            return self.step();
         }
-        Ok(EffectStep::Idle)
+        Ok(self.scan_record(self.scan.unwrap_or(0), true))
     }
     /// Reports whether operation records retain unresolved obligations.
     fn any_pending(&self) -> bool {
         self.pending > 0
     }
     /// Projects known terminal outcomes before the owner folds them into reactor summaries.
-    fn unfolded_summary(&self, reactor: ReactorIndex) -> DirectSummary {
-        let mut summary = DirectSummary {
+    fn unfolded_summary(&self, reactor: ReactorIndex) -> EffectSummary {
+        let mut summary = EffectSummary {
             commitments: 0,
             failed: false,
             unknown: false,
@@ -590,6 +643,29 @@ impl<const N: usize, const A: usize, const B: usize> EffectPolicy for BoundedDef
                         slot,
                         generation: entry.generation,
                     };
+                    // A returned ticket can still await the next maintenance turn.
+                    // An acknowledgment alone does not establish submission.
+                    if record.submitted_by.is_none()
+                        && !self
+                            .reports
+                            .as_ref()
+                            .get(record.request.slot)
+                            .and_then(Option::as_ref)
+                            .is_some_and(|report| {
+                                report.sequence == record.request.sequence
+                                    && report.permits.sequence == report.sequence
+                                    && report.permits.slot == record.request.slot
+                                    && report.permits.epoch == self.epoch
+                                    && report
+                                        .permits
+                                        .rows
+                                        .iter()
+                                        .flatten()
+                                        .any(|p| p.submitted && p.id == id)
+                            })
+                    {
+                        continue;
+                    }
                     let outcome = record.ack.or_else(|| {
                         self.acknowledgments
                             .iter()

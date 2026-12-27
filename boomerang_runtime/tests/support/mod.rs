@@ -248,7 +248,7 @@ pub fn move_only_admission(meter: &mut impl Meter) {
                             ticket,
                             InvocationReport {
                                 actual: ActualInvocation::Body,
-                                effect: DirectOutcome::None,
+                                effect: OutputOutcome::NotReported,
                                 commands: &mut [],
                             },
                         )
@@ -317,7 +317,7 @@ pub fn modal_reset(meter: &mut impl Meter) {
                         ticket,
                         InvocationReport {
                             actual: ActualInvocation::Body,
-                            effect: DirectOutcome::None,
+                            effect: OutputOutcome::NotReported,
                             commands: &mut commands,
                         },
                     )
@@ -430,7 +430,7 @@ pub fn deferred_scopes(meter: &mut impl Meter) {
                 ticket,
                 InvocationReport {
                     actual: ActualInvocation::Body,
-                    effect: DirectOutcome::Unchanged,
+                    effect: OutputOutcome::Direct(DirectOutcome::Unchanged),
                     commands: &mut [],
                 },
             )

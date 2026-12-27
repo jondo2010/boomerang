@@ -66,7 +66,7 @@ pub fn trace() {
     let initial_drops = DROPS.load(Ordering::SeqCst);
     let profile = profile();
     let parts = generated::DeploymentParts::<Leases>::prepare(profile).unwrap();
-    let clock = NativeClock::new(profile.epoch);
+    let clock = NativeClock::new();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     let (record, received) = mpsc::channel();
     let first = record.clone();

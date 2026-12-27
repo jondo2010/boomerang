@@ -1,6 +1,6 @@
 //! Native execution of a compiler-selected local deployment.
 //!
-//! Application wiring transfers complete generated deployment parts and a native clock to [`DeploymentRunner`].
+//! Application wiring transfers complete generated deployment parts and a deployment clock to [`DeploymentRunner`].
 //! Registration captures those constructors without creating authored state.
 //! [`DeploymentRunner::run`] validates route pairing and optional compiled-Federate membership before launch.
 //!
@@ -14,6 +14,7 @@
 //! A control handle obtained before `run()` accepts external stop requests and exposes failure.
 //! Worker execution and cleanup reside in `worker.rs`; the coordinator loop verifies native joins.
 
+use super::clock::{DeploymentClock, HostedClock};
 use super::{
     config::ExecutionOptions,
     control::{Control, CoordinatorLoop, WorkerControl, WorkerRecord},
@@ -65,7 +66,7 @@ type WorkerEntry =
 type PreparedGate<P> = <<P as PreparedEnclave>::Definition as ApplicationDefinition>::Gate;
 
 /// Native input access for the Enclave selected by prepared parts.
-type PreparedInputs<P> = WorkerInputs<SharedGate<PreparedGate<P>>>;
+type PreparedInputs<P, C> = WorkerInputs<SharedGate<PreparedGate<P>>, C>;
 
 /// One registered Enclave's validation inputs and deferred worker construction.
 struct Recipe {
@@ -73,7 +74,7 @@ struct Recipe {
     output: super::OutputService,
     #[cfg(feature = "output-observation")]
     /// Native origin for output request deadlines.
-    origin: std::time::Instant,
+    origin: Option<std::time::Instant>,
     /// Binding identities used by the shared route-pairing validator before thread launch.
     routes: Vec<Option<RouteBinding<'static>>>,
     /// Checked local schedule whose backing identifies this selected Enclave.
@@ -91,7 +92,10 @@ struct Recipe {
 /// Factories and their returned bindings remain on the assigned worker thread.
 /// Each Enclave retains its own machine; the shared coordinator supplies deployment-wide lifecycle rules.
 /// Individual registration methods support explicit platform assembly without replacing the aggregate application interface.
-pub struct DeploymentRunner {
+///
+/// Registration selects `C` for all workers and input producers at compile time.
+/// The default clock is [`NativeClock`]. Manual registration selects `ManualClockSource`.
+pub struct DeploymentRunner<C: HostedClock = NativeClock> {
     /// Shared execution identity for all worker events.
     diagnostics: boomerang_runtime::diagnostics::Diagnostics,
     /// Execution epoch shared by all registered Enclaves.
@@ -100,6 +104,8 @@ pub struct DeploymentRunner {
     declared: Option<Vec<EnclaveImageView<'static>>>,
     /// Shared command endpoints, immutable diagnostics, and startup notifications.
     control: Arc<Control>,
+    /// Execution lifetime for the selected clock. Native clocks need no additional state.
+    clock_run: C::Run,
     /// Exclusive coordinator and native evidence owner before execution starts.
     coordinator: CoordinatorLoop,
     /// Deferred constructions keyed by the Enclave identity from each definition's schedule.
@@ -108,9 +114,10 @@ pub struct DeploymentRunner {
     destinations: Destinations,
 }
 
-impl DeploymentRunner {
+impl<C: HostedClock> DeploymentRunner<C> {
     /// Creates a runner with `options` and an initially empty worker roster.
     ///
+    /// Specify `DeploymentRunner::<NativeClock>` if no registration call determines the clock type.
     /// [`Self::add_prepared_deployment`] supplies exact membership from generated parts.
     /// Use [`Self::for_federate`] when explicit per-Enclave assembly must match a compiled Federate image.
     pub fn new(options: ExecutionOptions) -> Self {
@@ -119,12 +126,14 @@ impl DeploymentRunner {
             diagnostics: crate::diagnostics(),
             epoch: None,
             declared: None,
+            clock_run: Default::default(),
             control,
             coordinator,
             recipes: BTreeMap::new(),
             destinations: Destinations::default(),
         }
     }
+
     /// Creates a runner for the compiled Federate `image`, selected `target`, backend `runtime`, and native `options`.
     ///
     /// This method validates the selected target and backend immediately.
@@ -161,7 +170,7 @@ impl DeploymentRunner {
     pub fn handle(&self) -> ExecutionHandle {
         ExecutionHandle(self.control.clone())
     }
-    /// Registers definition `D`, execution `profile`, native `clock`, and an authored binding constructor.
+    /// Registers definition `D`, execution `profile`, `clock`, and an authored binding constructor.
     ///
     /// `D` supplies the common compiler-selected schedule, storage, gate, and binding types.
     /// The adapter calls `initialize_bindings` on the assigned worker after every Enclave completes resource preparation.
@@ -179,11 +188,11 @@ impl DeploymentRunner {
     pub fn add<D>(
         &mut self,
         profile: ExecutionProfile,
-        clock: NativeClock,
+        clock: C,
         initialize_bindings: impl FnOnce(&InitializationContext) -> Result<D::Bindings, ExecutionError>
             + Send
             + 'static,
-    ) -> Result<WorkerInputs<SharedGate<D::Gate>>, HostedFailure>
+    ) -> Result<WorkerInputs<SharedGate<D::Gate>, C>, HostedFailure>
     where
         D: ApplicationDefinition + 'static,
         D::Gate: IngressGate + Send + 'static,
@@ -199,7 +208,7 @@ impl DeploymentRunner {
     }
     /// Registers separate resource and authored binding constructors for definition `D`.
     ///
-    /// `profile` selects the execution epoch and pacing policy; `clock` maps that epoch to native physical time.
+    /// `profile` selects the execution epoch and pacing policy; `clock` maps that epoch to physical time.
     /// The adapter calls `prepare_binding_resources(epoch)` during preflight on the assigned worker.
     /// Its result `R` can contain bounded payload pools, lease backing, or other binding storage.
     /// All workers retain those results before any authored factory executes.
@@ -219,14 +228,14 @@ impl DeploymentRunner {
     pub fn add_with_resources<D, R: 'static>(
         &mut self,
         profile: ExecutionProfile,
-        clock: NativeClock,
+        clock: C,
         prepare_binding_resources: impl FnOnce(ExecutionEpoch) -> Result<R, ExecutionError>
             + Send
             + 'static,
         initialize_bindings: impl FnOnce(FactoryContext<'_>, R) -> Result<D::Bindings, ExecutionError>
             + Send
             + 'static,
-    ) -> Result<WorkerInputs<SharedGate<D::Gate>>, HostedFailure>
+    ) -> Result<WorkerInputs<SharedGate<D::Gate>, C>, HostedFailure>
     where
         D: ApplicationDefinition + 'static,
         D::Gate: IngressGate + Send + 'static,
@@ -259,7 +268,7 @@ impl DeploymentRunner {
     pub fn add_parallel_with_resources<D, R: 'static, B, const LANES: usize, const JOURNAL: usize>(
         &mut self,
         profile: ExecutionProfile,
-        clock: NativeClock,
+        clock: C,
         width: u32,
         prepare_binding_resources: impl FnOnce(ExecutionEpoch) -> Result<R, ExecutionError>
             + Send
@@ -267,7 +276,7 @@ impl DeploymentRunner {
         initialize_bindings: impl FnOnce(FactoryContext<'_>, R) -> Result<B, ExecutionError>
             + Send
             + 'static,
-    ) -> Result<WorkerInputs<SharedGate<D::Gate>>, HostedFailure>
+    ) -> Result<WorkerInputs<SharedGate<D::Gate>, C>, HostedFailure>
     where
         D: ApplicationDefinition + 'static,
         D::Gate: IngressGate + Send + 'static,
@@ -287,10 +296,11 @@ impl DeploymentRunner {
         self.register::<D>(profile.epoch, clock, entry)
     }
 
-    /// Registers the complete compiler-generated local deployment with one native clock origin.
+    /// Registers the complete compiler-generated local deployment with one clock.
     ///
     /// `parts` owns every Enclave selected by the build script, including its deferred state factories.
-    /// `clock` supplies the shared execution origin for workers and generated external input exports.
+    /// Registration binds `clock` to the epoch from `parts` for all workers and external inputs.
+    /// Pass [`NativeClock::new()`] or the source returned by `ManualClock::new(domain)`.
     /// Generated construction registers every compiled member without application-side enumeration.
     /// The returned exports name authored components and actions independently of Enclave partitioning.
     /// External input access remains closed until every worker completes successful initialization.
@@ -307,7 +317,7 @@ impl DeploymentRunner {
     pub fn add_prepared_deployment<P>(
         &mut self,
         parts: P,
-        clock: NativeClock,
+        clock: impl DeploymentClock<Clock = C>,
     ) -> Result<P::Inputs, HostedFailure>
     where
         P: PreparedDeployment<Self>,
@@ -332,19 +342,29 @@ impl DeploymentRunner {
             self.coordinator.fail(failure.clone());
             return Err(failure);
         }
-        self.declared = Some(images);
-        parts.register(self, &clock).inspect_err(|failure| {
-            self.coordinator.fail(failure.clone());
-        })
+        let result = clock
+            .into_clock(parts.epoch(), &self.control.failure)
+            .map_err(|error| HostedFailure {
+                enclave: None,
+                operation: WorkerPhase::Preflight,
+                cause: FailureCause::Runtime(error),
+            })
+            .and_then(|(clock, run)| {
+                self.declared = Some(images);
+                let inputs = parts.register(self, &clock)?;
+                self.clock_run = run;
+                Ok(inputs)
+            });
+        result.inspect_err(|failure| self.coordinator.fail(failure.clone()))
     }
 
-    /// Registers one complete compiler-generated Enclave part with its native clock.
+    /// Registers one complete compiler-generated Enclave part with its deployment clock.
     ///
     /// `parts` comes from a generated `DeploymentParts::prepare` result.
     /// Its definition selects the retained machine, admission backing, binding storage, and platform lease policy.
     /// Generated default state factories come from the authored reactor declarations.
     /// Call `parts.with_state_factories(...)` before registration to replace those factories.
-    /// `clock` maps the retained execution epoch to native physical time.
+    /// `clock` maps the retained execution epoch to physical time.
     ///
     /// Registration transfers the existing storage without invoking factories or constructing another machine.
     /// The assigned worker creates required source pools before the resource barrier.
@@ -362,8 +382,8 @@ impl DeploymentRunner {
     pub fn add_prepared_enclave<P, B>(
         &mut self,
         parts: P,
-        clock: NativeClock,
-    ) -> Result<PreparedInputs<P>, HostedFailure>
+        clock: C,
+    ) -> Result<PreparedInputs<P, C>, HostedFailure>
     where
         P: PreparedEnclave + 'static,
         for<'a> P: InitializeEnclave<FactoryContext<'a>, Bindings = B>,
@@ -414,7 +434,7 @@ impl DeploymentRunner {
     pub fn add_prepared_parallel_enclave<P: PreparedParallelEnclave<Self>>(
         &mut self,
         parts: P,
-        clock: NativeClock,
+        clock: C,
         worker_limit: u32,
     ) -> Result<P::Inputs, HostedFailure> {
         parts.register_parallel(self, &clock, worker_limit)
@@ -466,9 +486,9 @@ impl DeploymentRunner {
     >(
         &mut self,
         parts: P,
-        clock: NativeClock,
+        clock: C,
         width: u32,
-    ) -> Result<PreparedInputs<P>, HostedFailure>
+    ) -> Result<PreparedInputs<P, C>, HostedFailure>
     where
         P: PreparedEnclave + 'static,
         for<'a> P: InitializeEnclave<FactoryContext<'a>, Bindings = B>,
@@ -506,16 +526,10 @@ impl DeploymentRunner {
         const LANES: usize,
         const JOURNAL: usize,
     >(
-        clock: NativeClock,
+        clock: C,
         start: &worker::WorkerStart,
         width: u32,
-    ) -> Result<
-        (
-            BatchDriver<NativeClock, (), LANES, JOURNAL>,
-            RayonExecutor<J, LANES>,
-        ),
-        ExecutionError,
-    > {
+    ) -> Result<(BatchDriver<C, (), LANES, JOURNAL>, RayonExecutor<J, LANES>), ExecutionError> {
         let capacities = D::schedule().local().capacities;
         if width > capacities.active_invocations {
             return Err(ExecutionError::Capacity {
@@ -533,11 +547,11 @@ impl DeploymentRunner {
         Ok((driver, executor))
     }
 
-    /// Registers explicit execution resources, a native clock, and custom binding setup for one Enclave.
+    /// Registers explicit execution resources, a deployment clock, and custom binding setup for one Enclave.
     ///
     /// `execution_resources` owns the machine and admission backing already created by portable preparation.
     /// The worker consumes this owner without reconstructing its storage.
-    /// `clock` maps the retained execution epoch to native physical time.
+    /// `clock` maps the retained execution epoch to physical time.
     /// `binding_setup` supplies the resource preparation and binding initialization constructors through [`BindingSetup`].
     ///
     /// The worker prepares binding resources before the resource barrier.
@@ -555,12 +569,12 @@ impl DeploymentRunner {
     pub fn add_with_binding_setup<D, R: 'static, B>(
         &mut self,
         execution_resources: DefinedResources<D>,
-        clock: NativeClock,
+        clock: C,
         binding_setup: BindingSetup<
             impl FnOnce(ExecutionEpoch) -> Result<R, ExecutionError> + Send + 'static,
             impl FnOnce(FactoryContext<'_>, R) -> Result<B, ExecutionError> + Send + 'static,
         >,
-    ) -> Result<WorkerInputs<SharedGate<D::Gate>>, HostedFailure>
+    ) -> Result<WorkerInputs<SharedGate<D::Gate>, C>, HostedFailure>
     where
         D: ApplicationDefinition,
         D::Storage: Send,
@@ -581,9 +595,9 @@ impl DeploymentRunner {
     fn register<D: ApplicationDefinition>(
         &mut self,
         epoch: ExecutionEpoch,
-        clock: NativeClock,
-        entry: impl FnOnce(worker::WorkerStart, NativeClock, &worker::PreparedInput<D>) + Send + 'static,
-    ) -> Result<WorkerInputs<SharedGate<D::Gate>>, HostedFailure>
+        clock: C,
+        entry: impl FnOnce(worker::WorkerStart, C, &worker::PreparedInput<D>) + Send + 'static,
+    ) -> Result<WorkerInputs<SharedGate<D::Gate>, C>, HostedFailure>
     where
         D::Gate: IngressGate<Value: Send + 'static> + Send + 'static,
     {
@@ -641,7 +655,7 @@ impl DeploymentRunner {
                 image,
                 output: Default::default(),
                 #[cfg(feature = "output-observation")]
-                origin: clock.origin(),
+                origin: clock.observation_origin(),
                 run: Box::new(move |control, signal, destinations, output| {
                     #[cfg(feature = "output-observation")]
                     if let Some(service) = &output {
@@ -667,6 +681,30 @@ impl DeploymentRunner {
         self.epoch = Some(epoch);
         Ok(inputs)
     }
+    /// Select a reactor by its compiled instance path, independently of Enclave placement.
+    #[cfg(feature = "output-observation")]
+    pub fn output_observer_by_name(
+        &mut self,
+        name: &str,
+    ) -> Result<crate::OutputObserver, crate::ObserveError> {
+        let mut matches = self.recipes.iter().flat_map(|(&id, recipe)| {
+            let image = recipe.image.enclave();
+            image.reactors().iter().filter_map(move |(key, reactor)| {
+                (image
+                    .required_binding_id(reactor.state_binding())
+                    .as_str()
+                    .strip_prefix("state/")
+                    == Some(name))
+                .then_some((id, key))
+            })
+        });
+        let (enclave, reactor) = matches.next().ok_or(crate::ObserveError::UnknownOwner)?;
+        if matches.next().is_some() {
+            return Err(crate::ObserveError::UnknownOwner);
+        }
+        self.output_observer(enclave, reactor)
+    }
+
     /// Register passive observation after adding the Enclave and before launch.
     /// Handles for the same reactor share a single request slot.
     #[cfg(feature = "output-observation")]
@@ -726,6 +764,13 @@ impl DeploymentRunner {
                 let control = weak.upgrade()?;
                 control.retain_failure(ids[index], error, detail);
                 control.failure()
+            });
+        }
+        if let Err(error) = C::attach(&self.clock_run, &signals) {
+            self.coordinator.fail(HostedFailure {
+                enclave: None,
+                operation: WorkerPhase::Preflight,
+                cause: FailureCause::Runtime(error),
             });
         }
         let selected: Vec<_> = self
@@ -824,12 +869,12 @@ impl DeploymentRunner {
     }
 }
 
-impl DeploymentRegistrar for DeploymentRunner {
-    type Configuration = NativeClock;
+impl<C: HostedClock> DeploymentRegistrar for DeploymentRunner<C> {
+    type Configuration = C;
     type Error = HostedFailure;
 }
 
-impl<P, B> EnclaveRegistrar<P> for DeploymentRunner
+impl<C: HostedClock, P, B> EnclaveRegistrar<P> for DeploymentRunner<C>
 where
     P: PreparedEnclave + 'static,
     for<'a> P: InitializeEnclave<FactoryContext<'a>, Bindings = B>,
@@ -839,20 +884,20 @@ where
     PreparedGate<P>: IngressGate<Value: Send + 'static> + Send + 'static,
     B: Bindings<()> + IngressBinding<<PreparedGate<P> as IngressGate>::Value>,
 {
-    type Inputs = PreparedInputs<P>;
+    type Inputs = PreparedInputs<P, C>;
 
     fn register_enclave(
         &mut self,
         parts: P,
-        configuration: &NativeClock,
+        configuration: &C,
     ) -> Result<Self::Inputs, HostedFailure> {
         self.add_prepared_enclave(parts, configuration.clone())
     }
 }
 
 #[cfg(feature = "parallel")]
-impl<P, B, const LANES: usize, const JOURNAL: usize> ParallelEnclaveRegistrar<P, LANES, JOURNAL>
-    for DeploymentRunner
+impl<C: HostedClock, P, B, const LANES: usize, const JOURNAL: usize>
+    ParallelEnclaveRegistrar<P, LANES, JOURNAL> for DeploymentRunner<C>
 where
     P: PreparedEnclave + 'static,
     for<'a> P: InitializeEnclave<FactoryContext<'a>, Bindings = B>,
@@ -863,12 +908,12 @@ where
     B: for<'a> FrameBindings<Frame<'a>: Send, Journal: Send>
         + IngressBinding<<PreparedGate<P> as IngressGate>::Value>,
 {
-    type Inputs = PreparedInputs<P>;
+    type Inputs = PreparedInputs<P, C>;
 
     fn register_parallel_enclave(
         &mut self,
         parts: P,
-        configuration: &NativeClock,
+        configuration: &C,
         worker_limit: u32,
     ) -> Result<Self::Inputs, HostedFailure> {
         let lane_limit = u32::try_from(LANES).unwrap_or(u32::MAX);

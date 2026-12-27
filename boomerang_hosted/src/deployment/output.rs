@@ -35,21 +35,28 @@ pub struct OutputEvidence {
 }
 
 /// An observation ended without proof.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum ObserveError {
     /// No such registered Enclave or reactor.
+    #[error("unknown output reactor")]
     UnknownOwner,
     /// Another request still owns this reactor's slot.
+    #[error("another request owns this reactor slot")]
     Busy,
     /// The execution failed.
+    #[error("output execution failed: {0}")]
     Failed(ExecutionError),
     /// The scheduler aborted the execution.
+    #[error("output request canceled")]
     Canceled,
     /// The wait expired. The scheduler retains all accepted work.
+    #[error("output request timed out")]
     Timeout,
     /// The execution owner no longer accepts requests.
+    #[error("execution ended before output completion")]
     Shutdown,
     /// The native clock cannot represent this bound.
+    #[error("invalid output observation time")]
     InvalidTime,
 }
 
@@ -128,18 +135,27 @@ impl OutputObserver {
             return Err(ObserveError::Busy);
         }
         // A future native arrival at exactly this offset can still affect the interval.
-        let wake = mailbox
+        // A manual deployment has no native origin. Its reader supplies the deadline.
+        let origin = mailbox
             .origin
             .get()
             .copied()
-            .unwrap_or_else(Instant::now)
-            .checked_add(bound.offset())
-            .and_then(|time| time.checked_add(Duration::from_nanos(1)))
-            .ok_or(ObserveError::InvalidTime)?;
+            .or_else(|| mailbox.local.as_ref().map(|_| Instant::now()));
+        if origin.is_none() && bound.offset().as_nanos() > u128::from(u64::MAX) {
+            return Err(ObserveError::InvalidTime);
+        }
+        let wake = origin
+            .map(|origin| {
+                origin
+                    .checked_add(bound.offset())
+                    .and_then(|time| time.checked_add(Duration::from_nanos(1)))
+                    .ok_or(ObserveError::InvalidTime)
+            })
+            .transpose()?;
         let (send, reply) = bounded(1);
         *slot = Some(Query {
             bound,
-            wake: Some(wake),
+            wake,
             reply: Some(send),
         });
         mailbox.pending.store(true, Ordering::Release);
@@ -189,7 +205,7 @@ impl OutputRequest {
 impl Drop for OutputRequest {
     fn drop(&mut self) {
         let mailbox = &self.observer.mailbox;
-        mailbox
+        let query = mailbox
             .state
             .lock()
             .unwrap()
@@ -197,24 +213,30 @@ impl Drop for OutputRequest {
             .get_mut(&self.observer.reactor)
             .unwrap()
             .take();
+        // Cancel the worker deadline when a pending manual request leaves its slot.
+        if query.is_some_and(|q| q.wake.is_none() && q.reply.is_some()) {
+            if let Some(signal) = mailbox.signal.get() {
+                signal.publish();
+            }
+        }
     }
 }
 
 /// Unique owner. Its drop also ends waits when setup or launch fails.
-pub(crate) struct Service(Arc<Mailbox>);
+pub struct Service(Arc<Mailbox>);
 
 impl Service {
     /// Bind to one registered native worker.
     pub(super) fn new(
         epoch: ExecutionEpoch,
         enclave: EnclaveId<'static>,
-        origin: Instant,
+        origin: Option<Instant>,
         control: Arc<Control>,
     ) -> Self {
         Self(Arc::new(Mailbox {
             epoch,
             enclave,
-            origin: OnceLock::from(origin),
+            origin: origin.map(OnceLock::from).unwrap_or_default(),
             control: Some(control),
             local: None,
             signal: OnceLock::new(),
@@ -265,6 +287,34 @@ impl Service {
     pub(super) fn attach(&self, signal: HostedSignal) {
         let _ = self.0.signal.set(signal);
     }
+    /// The scheduler can close at the bound, or one tick later for a zero-delay arrival.
+    /// Compare against its last sample so an advance before registration still triggers a retry.
+    #[cfg(feature = "manual-clock")]
+    pub(super) fn manual_deadline(&self, sampled: Duration) -> Option<Duration> {
+        if !self.0.pending.load(Ordering::Acquire) {
+            return None;
+        }
+        self.0
+            .state
+            .lock()
+            .unwrap()
+            .slots
+            .values()
+            .flatten()
+            .filter(|query| query.reply.is_some())
+            .filter_map(|query| {
+                let at = query.bound.offset();
+                if sampled < at {
+                    Some(at)
+                } else if sampled == at {
+                    at.checked_add(Duration::from_nanos(1))
+                } else {
+                    None
+                }
+            })
+            .min()
+    }
+
     /// Read existing proofs and combine the earliest requested wake with the normal worker wait.
     pub(crate) fn poll(
         &self,

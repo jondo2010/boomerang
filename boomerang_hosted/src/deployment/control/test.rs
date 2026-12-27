@@ -143,7 +143,8 @@ fn external_abort_interrupts_native_physical_waits() {
         runner
             .add::<Definition<0>>(
                 opts,
-                NativeClock::new(opts.epoch)
+                NativeClock::new()
+                    .bind(opts.epoch)
                     .with_origin_for_test(Instant::now() + Duration::from_secs(3600)),
                 move |_| {
                     Ok(Body::new(move || {
@@ -647,7 +648,7 @@ fn deployment_failure_during_proof_precedes_reply() {
     let service = crate::deployment::output::Service::new(
         ExecutionEpoch(1),
         EnclaveId::new("first"),
-        std::time::Instant::now(),
+        Some(std::time::Instant::now()),
         control.clone(),
     );
     let observer = service.observer(ReactorIndex::new(0));

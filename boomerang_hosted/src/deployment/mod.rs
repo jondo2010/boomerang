@@ -47,6 +47,7 @@
 //! Ordinary worker claims acquire destination admission alone.
 //! Callbacks, clock reads, payload destruction, and blocking thread waits execute outside admission locks.
 
+mod clock;
 mod config;
 pub(crate) mod control;
 mod destinations;

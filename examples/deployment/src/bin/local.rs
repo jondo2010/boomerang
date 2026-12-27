@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         physical_mapping: true,
         allow_execute_late: false,
     };
-    let clock = NativeClock::new(epoch);
+    let clock = NativeClock::new();
     let parts = generated::DeploymentParts::<Leases>::prepare(profile)?;
     let mut deployment = DeploymentRunner::new(ExecutionOptions::default());
 

@@ -24,8 +24,9 @@ pub fn assemble(
     source: impl FnOnce() -> producer::SourceState + Send + 'static,
     sink: impl FnOnce() -> consumer::SinkState + Send + 'static,
 ) -> Result<(DeploymentRunner, SourceInputs, NativeClock), HostedFailure> {
-    let parts = generated::DeploymentParts::<Leases>::prepare(profile()).unwrap();
-    let clock = NativeClock::new(profile().epoch);
+    let profile = profile();
+    let parts = generated::DeploymentParts::<Leases>::prepare(profile).unwrap();
+    let clock = NativeClock::new();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     let source_inputs = runner.add_prepared_deployment(
         parts.with_state_factories(generated::StateFactories {
@@ -34,5 +35,5 @@ pub fn assemble(
         }),
         clock.clone(),
     )?;
-    Ok((runner, source_inputs, clock))
+    Ok((runner, source_inputs, clock.bind(profile.epoch)))
 }

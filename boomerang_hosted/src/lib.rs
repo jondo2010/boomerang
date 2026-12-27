@@ -95,6 +95,10 @@ pub use parallel::ParallelWorkers;
 mod runner;
 mod signal;
 mod storage;
+#[cfg(feature = "manual-clock")]
+pub use clock::manual::{
+    ClockDomainId, ClockReader, ManualClock, ManualClockRegistration, ManualClockSource,
+};
 pub use clock::NativeClock;
 #[cfg(feature = "output-observation")]
 pub use deployment::output::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};

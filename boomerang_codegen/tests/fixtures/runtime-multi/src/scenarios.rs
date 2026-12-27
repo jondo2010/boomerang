@@ -205,7 +205,7 @@ pub fn capacity_failure() {
     let mut rejected = None;
     let mut app = resources
         .initialize(
-            NativeClock::new(profile.epoch),
+            NativeClock::new().bind(profile.epoch),
             signals[1].clone(),
             |initialization| {
                 let mut bindings = parts
@@ -316,7 +316,7 @@ pub fn physical_failure() {
     let leases = OwnedLeasePool::new(profile.epoch).unwrap();
     let mut app = resources
         .initialize_with_bindings(
-            NativeClock::new(profile.epoch),
+            NativeClock::new().bind(profile.epoch),
             signals[0].clone(),
             |initialization| {
                 Ok(parts
@@ -337,7 +337,7 @@ pub fn physical_failure() {
         .unwrap();
     let mut sink = sink
         .initialize(
-            NativeClock::new(profile.epoch),
+            NativeClock::new().bind(profile.epoch),
             signals[1].clone(),
             |initialization| {
                 Ok(parts

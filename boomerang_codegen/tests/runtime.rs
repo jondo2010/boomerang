@@ -213,7 +213,7 @@ fn main() {
     let parts = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     runner.add_with_binding_setup(
-        parts.sink.execution_resources, NativeClock::new(profile.epoch),
+        parts.sink.execution_resources, NativeClock::new().bind(profile.epoch),
         BindingSetup::prepare_resources(move |_| {
             Ok(parts.sink.binding_resources.initialize(Default::default()))
         }).initialize_bindings(|_, bindings| Ok(bindings)),
@@ -243,7 +243,7 @@ fn main() {
     let parts = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
     let mut escaped = None;
     let _ = parts.sink.execution_resources.initialize(
-        NativeClock::new(profile.epoch),
+        NativeClock::new().bind(profile.epoch),
         boomerang_runtime::execution::failure::DeterministicSignal::default(),
         |initialization| {
             escaped = Some(initialization);
@@ -260,7 +260,7 @@ fn main() {
     let parts = generated::DeploymentParts::<NativeLeaseStorage<0>>::prepare(profile).unwrap();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     runner.add_with_binding_setup(
-        parts.sink.execution_resources, NativeClock::new(profile.epoch),
+        parts.sink.execution_resources, NativeClock::new().bind(profile.epoch),
         BindingSetup::prepare_resources(move |_| Ok(parts.sink.binding_resources))
             .initialize_bindings(|context, resources| {
                 Ok(resources.initialize(context.initialization(), Default::default()))

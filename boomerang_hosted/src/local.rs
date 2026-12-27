@@ -90,7 +90,7 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
             physical_mapping: pacing == Pacing::Native,
             allow_execute_late: false,
         };
-        let clock = NativeClock::new(epoch);
+        let clock = NativeClock::new().bind(epoch);
         let gate = LiveGate::new(image.reborrow(), epoch)?;
 
         let diagnostics = crate::diagnostics();

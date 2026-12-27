@@ -10,6 +10,9 @@ repository.workspace = true
 ## Enable passive output requests on registered deployment workers.
 output-observation = []
 
+## Let the simulation host advance a generated deployment clock.
+manual-clock = []
+
 ## Emit native scheduler events to the selected application subscriber.
 diagnostics = ["dep:tracing", "boomerang_runtime/diagnostics"]
 

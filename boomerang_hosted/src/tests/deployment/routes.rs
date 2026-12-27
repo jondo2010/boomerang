@@ -465,7 +465,7 @@ fn in_flight_source_publication_settles_after_external_admission_closes() {
 fn in_flight_source<const PHYSICAL: bool>() {
     let mut profile = images::profile();
     profile.physical_mapping = PHYSICAL;
-    let clock = NativeClock::new(profile.epoch);
+    let clock = NativeClock::new().bind(profile.epoch);
     let seen = Arc::new(Mutex::new(Vec::new()));
     let observations = seen.clone();
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());

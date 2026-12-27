@@ -108,3 +108,57 @@ The origin of a delay depends on who submitted the request.
 For example, a sample at 105 ms with a 10 ms minimum gives an initial offset of 115 ms.
 The scheduler advances this tag if necessary to preserve execution order.
 It cannot insert a new input into a tag that already finished.
+
+## Register a native deployment
+
+Pass the prepared deployment and a native clock to the runner.
+
+```rust,ignore
+let mut deployment = DeploymentRunner::new(Default::default());
+let inputs = deployment.add_prepared_deployment(parts, NativeClock::new())?;
+```
+
+`NativeClock::new()` captures the monotonic origin. Registration preserves that origin.
+For a standalone application, use `NativeClock::new().bind(epoch)`.
+
+## Advance a generated deployment from the host
+
+Enable `manual-clock` on `boomerang_hosted`. Prepare the deployment with `Pacing::Native` and a physical mapping.
+Select a domain for the physical timeline. Set a distinct epoch in the execution profile for each run in that domain.
+The manual clock uses the epoch from the prepared deployment.
+
+```rust,ignore
+let epoch = ExecutionEpoch(1);
+let parts = generated::DeploymentParts::<NativeLeaseStorage<64>>::prepare(ExecutionProfile {
+    epoch,
+    pacing: Pacing::Native,
+    physical_mapping: true,
+    allow_execute_late: false,
+})?;
+let mut deployment = DeploymentRunner::new(Default::default());
+let (source, mut clock) = ManualClock::new(ClockDomainId(7));
+let inputs = deployment.add_prepared_deployment(parts, source)?;
+let reader = clock.reader();
+assert_eq!(reader.domain(), ClockDomainId(7));
+assert_eq!(reader.epoch(), Some(epoch));
+clock.advance_to(Duration::from_millis(10))?;
+assert_eq!(reader.now()?, Duration::from_millis(10));
+```
+
+Rust infers `DeploymentRunner<ManualClockSource>` from the registration call.
+Use this type explicitly when a function returns the manual runner.
+Registration consumes the source. Before registration, `reader.epoch()` returns `None`.
+Calls to `reader.now()` and `clock.advance_to()` return `StaleIdentity` until registration binds the epoch.
+
+Give a device adapter a clone of the reader. Only the host owns the control handle.
+
+The clock starts at zero. Call `clock.advance_to(elapsed)?` with the time that the simulator has reached.
+A repeated time has no effect. A backward step fails the execution.
+Call `clock.fail()` if the simulator cannot continue.
+Keep the handle until the deployment joins. Calling `close()` or dropping the handle during execution interrupts all workers.
+After the run ends, readers reject further samples.
+
+The workers use the same clock for physical release and input admission.
+An advance wakes workers with due deadlines through their existing signals. Each scheduler still checks its work dependencies.
+The host must account for timers and delayed actions before it chooses a step.
+See [the two-actuator example](output-outcomes.md#drive-a-simulation-from-the-host).

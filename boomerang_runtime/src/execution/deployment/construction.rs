@@ -104,6 +104,9 @@ pub trait PreparedDeployment<R: DeploymentRegistrar>: Sized {
     /// Generated external input exports named by authored component and action paths.
     type Inputs;
 
+    /// Return the execution epoch shared by all prepared Enclaves before registration.
+    fn epoch(&self) -> ExecutionEpoch;
+
     /// Calls `visit` once for each retained member's exact checked schedule before registration.
     /// Adapters use these borrowed images to validate complete membership before execution starts.
     fn visit_enclaves(&self, visit: impl FnMut(LocalScheduleView<'static>));

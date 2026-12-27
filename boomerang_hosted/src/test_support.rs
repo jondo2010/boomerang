@@ -158,7 +158,7 @@ pub(crate) fn options() -> ExecutionOptions {
     }
 }
 pub(crate) fn clock() -> NativeClock {
-    NativeClock::new(images::profile().epoch)
+    NativeClock::new().bind(images::profile().epoch)
 }
 
 /// Runs the blocking public entrypoint on a harness-owned caller thread.

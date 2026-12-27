@@ -64,7 +64,7 @@ fn input_and_resource_waits_return_without_spinning() {
     for wait in waits {
         let mut script = Script {
             signal: DeterministicSignal::default(),
-            clock: NativeClock::new(ExecutionEpoch(1)),
+            clock: NativeClock::new().bind(ExecutionEpoch(1)),
             turns: [DriverStep::Pending {
                 wait,
                 registration: WaitRegistration::Armed,
@@ -82,7 +82,7 @@ fn input_and_resource_waits_return_without_spinning() {
 #[test]
 fn native_waits_preserve_epoch_and_actual_terminal_classification() {
     let epoch = ExecutionEpoch(1);
-    let mut clock = NativeClock::new(epoch);
+    let mut clock = NativeClock::new().bind(epoch);
     let first = clock.sample().unwrap();
     let second = clock.sample().unwrap();
     assert_eq!(first.epoch, epoch);
@@ -127,7 +127,7 @@ fn native_waits_preserve_epoch_and_actual_terminal_classification() {
 #[test]
 fn published_wakes_recheck_before_wait_or_return() {
     for physical in [false, true] {
-        let clock = NativeClock::new(ExecutionEpoch(1));
+        let clock = NativeClock::new().bind(ExecutionEpoch(1));
         let mut script = Script {
             signal: DeterministicSignal::default(),
             clock,

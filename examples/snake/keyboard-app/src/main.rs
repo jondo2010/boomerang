@@ -52,7 +52,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         launcher: std::sync::Arc::new(snake_keyboard::SnakeLauncher),
         ..Default::default()
     });
-    let mut inputs = runner.add_prepared_deployment(parts, NativeClock::new(epoch))?;
+    let mut inputs = runner.add_prepared_deployment(parts, NativeClock::new())?;
     let control = runner.handle();
     let mut terminal = snake_keyboard::KeyboardInput::start(
         move |key| {

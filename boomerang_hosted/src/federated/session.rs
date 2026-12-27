@@ -175,7 +175,7 @@ impl<'a> Session<'a> {
     /// Share the member's native clock origin across all of its machines.
     fn clock(&mut self, epoch: boomerang_runtime::time::ExecutionEpoch) -> NativeClock {
         self.origin
-            .get_or_insert_with(|| NativeClock::new(epoch))
+            .get_or_insert_with(|| NativeClock::new().bind(epoch))
             .clone()
     }
 

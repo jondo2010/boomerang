@@ -197,6 +197,6 @@ pub fn native_application(
             physical_mapping: true,
             allow_execute_late: false,
         },
-        boomerang_hosted::NativeClock::new(epoch),
+        boomerang_hosted::NativeClock::new().bind(epoch),
     )
 }

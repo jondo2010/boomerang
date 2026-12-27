@@ -53,6 +53,8 @@ struct SizingHints {
 struct Prepared {
     /// Reactor declaration for topology assembly.
     component: ConfiguredComponent,
+    /// Bind the declaration after all instances exist.
+    wire: Option<crate::topology::Wiring>,
     /// Callable methods and deferred state factory.
     export: Export,
     /// Configurations that expansion transfers to child instances.
@@ -85,6 +87,7 @@ where
         plan,
     )?;
     Ok(Prepared {
+        wire: crate::topology::wiring::<I::Declaration>(),
         component,
         export,
         configs,
@@ -207,7 +210,7 @@ impl crate::TopologyBuilder {
             path,
             pending
                 .iter()
-                .map(|(path, p)| (path.as_str(), &p.component)),
+                .map(|(path, p)| (path.as_str(), &p.component, p.wire)),
         )?;
         self.live.exports.extend(
             pending

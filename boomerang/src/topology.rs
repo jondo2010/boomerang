@@ -7,6 +7,16 @@
 //! For live execution, enable `hosted` and attach inputs before the graph moves into compilation.
 //! For a generated application, use [`TopologyBuilder::with_bounds`] to collect metadata without live factories.
 
+mod projection;
+#[doc(hidden)]
+pub use projection::*;
+/// Select a host callback without imposing projection bounds on manual resources.
+pub(crate) fn wiring<R: crate::Reactor>() -> Option<Wiring> {
+    <R::Interface as crate::Resource>::wiring::<R>()
+}
+mod connections;
+pub use connections::{broadcast, connect, Connection, FlattenPorts, ParentInput, ParentOutput};
+
 use crate::{builder::compiler::*, Bank, Input, Output};
 
 /// Connection handles for a configured declaration.
@@ -168,15 +178,27 @@ impl TopologyBuilder {
     pub(crate) fn install_tree<'a, I: Describe>(
         &mut self,
         root: &str,
-        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
+        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent, Option<Wiring>)>,
     ) -> Result<ComponentHandle<I>>
     where
         <I::Declaration as Reactor>::Interface: InterfacePorts,
     {
-        let (selected, instances) = self.topology.component_tree(
+        let components: Vec<_> = components.into_iter().collect();
+        let (selected, instances) = self.topology.component_tree_with_links(
             root,
-            components,
+            components.iter().map(|&(path, c, _)| (path, c)),
             <I::Declaration as Reactor>::Interface::ports,
+            |tree| {
+                let mut links = Vec::new();
+                for &(path, _, wire) in &components {
+                    let Some(wire) = wire else { continue };
+                    links.extend(
+                        wire(tree, path)
+                            .map_err(|e| TopologyAuthoringError::Wiring(format!("{path}: {e}")))?,
+                    );
+                }
+                Ok(links)
+            },
         )?;
         self.instances_by_path.extend(instances);
         Ok(selected)
@@ -198,6 +220,11 @@ impl TopologyBuilder {
             .get(path)
             .map(|i| &i.ports)
             .with_context(|| format!("unknown instance {path}"))
+    }
+
+    /// Install a batch of typed declarations atomically.
+    pub fn connections(&mut self, items: impl IntoIterator<Item = Connection>) -> Result<()> {
+        Ok(self.topology.connect_batch(connections::expand(items)?)?)
     }
 
     /// Connect two ports at the same logical tag.

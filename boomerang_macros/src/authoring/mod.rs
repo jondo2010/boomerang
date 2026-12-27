@@ -15,7 +15,7 @@ use syn::{parse_quote, Attribute, Data, DeriveInput, Error, Fields, Path, Result
 pub(super) use methods::{expand, Output};
 
 /// Resolve the facade path even when the caller renames the dependency.
-fn api() -> Result<TokenStream> {
+pub(super) fn api() -> Result<TokenStream> {
     match crate_name("boomerang") {
         Ok(FoundCrate::Itself) => Ok(quote!(::boomerang)),
         Ok(FoundCrate::Name(name)) => {
@@ -93,6 +93,106 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
         });
     }
     let (imp, ty, bounds) = item.generics.split_for_impl();
+    let vis = &item.vis;
+    let clause = &item.generics.where_clause;
+    let topology = quote!(#api::topology);
+    let error = quote!(#api::builder::compiler::DeclarationError);
+    let parent = format_ident!("{}ParentPorts", name);
+    let children = format_ident!("{}Children", name);
+    let columns = format_ident!("{}Columns", name);
+    let mut column_generics = item.generics.clone();
+    column_generics
+        .params
+        .push(parse_quote!(__Width: #topology::Width));
+    let (col_imp, _, col_bounds) = column_generics.split_for_impl();
+    let mut column_args = item.generics.clone();
+    column_args.params.push(parse_quote!(__W));
+    let (_, col_args, _) = column_args.split_for_impl();
+    // Handwritten resources keep their default behavior without new projection bounds.
+    let wiring = if interface {
+        quote! {
+            fn wiring<__R:#api::Reactor<Interface=Self>>() -> ::core::option::Option<#topology::Wiring> {
+                <<__R as #api::Reactor>::Resources as #api::Resource>::child_wiring::<__R>()
+            }
+        }
+    } else {
+        quote! {
+            fn child_wiring<__R:#api::Reactor<Resources=Self>>() -> ::core::option::Option<#topology::Wiring>
+            where __R::Interface:#topology::ParentField {
+                Some(#topology::wire::<__R>)
+            }
+        }
+    };
+    let projection = if interface {
+        quote! {
+            #[doc(hidden)]
+            #vis struct #parent #imp #clause {
+                #(#visibility #ids: <#types as #topology::ParentField>::Handle,)*
+            }
+            impl #imp #topology::ParentField for #name #ty #bounds {
+                type Handle=#parent #ty;
+                fn parent(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#error>{
+                    Ok(#parent {
+                        #(#ids: <#types as #topology::ParentField>::parent(
+                            ports, &#topology::field(prefix, stringify!(#ids))
+                        )?,)*
+                    })
+                }
+            }
+            #[doc(hidden)]
+            #vis struct #columns #col_imp #col_bounds {
+                #(#visibility #ids: <__Width as #topology::Width>::Column<<#types as #topology::PortField>::Handle>,)*
+                __width: ::core::marker::PhantomData<__Width>,
+            }
+            impl #imp #topology::Columns for #name #ty #bounds {
+                type Fields<__W:#topology::Width>=#columns #col_args;
+                fn columns<__W:#topology::Width>(members:&[&#api::builder::compiler::ComponentPorts])->::core::result::Result<Self::Fields<__W>,#error>{
+                    Ok(#columns {
+                        #(#ids: __W::column(
+                            members.iter()
+                                .map(|ports| <#types as #topology::PortField>::bind(ports, stringify!(#ids)))
+                                .collect::<::core::result::Result<_, _>>()?
+                        )?,)*
+                        __width: ::core::marker::PhantomData
+                    })
+                }
+            }
+        }
+    } else {
+        // A concrete field can select an opaque fallback. Stable Rust does not
+        // permit a generic type parameter in this const expression.
+        let views: Vec<_> = types
+            .iter()
+            .map(|field| {
+                if item.generics.params.is_empty() {
+                    quote! {
+                        #topology::Projection<#field, {
+                            use #topology::Opaque as _;
+                            #topology::Projection::<#field>::PROJECT
+                        }>
+                    }
+                } else {
+                    quote!(#field)
+                }
+            })
+            .collect();
+        quote! {
+            #[doc(hidden)]
+            #vis struct #children #imp #clause {
+                #(#visibility #ids:<#views as #topology::ChildField>::View,)*
+            }
+            impl #imp #topology::ChildField for #name #ty #bounds {
+                type View=#children #ty;
+                fn children(tree:&#topology::Directory,path:&str,prefix:&str)->::core::result::Result<Self::View,#error>{
+                    Ok(#children {
+                        #(#ids: <#views as #topology::ChildField>::children(
+                            tree, path, &#topology::field(prefix, stringify!(#ids))
+                        )?,)*
+                    })
+                }
+            }
+        }
+    };
     let handles=interface.then(||{
         let vis=item.vis;
         let bundle=format_ident!("{}Handles",name);
@@ -117,9 +217,11 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
         }}
     });
     Ok(quote! {
+        #api::__builder_items!{#projection}
         #handles
         #(#checks)*
         impl #imp #api::Resource for #name #ty #bounds {
+            #api::__builder_items!{#wiring}
             fn payload_key(id: ::core::any::TypeId)->::core::option::Option<&'static str>{
                 #(if let ::core::option::Option::Some(key)=<#types as #api::Resource>::payload_key(id){return ::core::option::Option::Some(key);})*
                 ::core::option::Option::None

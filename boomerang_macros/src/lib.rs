@@ -66,3 +66,16 @@ pub fn reaction_metadata(
     .unwrap_or_else(syn::Error::into_compile_error)
     .into()
 }
+
+/// Keep a shared declaration method only on the topology construction host.
+#[proc_macro_attribute]
+pub fn builder_only(
+    _: proc_macro::TokenStream,
+    input: proc_macro::TokenStream,
+) -> proc_macro::TokenStream {
+    let item = proc_macro2::TokenStream::from(input);
+    match authoring::api() {
+        Ok(api) => quote::quote!(#api::__builder_items!{#item}).into(),
+        Err(error) => error.into_compile_error().into(),
+    }
+}

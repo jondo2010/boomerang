@@ -94,6 +94,27 @@ pub trait Visitor {
 }
 /// Describe a port, resource or group of resources for structural traversal.
 pub trait Resource {
+    /// Only derived interfaces opt into typed parent projection.
+    #[doc(hidden)]
+    #[cfg(feature = "builder")]
+    fn wiring<R: Reactor<Interface = Self>>() -> Option<topology::Wiring>
+    where
+        Self: Sized,
+    {
+        None
+    }
+
+    /// Finish selecting the callback when both projections are available.
+    #[doc(hidden)]
+    #[cfg(feature = "builder")]
+    fn child_wiring<R: Reactor<Resources = Self>>() -> Option<topology::Wiring>
+    where
+        Self: Sized,
+        R::Interface: topology::ParentField,
+    {
+        None
+    }
+
     /// Return the stable schema key for a payload type known to this resource.
     /// Resources without payloads use the default implementation.
     fn payload_key(_: TypeId) -> Option<&'static str>
@@ -106,6 +127,10 @@ pub trait Resource {
     fn visit(&self, v: &mut dyn Visitor);
 }
 impl Resource for () {
+    #[cfg(feature = "builder")]
+    fn wiring<R: Reactor<Interface = Self>>() -> Option<topology::Wiring> {
+        R::Resources::child_wiring::<R>()
+    }
     fn visit(&self, _: &mut dyn Visitor) {}
 }
 /// Declares typed ports with schema lookup and resource traversal.

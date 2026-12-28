@@ -30,10 +30,10 @@ jobs:
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
 
-      - name: Fetch dependencies
-        run: cargo fetch
+      - name: Run the tracker tests without camera or GPU dependencies
+        run: cargo llvm-cov -p vision-tracker --no-report
 
-      - run: cargo llvm-cov --workspace --all-features --lcov --output-path lcov.info
+      - run: cargo llvm-cov --workspace --exclude-from-test vision-tracker --all-features --no-clean --lcov --output-path lcov.info
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v7

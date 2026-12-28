@@ -83,6 +83,7 @@ members = [
     "examples/deployment",
     "examples/cosimulation",
     "examples/parallel-fanout",
+    "examples/vision-tracker",
     "examples/snake",
     "examples/snake/game",
     "examples/snake/keyboard",
@@ -93,6 +94,10 @@ resolver = "2"
 [profile.profiling]
 inherits = "release"
 debug = true
+
+[profile.examples]
+inherits = "release"
+lto = "thin"
 
 [profile.release]
 panic = "abort"

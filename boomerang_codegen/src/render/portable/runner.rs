@@ -635,6 +635,40 @@ pub(super) fn routed_checks(
         child_slots,
         ..
     } = project(image, targets, None, Schedule::Deployment)?;
+    // Metadata and target can come from separate compilations. Even equal payload
+    // types must not allow two sender parameters to swap their destinations.
+    let mut sender_checks = Vec::new();
+    for binding in image.required_bindings().iter() {
+        let RequiredBinding::State {
+            implementation,
+            initializer: Some(required),
+            ..
+        } = binding
+        else {
+            continue;
+        };
+        if required.actions.is_empty() {
+            continue;
+        }
+        let ty = &exports[implementation].path;
+        let mut expected = Vec::new();
+        for action in &required.actions {
+            let Some(StablePathSegment::Name(path)) = action.slot.path().segments().last() else {
+                anyhow::bail!("invalid physical sender path {}", action.slot);
+            };
+            let slot = image.actions()[action.index]
+                .binding()
+                .context("missing physical sender payload")?;
+            let payload = super::bindings::local_path(image, exports, slot);
+            let path = path.as_ref();
+            expected.push(quote!((#path, core::any::TypeId::of::<#payload>())));
+        }
+        sender_checks.push(quote! {
+            if <#ty as api::Describe>::SENDERS != [#(#expected),*] {
+                return Err("physical sender signature differs from the compiled declaration");
+            }
+        });
+    }
     let mut fields = Vec::new();
     let mut names = Vec::new();
     for (index, (_, decl, _)) in image.reactor_declarations().enumerate() {
@@ -650,6 +684,7 @@ pub(super) fn routed_checks(
         fn prepare_configs() -> Result<PreparedConfigs, runtime::error::ExecutionError> {
             use #facade::{self as api, portable};
             fn verify_targets() -> Result<PreparedConfigs, api::Error> {
+                #(#sender_checks)*
                 #(#schemas)*
                 struct Config { #(#configs),* }
                 let config = Config { #(#defaults),* };

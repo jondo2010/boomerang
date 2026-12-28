@@ -91,6 +91,7 @@ impl Application {
                     export.authored = Some(crate::AuthoredExport {
                         facade: syn::parse_str(binding.facade)?,
                         configs: BTreeMap::new(),
+                        senders: BTreeMap::new(),
                     });
                     entry.insert(export)
                 }
@@ -116,6 +117,48 @@ impl Application {
             app.select(id.clone(), implementation.clone())?;
         }
         Ok(app)
+    }
+
+    /// Select a nonblocking target function for an authored physical sender.
+    ///
+    /// The target function takes `(ExecutionEpoch, ActionIndex, T)` and returns
+    /// `Result<(), T>`. It must reject stale epochs and return unaccepted values.
+    /// Action indices belong to the selected Enclave. Bind a separate transport
+    /// for each Enclave when a deployment uses several admission domains.
+    pub fn bind_physical_sender(
+        &mut self,
+        component: &ComponentInstanceId,
+        action: &str,
+        function: &str,
+    ) -> anyhow::Result<()> {
+        use anyhow::Context;
+        let implementation = self
+            .selections
+            .iter()
+            .find(|s| s.component() == component)
+            .with_context(|| format!("unknown sender instance {component}"))?
+            .implementation();
+        let descriptor = self
+            .catalog
+            .get(implementation)
+            .with_context(|| format!("unregistered implementation {implementation}"))?;
+        let slot = descriptor.reactor_slots().iter()
+            .filter_map(|r| r.capabilities.as_ref())
+            .flat_map(|r| &r.actions)
+            .find(|slot| {
+                matches!(slot.path().segments().last(), Some(StablePathSegment::Name(name)) if name.as_ref() == action)
+            })
+            .with_context(|| format!("no physical sender requested for {component}/{action}"))?;
+        let target = self
+            .exports
+            .get_mut(implementation)
+            .and_then(|e| e.authored.as_mut())
+            .context("physical senders require an authored initializer")?;
+        let Entry::Vacant(entry) = target.senders.entry((component.clone(), slot.clone())) else {
+            anyhow::bail!("duplicate physical sender for {component}/{action}");
+        };
+        entry.insert(syn::parse_str(function)?);
+        Ok(())
     }
 
     /// Register one implementation and its target-side payload path.

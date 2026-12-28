@@ -11,12 +11,15 @@ mod components;
 mod extra;
 #[path = "src/initialization.rs"]
 mod initialization;
+#[path = "src/physical.rs"]
+mod physical;
 #[path = "../../examples/deployment/topology.rs"]
 mod topology;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cargo = CargoBuild::from_env()?;
     cargo.track_file("build.rs")?;
+    cargo.track_file("src/physical.rs")?;
     cargo.track_file("../../examples/deployment/topology.rs")?;
     cargo.track_file("src/extra.rs")?;
     cargo.track_file("src/initialization.rs")?;
@@ -111,6 +114,22 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &plan.local_member().unwrap(),
         &mut stdout,
     )?;
+    let mut inputs = boomerang::TopologyBuilder::with_bounds("inputs", bounds)?;
+    let device = inputs.component::<physical::Device>("device", ())?;
+    let graph = inputs.finish()?;
+    let plan = DeploymentBuilder::local(graph.topology())?;
+    let mut inputs = Application::from_authored(graph)?;
+    let member = plan.local_member().unwrap();
+    let unbound = inputs.compile_deployment(&plan, target, &options)?;
+    let error = unbound
+        .generate_federate(&member, cargo.target())
+        .unwrap_err();
+    assert!(error.to_string().contains("physical sender"), "{error}");
+    inputs.bind_physical_sender(device.id(), "sample", "crate::enqueue")?;
+    let inputs = inputs.compile_deployment(&plan, target, &options)?;
+    cargo
+        .output_file("physical.rs")?
+        .generate_federate(&inputs, &member, &mut stdout)?;
     feedback(&cargo, &options)
 }
 

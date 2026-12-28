@@ -3,7 +3,8 @@
 Suppose a device sends a sample after the last startup reaction returns.
 The scheduler has no pending work. How can it wait for the sample?
 
-In a live application, bind a sender to a `Physical<T>` action before you compile the graph.
+A live application can bind a sender to a `Physical<T>` action before it compiles the graph.
+A reactor can also [request its own sender](./reactor-initialization.md#give-a-reactor-its-own-physical-sender) in `#[init]`.
 The sender keeps the idle execution open.
 A worker thread owns the sender. The reactor receives each accepted sample through a reaction.
 
@@ -76,6 +77,42 @@ For automatic termination, drop every sender clone when the producer finishes.
 A live stop handle also keeps an idle run open.
 Join the worker after the runner returns. Join it even if the run failed.
 
+## Submit a sample without waiting
+
+Call `producer.try_send(value)` on a live or generated native target when the producer cannot wait.
+An `Ok(())` result transfers ownership to the transport. The scheduler decides whether to admit the sample later.
+An `Err(value)` result returns the original sample to the producer.
+
+The live transport accepts a sample only when the execution owner is ready to receive it.
+Use `send` on a live worker thread if the producer needs the scheduler's admission decision.
+
+## Bind a generated sender
+
+For each `#[sender]` parameter, bind a target function in the build script before you compile the deployment.
+This example uses the `Device` instance from the [initialization chapter](./reactor-initialization.md#give-a-reactor-its-own-physical-sender).
+The variable `device` holds the instance handle that `TopologyBuilder::component` returned.
+
+```rust,ignore
+let mut app = boomerang_codegen::Application::from_authored(graph)?;
+app.bind_physical_sender(device.id(), "sample", "crate::enqueue")?;
+```
+
+The target function receives the execution epoch, the action index and the sample.
+It must return immediately and reject stale epochs.
+The platform supplies queue storage and wakes the execution owner when a sample arrives.
+The owner drains the queue through the generated input method.
+
+In `tests/deployment/tests/physical.rs`, the test drives the scheduler directly.
+Its queue holds one sample. The first call to `try_send(42)` succeeds.
+The next call, `try_send(43)`, returns `Err(43)` while the queue is full.
+
+```rust,ignore
+{{#include ../../tests/deployment/tests/physical.rs:19:31}}
+```
+
+Action indices are local to an Enclave. Use a separate transport for each admission domain.
+Use a sender in an interrupt handler only if the platform function supports that context.
+
 ## Try a late reply
 
 The `async_callback` example issues ten requests. A worker replies twice to each request.
@@ -100,8 +137,9 @@ The first late send returns `Err(0)`. The `?` operator ends the worker before th
 
 | When does the value become available? | Live API | Who waits? |
 | --- | --- | --- |
-| During initialization | [`initial_input`](./reactor-initialization.md#supply-a-physical-input-during-initialization) | The initializer uses `try_send`. A missing value fails startup. |
-| During execution | `physical_input` | A producer thread waits for admission on each call to `send`. |
+| During initialization | [`initial_input`](./reactor-initialization.md#supply-a-physical-input-during-initialization) | The initializer calls `try_send` on a Rust channel. A missing value fails startup. |
+| During execution | `physical_input` or `#[sender]` | A producer thread waits for admission on each call to `send`. |
+| During execution | `PhysicalSender::try_send` | The producer returns immediately after the handoff attempt. |
 
 ## Keep acquisition time separate
 

@@ -53,14 +53,25 @@ pub(crate) fn render(
         else {
             continue;
         };
-        // A generated state factory has no argument for runtime capabilities.
-        if required.clock_control
-            || required.output_observer
-            || required.source.is_some()
-            || !required.actions.is_empty()
-        {
+        // Each generated constructor needs a transport for every resolved action.
+        for action in &required.actions {
+            let bound = exports
+                .get(binding.implementation())
+                .and_then(|export| export.authored.as_ref())
+                .is_some_and(|target| {
+                    target
+                        .senders
+                        .contains_key(&(component.clone(), action.slot.clone()))
+                });
+            if !bound {
+                let error =
+                    anyhow::anyhow!("missing physical sender for {component}/{}", action.slot);
+                return Err(crate::CompilationError::render_binding(error, binding).into());
+            }
+        }
+        if required.clock_control || required.output_observer || required.source.is_some() {
             let error = anyhow::anyhow!(
-                "component '{component}' requests unsupported initializer capabilities (clock control, source admission, output observation or physical action handles)"
+                "component '{component}' requests unsupported initializer capabilities (clock control, source admission or output observation)"
             );
             return Err(crate::CompilationError::render_binding(error, binding).into());
         }
@@ -154,6 +165,25 @@ fn initializer(exports: &PayloadExports, binding: &RequiredBinding) -> TokenStre
     let path = &exports.path;
     if let Some(target) = &exports.authored {
         let api = &target.facade;
+        if let RequiredBinding::State {
+            component,
+            initializer: Some(required),
+            ..
+        } = binding
+        {
+            if !required.actions.is_empty() {
+                let senders = required.actions.iter().map(|action| {
+                    let submit = &target.senders[&(component.clone(), action.slot.clone())];
+                    let index = action.index.as_u32();
+                    quote!(#api::PhysicalSender::from_platform(epoch.0, |epoch, value| {
+                        #submit(::boomerang_runtime::time::ExecutionEpoch(epoch),
+                            ::boomerang_runtime_types::image::ActionIndex::new(#index), value)
+                    }))
+                });
+                return quote!(|config, epoch: ::boomerang_runtime::time::ExecutionEpoch|
+                    <#path as #api::InitializeWithSenders>::initialize_with_senders(config, (#(#senders,)*)));
+            }
+        }
         return quote!(<#path as #api::Initialize>::initialize);
     }
     let symbol = quote::format_ident!("{}", binding.symbol());

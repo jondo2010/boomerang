@@ -18,6 +18,11 @@ pub(in crate::render::portable) struct FactoryTypes {
     pub factory_bounds: Vec<TokenStream>,
 }
 
+/// Keep the original factory signature when the initializer requests no physical inputs.
+fn needs_epoch(binding: &boomerang_builder::compiler::RequiredBinding) -> bool {
+    matches!(binding, boomerang_builder::compiler::RequiredBinding::State { initializer: Some(required), .. } if !required.actions.is_empty())
+}
+
 /// Resolves state factory types without executing authored constructors.
 pub(in crate::render::portable) fn factory_types(
     image: &OwnedEnclaveImage,
@@ -48,7 +53,8 @@ pub(in crate::render::portable) fn factory_types(
         let binding = image.required_bindings().get(row.state_binding()).expect("checked binding");
         if let Some(target) = &exports[binding.implementation()].authored {
             let api = &target.facade;
-            quote!((<<#ty as #api::Describe>::Declaration as #api::Reactor>::Config) -> Result<#ty, #api::Error>)
+            let epoch = needs_epoch(binding).then(|| quote!(, ::boomerang_runtime::time::ExecutionEpoch));
+            quote!((<<#ty as #api::Describe>::Declaration as #api::Reactor>::Config #epoch) -> Result<#ty, #api::Error>)
         } else {
             quote!(() -> #ty)
         }
@@ -140,7 +146,8 @@ pub(super) fn render(context: &RenderContext<'_>, outbound: bool, checks: TokenS
     let calls = image.reactors().values().zip(&factory_fields).map(|(row, field)| {
         let binding = image.required_bindings().get(row.state_binding()).expect("checked binding");
         if let Some(name) = configs.get(binding.component()) {
-            quote!((factories.#field)(self.1.#name).map_err(|_| runtime::error::ExecutionError::Invocation)?)
+            let epoch = needs_epoch(binding).then(|| quote!(, _initialization.epoch()));
+            quote!((factories.#field)(self.1.#name #epoch).map_err(|_| runtime::error::ExecutionError::Invocation)?)
         } else {
             quote!((factories.#field)())
         }

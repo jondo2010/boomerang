@@ -53,6 +53,19 @@ Within one image, a typed index such as `ReactionIndex` addresses a dense table.
 Recompilation can change these indices. Never persist them as component identities.
 [`boomerang_runtime_types`](../boomerang_runtime_types/src/image/mod.rs) defines the image contract and checked views for both compiler and runtime.
 
+### Physical sender bindings
+
+A reactor initializer can request a sender for a local physical action.
+The [builder](../boomerang_builder/src/compiler/authoring/import.rs) checks each payload type and records the action slots in initializer parameter order.
+The [compiler](../boomerang_builder/src/compiler/lower/enclave.rs) resolves those slots to action indices for each instance in its Enclave.
+
+The live adapter connects each sender to the execution owner's [inbox](../boomerang_hosted/src/ingress/local.rs).
+The [code generator](../boomerang_codegen/src/render/portable/mod.rs) requires a platform function for each requested action.
+The generated factory binds the compiled action index to that function.
+The [sender](../boomerang/src/sender.rs) stores the validated execution epoch and a function pointer without heap allocation.
+The platform checks the epoch when it accepts a sample.
+Initializers without sender parameters retain their original factory signature.
+
 ### Build and target dependencies
 
 The [Snake manifest](../examples/snake/Cargo.toml) separates the build host from the target.

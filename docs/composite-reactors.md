@@ -1,254 +1,120 @@
-# Reusable composite reactors
+# Composite reactor architecture
 
-## API for hierarchy.rs
+This document defines the internal contract for composite reactor authoring, topology installation and portable execution.
+**MUST** and **MUST NOT** specify requirements for implementations.
+The [book](../book/src/composite-reactors.md) describes the public API.
 
-The application instantiates the complete hierarchy with the existing component API.
+## Ownership and lifetime
 
-```rust
-fn execute(runner: Runner) -> anyhow::Result<Run> {
-    let mut app = TopologyBuilder::new("hierarchy")?;
-    app.component::<Hierarchy>("main", ())?;
-    runner.run(app.finish()?)
-}
-```
+A reactor declaration owns the internal connections of each configured instance.
+Selecting a different implementation of the declaration MUST preserve that topology.
+The application owns connections between roots and controls deployment.
 
-The following excerpts show the two manual `Reactor` implementations in `boomerang/examples/hierarchy.rs`.
-Keep the existing interfaces, resources, state and reactions.
-The prelude provides all the connection types.
+The host MUST retain the declaration's typed wiring function when it erases the configured component type.
+It MUST construct the port views from the configured instance and its direct children.
+It MUST NOT configure a child again to recover its interface.
 
-```rust
-use boomerang::prelude::*;
+`Reactor::connections` defaults to an empty iterator.
+The builder MUST consume the declarations once per instance in iterator order.
+The iterator can borrow the views during installation.
+A `Connection` MUST own its pending links or its construction error independently of those views.
+The declaration MUST NOT require access to a mutable topology builder.
 
-impl Reactor for GainContainer {
-    type Interface = ContainerPorts;
-    type Resources = Inner;
-    type Config = ();
+## Endpoint identity and direction
 
-    fn configure(_: &()) -> Result<Inner, Error> {
-        Ok(Inner { gain: Child::new(2)? })
-    }
+The interface and resource projections MUST derive endpoint identities from the configured tree.
+The parent view exposes the instance's own interface.
+The child view MUST expose only the public interfaces of direct children, including children in nested resource groups.
+It MUST NOT expose descendant resources through a child's interface.
+Explicit application path lookup remains available through `TopologyBuilder::ports`.
 
-    fn connections(
-        ports: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            connect(&ports.inp, &children.gain.inp),
-            connect(&children.gain.out, &ports.out),
-            connect(&children.gain.out, &ports.out2),
-        ]
-    }
-}
+The [typed constructors](../boomerang/src/topology/connections.rs) MUST enforce identical payload types and the following role pairs before type erasure.
 
-impl Reactor for Hierarchy {
-    type Interface = ();
-    type Resources = Children;
-    type Config = ();
-
-    fn configure(_: &()) -> Result<Children, Error> {
-        Ok(Children {
-            source: Child::new(())?,
-            container: Child::new(())?,
-            print: Child::new(())?,
-            print2: Child::new(())?,
-        })
-    }
-
-    fn connections(
-        _: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            connect(&children.source.out, &children.container.inp),
-            connect(&children.container.out, &children.print.inp),
-            connect(&children.container.out2, &children.print2.inp),
-        ]
-    }
-}
-```
-
-### Prelude contract
-
-The existing `use boomerang::prelude::*;` import supplies the complete composite wiring API.
-With the `builder` feature, re-export `ReactorPorts`, `ReactorChildren`, `Connection`, `connect` and `broadcast` from the prelude.
-Include any public extension traits needed for bank operations such as `.flatten()`.
-The aliases avoid collisions with common local types such as `Ports` and the existing `Children` in this example.
-Keep role markers and compatibility traits internal to the wiring API.
-Rust gives local names precedence over glob imports.
-Rename the local `broadcast` runner in `connection_helpers.rs` if that example adopts the free function.
-
-### Migration result
-
-Remove the path lookups and six external wiring calls from `execute`.
-Both receivers must still observe exactly one value of 2 at `Tag::ZERO`.
-
-## Scope
-
-The design starts at upstream `main` commit `21179796d1cd11e91c0ac7868a64bce7ff1f54e1`.
-It has no dependency on #294. Leave the vision-tracker branch and example untouched.
-
-A reactor declaration owns its internal connections for every instance and every implementation of that declaration.
-A parent sees only its direct children's public interfaces.
-Applications retain explicit wiring, placement and the existing path lookup API.
-The change does not enforce privacy against legacy path lookup.
-It introduces no new runtime graph, scheduler semantics, configuration language or deployment policy.
-
-## Approaches
-
-- **Selected.** A separate `Reactor::connections` method returns declarations.
-  It uses configured handles without exposing a mutable builder.
-  Existing reactors inherit an empty iterator.
-- Wiring inside `configure` needs symbolic handles before the compiler assigns endpoint identities.
-  It also changes the existing configuration contract.
-- A separate composite trait needs a way to discover optional implementations during generic installation.
-  A mutable callback also couples declarations to builder state.
-
-Use generic free functions that return one concrete `Connection`.
-Rust checks endpoint types before the constructor erases them.
-Arrays can then mix payload types, widths, forwarding and delays.
-Generic tuple structs need explicit conversions for heterogeneous arrays.
-Heterogeneous outer tuples require a collection trait and a tuple arity limit.
-
-## Connection contract
-
-The builder consumes the iterator once per configured instance.
-The method can borrow its arguments during iteration.
-Each item owns the endpoint identities and timing information needed after iteration.
-The iterator can return an array, a vector or an iterator adapter.
-An empty default uses `core::iter::empty::<Connection>()`.
-
-```rust
-app.connections([
-    connect(&source.ports.out, &container.ports.inp),
-    connect(&container.ports.out, &sink.ports.inp).after(delay),
-])?;
-```
-
-Keep `app.connect`, `connect_after`, `connect_with_semantics`, `forward_input` and `forward_output` compatible.
-Use the same endpoint checks and edge construction for equivalent operations.
-Keep legacy forwarding available for path handles whose types lack parent information.
-The new free functions require typed roles. Application root handles have the same external roles as child handles.
-
-| Source | Destination | Meaning |
+| Source | Destination | Compiler operation |
 | --- | --- | --- |
-| Parent input | Child input | Forward into a direct child |
-| Child output | Parent output | Forward out of a direct child |
-| Child output | Child input | Connect peers, including existing legal self-connections |
+| Parent input | Direct child input | Input forwarding |
+| Direct child output | Parent output | Output forwarding |
+| Child output | Child input | Output to input connection |
 
-Use sealed compatibility traits for these pairs with identical payload types.
-Reject all other pairs, including direct parent input to parent output.
-Keep the parent and child views distinct even when both use the same interface.
-Never infer endpoint identity from the payload type or a reaction parameter name.
+Root handles have the same roles as child handles for application wiring.
+The constructors MUST reject every other pair, including a parent input connected directly to a parent output.
+The compiler determines whether a specific connection is legal in the complete hierarchy.
+Equal payloads, equal interface types and matching field names do not establish endpoint identity.
 
-`connect` pairs corresponding endpoints. `broadcast` sends one scalar source to every destination of a bank.
-Both support all three direction pairs. Neither permits implicit fan-in.
-Each call returns one declaration regardless of width.
-`.after(core::time::Duration)` applies one logical delay to each expanded edge.
-Zero preserves the tag. Positive delays on successive edges accumulate.
-Use the existing delay range check. Report overflow during installation.
-Physical timing remains available through the existing explicit application API.
+## Bank projection and expansion
 
-## Banks
+A child bank of width `N` with a port bank of width `M` has shape `[N, M]`.
+The member view `children.nodes[i].out[j]` and the field view `children.nodes.out[i][j]` MUST identify the same port.
+Both views MUST preserve field visibility and numeric bank order.
 
-For `[Child<Filter<M>>; N]` with output field `[Output<T>; M]`, preserve both dimensions.
+The [host collector](../boomerang_builder/src/authoring/collect.rs) and [portable visitor](../boomerang/src/portable/mod.rs) MUST track child and port indices independently.
+Each visitor MUST validate the local port index against the current child's width.
+It MUST restore the outer index on child exit.
+Connection projections MUST NOT change the rank of reaction arguments.
 
-```rust
-[
-    connect(&ports.inp, &children.filters.inp),
-    connect(&children.filters.out, &children.gains.inp).after(delay),
-    broadcast(&children.clock.tick, &children.gains.enable),
-    connect(&children.gains.out, &ports.out),
-]
-```
+| Operation | Required expansion |
+| --- | --- |
+| `connect` | Pair corresponding endpoints at each dimension. |
+| `broadcast` | Repeat one scalar source for every destination leaf. |
+| `flatten` | Visit all ports of each child before advancing to the next child. |
 
-Here the filter and gain data banks have matching shapes. Each gain has a scalar enable input.
-The clock payload matches the enable payload.
+Pairing MUST reject unequal ranks and unequal corresponding dimensions.
+Rust MUST reject unequal fixed array lengths when both operands retain their static dimensions.
+The builder MUST check dynamic, mixed and flattened widths before publication.
+For nested banks, it MUST compare each corresponding row independently.
+Equal totals do not imply equal shapes.
+Expansion MUST NOT truncate a bank or introduce implicit fan-in.
 
-- `filters[i].out[j]` and `filters.out[i][j]` identify the same endpoint.
-- Expose indexed members and projected fields from the same derived interface.
-  Preserve field visibility. Support ordinary slice operations such as `windows(2)` on the member view.
-- Generate both views during construction. Share identities without self-referential borrows or payload copies.
-  The builder can duplicate lightweight handles.
-- Check matching fixed dimensions through shared const parameters. Reject rank mismatches.
-  Check dynamic dimensions and mixed fixed/dynamic widths before adding any edge.
-  Compare corresponding rows for configuration-dependent inner widths.
-  Never truncate through unchecked `zip`.
-- Provide explicit `connect(children.filters.out.flatten(), &collector.inp)` in outer-index-first order.
-  The flat view borrows the endpoints. Check its total width during installation when stable Rust cannot express the product.
-  Retain existing fixed array indexing and dynamic `Bank<T>` behavior.
+## Timing
 
-### Nested indices in the baseline
+Each declaration has one logical delay, initially zero.
+`Connection::after` replaces that delay.
+Expansion MUST apply the delay once to each emitted edge, including forwarding edges.
+Zero delay MUST preserve the full logical tag.
+Positive delays on successive edges MUST accumulate along the route.
+Installation MUST reject delays outside the compiler's representable range.
+Explicit application connections retain access to physical timing through `connect_with_semantics`.
 
-The baseline host collector rejected a second active index in `boomerang_builder/src/authoring/collect.rs`.
-The portable checker in `boomerang/src/portable/mod.rs` also tracked only one active index.
-`Child::visit` visits the child interface while the outer bank index remains active.
-Consequently, generated field views alone cannot support `filters[i].out[j]`.
+## Installation and failure boundaries
 
-Track the child index and its local port index separately in both visitors.
-Validate the inner width relative to the current child. Restore the outer index on child exit.
-Use bounded state and borrowed compiled paths on the portable target.
-Retain the full indexed identity for each leaf.
-Build the two-dimensional wiring view from the ordered child handles and each child's own port handles.
-Keep existing one-dimensional reaction projections intact. Do not implicitly flatten nested banks into a reaction argument.
-This change only requires nesting across the child boundary.
-Verify this case on both visitors with different outer and inner widths to expose index swaps.
+Live hosted preparation and metadata collection MUST use the same [installation path](../boomerang/src/topology.rs).
+The [compiler draft](../boomerang_builder/src/compiler/authoring.rs) owns the transaction.
 
-## Integration and failure handling
+1. `TopologyDraft::component_tree_with_links` stages all instance identities before it invokes the wiring callback.
+2. `TopologyBuilder::install_tree` supplies the callback that resolves each declaration against the staged tree in component order.
+3. `connections::expand` materializes pending links in declaration order. It propagates deferred shape and delay errors.
+4. `TopologyDraft::stage_links` checks builder ownership and declaration identity against the staged and committed instances.
+5. The draft assigns boundary ordinals per ordered endpoint pair. It stages ordinal updates with the corresponding edges.
+6. The builder publishes the tree and its bindings only after all staging checks succeed.
 
-1. Extend `Interface` and `Resources` projections in `boomerang_macros/src/authoring`.
-   Reuse `InterfacePorts` and `PortField` in `boomerang/src/topology.rs`.
-   Project children through field traits, including arrays, banks and nested resources.
-   Exclude private non-child resources from the public wiring surface.
-   Support unit interfaces and empty resources.
-2. Keep `Reactor::configure` and `Child::new` unchanged.
-   Capture a typed wiring function for each declaration before hosted or metadata traversal erases its type.
-   Store that function alongside the pending component. Do not consume child configuration twice.
-3. Pass pending components and their functions through the shared `TopologyBuilder::install_tree` path.
-   Use the same operation for hosted preparation and `metadata::Collection`.
-   Resolve all instance identities before invoking any wiring function.
-   Build each view from the staged instance and its direct children in numeric bank order.
-4. Extend `TopologyDraft::component_tree` in `boomerang_builder/src/compiler/authoring.rs` to stage connections before commit.
-   The baseline `link` checked committed handles. Factor its checks and boundary numbering into a path that also accepts this transaction's handles.
-   Preserve builder ownership and declaration identity checks.
-   Process instances deterministically. Preserve declaration order within an instance.
-5. Expand declarations into existing compiler edges. Validate shapes before expansion.
-   Stage ordinal changes with edges. Commit handles, selections, bindings and live exports only after successful installation.
-   Apply the same all-or-nothing rule to a new `app.connections` batch.
-   An installation failure must permit retry with the same instance name.
-6. Keep global checks at `finish` and compilation, including hierarchy, writer conflicts and causality.
-   Do not promise rollback after a consuming `finish`.
-   Include the instance and endpoint context in installation errors. Include both shapes for width failures.
+A failed installation MUST leave no new instances, selections, bindings, live exports, edges or ordinal updates.
+The caller MUST be able to retry with the same instance name.
+Wiring errors MUST identify the affected instance.
+Width errors MUST report both widths and identify the failing row for nested mismatches.
 
-## Shared source and portable execution
+`TopologyBuilder::connections` MUST apply the same atomicity guarantee to one application batch.
+A failed batch MUST preserve previously committed components and edges.
+Existing scalar connection and forwarding methods MUST retain their semantics.
 
-Build-host declarations must work with both `hosted` and metadata-only `builder`.
-Generated targets consume compiled edges. They never construct connection declarations.
-Preserve the existing portable configuration contract. Dynamic `Bank<T>` remains builder-only where it already has that restriction.
+Successful installation establishes local validity.
+Topology finalization and compilation remain responsible for global hierarchy, writer conflict and causality checks.
+The transaction guarantee ends before the consuming `finish` operation.
 
-For shared modules, use the facade-controlled attribute `#[builder_only]` on the method.
-Use the existing `__builder_items!` feature selection mechanism.
-Export the attribute through the prelude on both host and target so shared source needs no extra imports.
-This avoids assuming the consuming crate has a feature named `builder`.
-Keep projection bounds off target-only reactor implementations.
-Keep existing leaf reactors and manual resource implementations usable without new mandatory declarations.
+## Feature and execution boundaries
 
-## Verification
+The builder prelude MUST export `ReactorPorts`, `ReactorChildren`, `Connection`, `connect`, `broadcast` and `FlattenPorts`.
+Both host and target preludes MUST export `builder_only`.
+The Boomerang facade MUST control feature selection for shared declarations independently of the consuming crate's feature names.
 
-- Compile the migrated hierarchy and shared bank fixture with only the prelude for composite wiring.
-  Exercise `connect`, `broadcast` and flattening across these examples to detect missing re-exports.
-- Reuse `boomerang/tests/wiring.rs` for hierarchy fan-out, broadcast and indexed multiports.
-  Migrate examples only during implementation. Keep coverage of application wiring.
-- Reuse compiler hierarchy and delayed route tests for their existing contracts.
-  They do not prove delayed forwarding through a composite.
-- Exercise one shared declaration twice with distinct inputs in hosted and generated execution.
-  Verify isolation, both forwarding directions, broadcast delivery and exact accumulated tags.
-  Include a routed case to detect duplicate delay application.
-- Use focused compile-fail cases for wrong payloads, invalid endpoint roles and unequal fixed widths.
-  Use a positive generic fixture for mixed declarations, projection equivalence and nested bank order.
-- Exercise a dynamic width failure after a valid declaration. Retry with the same name.
-  This detects truncation and partial publication.
-- Check builder-only, hosted and portable builds with the existing project checks.
-  Verify that the generated target needs no allocator for wiring or execution.
+The host lowers declarations into existing compiler edges for both live and generated applications.
+Generated targets MUST NOT construct connection declarations or require builder projection bounds.
+Portable execution MUST preserve `no_std` compatibility and MUST NOT require an allocator for composite wiring.
+The portable visitor MUST use bounded state and borrowed compiled paths.
 
-The [banked loopback](../boomerang/examples/connection_to_self_multiport.rs) connects three nodes with four ports each.
-The [shared fixture](../tests/authoring/shared/src/composite.rs) checks broadcast, flattening and delayed forwarding in both execution paths.
+## Conformance evidence
+
+| Contract | Verification |
+| --- | --- |
+| Payload, role and fixed width rejection | [Compile-fail examples](../boomerang/src/topology/connections.rs) |
+| Fan-out, indexed delivery and retry after a width error | [Hosted wiring tests](../boomerang/tests/wiring.rs) |
+| Instance isolation, broadcast, flattening and accumulated delays | [Shared fixture](../tests/authoring/shared/src/composite.rs) under [live](../tests/authoring/live/tests/composite.rs) and [generated](../tests/authoring/generated/tests/composite.rs) execution |

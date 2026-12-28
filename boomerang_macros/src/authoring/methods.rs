@@ -36,12 +36,40 @@ pub(crate) fn expand(
     }
     let declaration = types.first().cloned().unwrap_or_else(|| (**state).clone());
     let (imp, _, bounds) = item.generics.split_for_impl();
-    let initializer=model.init.map(|init|{
-        let id=init.id;
-        let call=if init.fallible{quote!(Self::#id(config))}else{quote!(::core::result::Result::Ok(Self::#id(config)))};
-        quote!{impl #imp #api::Initialize for #state #bounds{
-            fn initialize(config:<Self::Declaration as #api::Reactor>::Config)->::core::result::Result<Self,#api::Error>{#call}
-        }}
+    let senders = model
+        .init
+        .as_ref()
+        .map_or(&[][..], |init| &init.senders[..]);
+    let (paths, sender_types): (Vec<_>, Vec<_>) =
+        senders.iter().map(|(path, ty)| (literal(path), ty)).unzip();
+    let initializer = model.init.as_ref().map(|init| {
+        let id = &init.id;
+        let args: Vec<_> = (0..paths.len()).map(|i| quote::format_ident!("sender_{i}")).collect();
+        let call = quote!(Self::#id(config #(, #args)*));
+        let result = if init.fallible { call } else { quote!(::core::result::Result::Ok(#call)) };
+        let config = quote!(<Self::Declaration as #api::Reactor>::Config);
+        if paths.is_empty() {
+            quote! {impl #imp #api::Initialize for #state #bounds{
+                fn initialize(config:#config)->::core::result::Result<Self,#api::Error>{#result}
+            }}
+        } else {
+            quote! {
+                impl #imp #api::InitializeWithSenders for #state #bounds {
+                    type Senders = (#(#sender_types,)*);
+                    fn initialize_with_senders(config: #config, (#(#args,)*): Self::Senders)
+                        -> ::core::result::Result<Self,#api::Error> { #result }
+                }
+                #api::__hosted_items! {
+                    impl #imp #api::HostedInitialize for #state #bounds {
+                        fn bind(inputs: &mut #api::SenderBindings<'_>) -> ::core::result::Result<
+                            impl FnOnce(#config) -> ::core::result::Result<Self,#api::Error> + 'static, #api::Error> {
+                            let senders = (#(inputs.sender(#paths)?,)*);
+                            Ok(move |config| <Self as #api::InitializeWithSenders>::initialize_with_senders(config, senders))
+                        }
+                    }
+                }
+            }
+        }
     });
     let (signatures, bodies): (Vec<_>, Vec<_>) =
         model.reactions.iter().map(|r| callback(&api, r)).unzip();
@@ -64,6 +92,8 @@ pub(crate) fn expand(
     };
     let source = initializer.as_ref().map(|_| {
         quote! {
+            const SENDERS: &'static [(&'static str, ::core::any::TypeId)] =
+                &[#((#paths, <#sender_types>::payload_type()),)*];
             fn initializer_source() -> ::core::option::Option<(&'static str, &'static str)> {
                 ::core::option::Option::Some((::core::module_path!(), ::core::stringify!(#api)))
             }

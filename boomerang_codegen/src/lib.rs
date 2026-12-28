@@ -182,6 +182,14 @@ pub struct PayloadExports {
 struct AuthoredExport {
     /// Rust path to the public authoring API.
     facade: syn::Path,
+    /// Platform transports keyed by the exact instance and local action slot.
+    senders: std::collections::BTreeMap<
+        (
+            boomerang_builder::compiler::ComponentInstanceId,
+            boomerang_builder::ActionSlotId,
+        ),
+        syn::Path,
+    >,
     /// Target configuration expressions by component instance.
     configs: std::collections::BTreeMap<boomerang_builder::compiler::ComponentInstanceId, String>,
 }

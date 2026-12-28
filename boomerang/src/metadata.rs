@@ -92,7 +92,7 @@ impl Collection {
             schema_for::<I::Declaration>,
         )
         .map_err(anyhow::Error::msg)?
-        .resolve_with_bounds(self.bounds)?;
+        .resolve_with_senders(self.bounds, I::SENDERS)?;
         ensure!(
             self.tree
                 .insert(

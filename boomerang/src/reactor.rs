@@ -58,6 +58,18 @@ pub trait Initialize: ReactorImplementation {
     /// Return an error to stop startup if the state cannot be initialized.
     fn initialize(config: <Self::Declaration as Reactor>::Config) -> Result<Self, Error>;
 }
+/// Typed constructor shared by generated and live adapters.
+#[doc(hidden)]
+pub trait InitializeWithSenders: ReactorImplementation {
+    /// Producer handles in initializer argument order.
+    type Senders;
+    /// Construct state with the validated platform handles.
+    fn initialize_with_senders(
+        config: <Self::Declaration as Reactor>::Config,
+        senders: Self::Senders,
+    ) -> Result<Self, Error>;
+}
+
 /// Supply signatures without constructing executable state.
 pub trait Describe: Sized + 'static {
     /// Reactor declaration that supplies the interface, resources and configuration for this implementation.
@@ -66,6 +78,9 @@ pub trait Describe: Sized + 'static {
     fn declaration_name() -> &'static str {
         core::any::type_name::<Self::Declaration>()
     }
+    /// Local physical action paths and payload identities in parameter order.
+    #[doc(hidden)]
+    const SENDERS: &'static [(&'static str, TypeId)] = &[];
     /// Source module and facade path for target construction when the implementation supplies an initializer.
     #[doc(hidden)]
     fn initializer_source() -> Option<(&'static str, &'static str)> {

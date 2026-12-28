@@ -99,6 +99,30 @@ A worker guard can use `Drop` to cancel the worker and wait for it to exit.
 An initializer must return before the scheduler can dispatch reactions.
 Waiting for a reaction inside the initializer prevents startup.
 
+## Give a reactor its own physical sender
+
+A reactor that owns a device can also own the worker that reads it.
+Declare a local `Physical<T>` action for the samples.
+Add a `PhysicalSender<T>` parameter after the configuration argument in `#[init]`.
+
+The following example comes from `tests/deployment/src/physical.rs`.
+The test saves the sender so that simulated hardware can submit samples after startup.
+
+```rust,ignore
+{{#include ../../tests/deployment/src/physical.rs:2:37}}
+```
+
+The builder resolves `#[sender(sample)]` against the resources of each `Device` instance.
+It checks that the action and sender have the same payload type.
+The `#[trigger(sample)]` parameter gives the reaction access to the submitted value.
+Request each action once. Clone the sender for additional producers.
+
+In a live application, move the sender into the worker thread.
+
+Generated native applications use the same initializer.
+The build script must also [bind the platform transport](./external-inputs.md#bind-a-generated-sender).
+For a required sample at startup, use the separate input path below.
+
 ## Supply a physical input during initialization
 
 A driver can already have a sample when the application starts.

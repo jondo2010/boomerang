@@ -246,3 +246,117 @@ mod inactive_mode {
         Ok(())
     }
 }
+
+mod owned_inputs {
+    use boomerang::prelude::*;
+
+    #[derive(Default, Resources)]
+    struct Events {
+        sample: Physical<u32>,
+    }
+
+    #[derive(Reactor)]
+    #[reactor(resources = Events, config = u32)]
+    struct Device(Option<u32>);
+
+    #[reactions]
+    impl Device {
+        #[init]
+        fn new(value: u32, #[sender(sample)] producer: PhysicalSender<u32>) -> Self {
+            // The owner cannot service its inbox until initialization returns.
+            assert_eq!(producer.try_send(value), Err(value));
+            std::thread::spawn(move || {
+                let limit = std::time::Instant::now() + std::time::Duration::from_secs(3);
+                while producer.try_send(value).is_err() {
+                    assert!(std::time::Instant::now() < limit);
+                    std::thread::yield_now();
+                }
+            });
+            Self(None)
+        }
+
+        #[reaction]
+        fn receive(&mut self, #[trigger(sample)] value: &u32) {
+            self.0 = Some(*value);
+        }
+    }
+
+    #[derive(Resources)]
+    struct Devices {
+        sensors: [Child<Device>; 2],
+    }
+
+    struct Pair;
+
+    impl Reactor for Pair {
+        type Interface = ();
+        type Resources = Devices;
+        type Config = ();
+
+        fn configure(_: &()) -> Result<Devices, Error> {
+            Ok(Devices {
+                sensors: [Child::new(1)?, Child::new(2)?],
+            })
+        }
+    }
+
+    #[reactions]
+    impl Pair {
+        #[init]
+        fn new(_: ()) -> Self {
+            Self
+        }
+    }
+
+    #[test]
+    fn each_initializer_targets_its_own_instance() -> anyhow::Result<()> {
+        let mut app = TopologyBuilder::new("devices")?;
+        app.component::<Pair>("pair", ())?;
+        let run = app.finish()?.run()?;
+        assert_eq!(run.state::<Device>("pair/sensors[0]").unwrap().0, Some(1));
+        assert_eq!(run.state::<Device>("pair/sensors[1]").unwrap().0, Some(2));
+        Ok(())
+    }
+
+    #[test]
+    fn metadata_validates_sender_payloads_before_installing_children() -> anyhow::Result<()> {
+        let mut app = TopologyBuilder::with_bounds("devices", Default::default())?;
+        let error = app
+            .component::<Mismatch>("pair", ())
+            .expect_err("wrong payload");
+        assert!(matches!(
+            error.downcast_ref::<boomerang::builder::compiler::DeclarationError>(),
+            Some(boomerang::builder::compiler::DeclarationError::InvalidSender(path)) if path == "sample"
+        ));
+        app.component::<Pair>("pair", ())?;
+        Ok(())
+    }
+
+    #[derive(Reactor)]
+    #[reactor(resources = Events)]
+    struct Mismatch;
+
+    #[reactions]
+    impl Mismatch {
+        #[init]
+        fn new(
+            _: (),
+            #[sender(sample)] _: PhysicalSender<u32>,
+            #[sender(sample)] _: PhysicalSender<bool>,
+        ) -> Self {
+            panic!("invalid sender reached initialization")
+        }
+    }
+
+    #[test]
+    fn invalid_sender_leaves_no_input_on_the_graph() -> anyhow::Result<()> {
+        let mut app = TopologyBuilder::new("devices")?;
+        assert!(app.component::<Mismatch>("invalid", ()).is_err());
+        app.component::<Device>("left", 7)?;
+        assert_eq!(
+            app.finish()?.run()?.state::<Device>("left").unwrap().0,
+            Some(7)
+        );
+        Ok(())
+    }
+}

@@ -59,10 +59,10 @@ pub use boomerang_hosted::{ObserveError, OutputEvidence, OutputObserver, OutputR
 #[cfg(feature = "output-observation")]
 pub use boomerang_runtime::time::ProgressBound;
 #[cfg(feature = "hosted")]
-#[doc(hidden)]
-pub use hosted::Registration;
-#[cfg(feature = "hosted")]
 pub use hosted::{CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions};
+#[cfg(feature = "hosted")]
+#[doc(hidden)]
+pub use hosted::{HostedInitialize, Registration, SenderBindings};
 #[cfg(feature = "builder")]
 mod metadata;
 #[cfg(feature = "builder")]
@@ -111,6 +111,8 @@ pub mod __generated {
 
 #[doc(hidden)]
 pub mod check;
+mod sender;
+pub use sender::PhysicalSender;
 mod resource;
 pub use resource::*;
 mod reactor;
@@ -133,7 +135,8 @@ pub use boomerang_builder as builder;
 /// With `portable`, the target supplies a `Clock` and identifies each execution with an `ExecutionEpoch`.
 pub mod runtime {
     #[cfg(feature = "hosted")]
-    pub use crate::hosted::{run, Export, Pacing, PhysicalSender, Run, StorageLimits};
+    pub use crate::hosted::{run, Export, Pacing, Run, StorageLimits};
+    pub use crate::PhysicalSender;
     #[cfg(any(feature = "hosted", feature = "telemetry"))]
     pub use boomerang_runtime::telemetry;
     #[cfg(any(feature = "hosted", feature = "portable"))]
@@ -152,6 +155,7 @@ pub mod runtime {
 /// The `builder` feature adds topology construction. The `hosted` feature adds live compilation and run options.
 /// Use [`crate::runtime`] for platform types and execution status.
 pub mod prelude {
+    pub use crate::runtime::PhysicalSender;
     #[cfg(feature = "builder")]
     pub use crate::topology::{
         broadcast, connect, Connection, FlattenPorts, ReactorChildren, ReactorPorts,

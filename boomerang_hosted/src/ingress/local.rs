@@ -39,8 +39,8 @@ pub(crate) enum InboxStatus {
     Stop,
 }
 
-/// Pairs a destination ordinal and payload with an admission reply channel.
-struct Request<V>(usize, V, Sender<Result<(), V>>);
+/// Pairs a destination ordinal and payload with an optional admission reply channel.
+struct Request<V>(usize, V, Option<Sender<Result<(), V>>>);
 
 /// A producer for one action in one execution.
 pub struct LocalSender<V>(usize, Sender<Request<V>>);
@@ -50,10 +50,19 @@ impl<V> Clone for LocalSender<V> {
     }
 }
 impl<V> LocalSender<V> {
+    /// Transfer ownership only if the execution owner is ready to receive.
+    /// The caller does not wait for the subsequent admission decision.
+    pub fn try_send(&self, value: V) -> Result<(), V> {
+        self.1
+            .try_send(Request(self.0, value, None))
+            .map_err(|err| err.into_inner().1)
+    }
+
     /// Wait for admission on a producer thread. Never call from a reactor callback.
     pub fn send(&self, value: V) -> Result<(), V> {
         let (tx, rx) = bounded(1);
-        if let Err(SendError(Request(_, value, _))) = self.1.send(Request(self.0, value, tx)) {
+        if let Err(SendError(Request(_, value, _))) = self.1.send(Request(self.0, value, Some(tx)))
+        {
             return Err(value);
         }
         rx.recv().expect("owner completes each accepted rendezvous")
@@ -196,7 +205,10 @@ impl<V> LocalInbox<V> {
             }
             recv(self.receiver.as_ref().unwrap_or(&no_input)) -> request => match request {
                 Ok(Request(index, value, reply)) => {
-                    let _ = reply.send(self.admit(index, value, gate, clock, pool,scope));
+                    let result = self.admit(index, value, gate, clock, pool, scope);
+                    if let Some(reply) = reply {
+                        let _ = reply.send(result);
+                    }
                 }
                 Err(_) => self.receiver = None,
             },

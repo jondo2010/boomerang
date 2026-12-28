@@ -15,8 +15,8 @@ pub use boomerang_hosted::StorageLimits;
 mod application;
 pub(crate) use application::LiveBindings;
 pub use application::{
-    CompiledApplication, CompiledSchedule, Pacing, PhysicalSender, Registration, RunConfiguration,
-    RunOptions,
+    CompiledApplication, CompiledSchedule, HostedInitialize, Pacing, Registration,
+    RunConfiguration, RunOptions, SenderBindings,
 };
 pub(crate) use execution::Inputs;
 mod execution;
@@ -140,7 +140,7 @@ impl<V: PayloadSet> TypedExport<V> {
             V::schema_for::<I::Declaration>,
         )
         .map_err(anyhow::Error::msg)?
-        .resolve_with_bounds(bounds)?;
+        .resolve_with_senders(bounds, I::SENDERS)?;
         let identity = (component.declaration().clone(), bounds);
         if let crate::builder::DescriptorBound::Known(bytes) = bounds.state_bytes {
             ensure!(
@@ -198,7 +198,7 @@ impl<V: PayloadSet> TypedExport<V> {
 }
 
 /// The native pool owns one type-erased value per publication.
-pub struct HostedValue(Box<dyn Any + Send + Sync>);
+pub struct HostedValue(pub(crate) Box<dyn Any + Send + Sync>);
 impl PayloadSet for HostedValue {
     fn schema(_: TypeId) -> Option<&'static str> {
         None

@@ -1,0 +1,35 @@
+[package]
+name = "vision-tracker"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+publish = false
+
+[features]
+live = [
+    "dep:burn",
+    "dep:image",
+    "dep:nokhwa",
+    "dep:re_sdk",
+    "dep:re_sdk_types",
+    "dep:yolox-burn",
+]
+
+[dependencies]
+anyhow.workspace = true
+boomerang.workspace = true
+boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry"] }
+crossterm.workspace = true
+clap = { version = "4", features = ["derive"] }
+burn = { version = "=0.22.1", default-features = false, features = [
+    "std",
+    "wgpu",
+    "flex",
+], optional = true }
+image = { version = "0.25", default-features = false, optional = true }
+nokhwa = { version = "=0.10.11", features = ["input-native"], optional = true }
+re_sdk = { version = "=0.47.0", default-features = false, optional = true }
+re_sdk_types = { version = "=0.47.0", default-features = false, optional = true }
+yolox-burn = { git = "https://github.com/tracel-ai/models", rev = "e5d10bfbd182df9803c6637221d120f9d786364d", features = [
+    "pretrained",
+], optional = true }

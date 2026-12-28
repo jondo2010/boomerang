@@ -7,8 +7,8 @@
 use super::{Export, Initialize, Run, StorageLimits};
 use crate::builder::{DescriptorBound::Known, DescriptorBounds};
 use crate::topology::{ComponentHandle, InterfacePorts};
-use crate::ConfiguredGraph;
 use crate::{builder::compiler::*, Reactor};
+use crate::{ConfiguredGraph, PhysicalSender};
 use anyhow::{ensure, Context, Result};
 pub use boomerang_runtime::execution::setup::Pacing;
 use boomerang_runtime::sched::machine::Terminal;
@@ -61,8 +61,82 @@ struct Prepared {
     configs: crate::plan::ChildConfigs,
 }
 
+/// Sender ordinals reserved until the complete component tree passes validation.
+struct PendingInputs<'a> {
+    /// Previously installed endpoints and the run inbox.
+    installed: &'a super::Inputs<super::HostedValue>,
+    /// New endpoints in producer order.
+    paths: Vec<(String, String)>,
+}
+
+/// Resolves initializer parameters against the current instance.
+#[doc(hidden)]
+pub struct SenderBindings<'a> {
+    /// Stable instance identity in the compiled graph.
+    instance: &'a str,
+    /// Configured local resources.
+    fields: &'a [crate::plan::Field],
+    /// Inbox shared with external input producers.
+    installed: &'a super::Inputs<super::HostedValue>,
+    /// Provisional producer destinations.
+    paths: &'a mut Vec<(String, String)>,
+}
+
+impl SenderBindings<'_> {
+    /// Reserve an input without starting its producer.
+    pub fn sender<T: Send + Sync + 'static>(
+        &mut self,
+        path: &str,
+    ) -> Result<PhysicalSender<T>, crate::Error> {
+        if !self.fields.iter().any(|f| {
+            f.child.is_none()
+                && f.path == path
+                && matches!(f.kind, crate::Kind::Physical(_))
+                && f.payload == TypeId::of::<T>()
+        }) {
+            return Err("unknown local physical action or incorrect sender payload type");
+        }
+        let index = self.installed.paths.len() + self.paths.len();
+        let instance =
+            ReactorDeclaration::instance_id(self.instance).map_err(|_| "invalid instance path")?;
+        self.paths.push((instance.to_string(), path.into()));
+        Ok(PhysicalSender::live(self.installed.inbox.sender(index)))
+    }
+}
+
+/// Bind live capabilities before deferring the constructor until execution.
+#[doc(hidden)]
+pub trait HostedInitialize: crate::ReactorImplementation {
+    /// Validate additional requirements from handwritten implementations.
+    fn check(_: &str, _: &<Self::Declaration as Reactor>::Config) -> Result<()> {
+        Ok(())
+    }
+    /// Capture typed senders without constructing state.
+    fn bind(
+        inputs: &mut SenderBindings<'_>,
+    ) -> Result<
+        impl FnOnce(<Self::Declaration as Reactor>::Config) -> Result<Self, crate::Error> + 'static,
+        crate::Error,
+    >;
+}
+impl<I: Initialize> HostedInitialize for I {
+    fn check(name: &str, config: &<I::Declaration as Reactor>::Config) -> Result<()> {
+        super::check_requirements::<I>(name, config)
+    }
+    fn bind(
+        _: &mut SenderBindings<'_>,
+    ) -> Result<
+        impl FnOnce(<I::Declaration as Reactor>::Config) -> Result<I, crate::Error> + 'static,
+        crate::Error,
+    > {
+        Ok(I::initialize)
+    }
+}
+
 /// Checks initializer requirements and derives a bounded component from the configured plan.
-fn prepare<I: Initialize + Send>(
+fn prepare<I: HostedInitialize + Send>(
+    inputs: &mut PendingInputs<'_>,
+    path: &str,
     name: &str,
     hints: SizingHints,
     config: <I::Declaration as Reactor>::Config,
@@ -70,7 +144,7 @@ fn prepare<I: Initialize + Send>(
 where
     <I::Declaration as Reactor>::Config: 'static,
 {
-    super::check_requirements::<I>(name, &config)?;
+    I::check(name, &config)?;
     let bounds = DescriptorBounds {
         state_bytes: Known(core::mem::size_of::<I>() as u64),
         queue_capacity: Known(hints.queue_capacity),
@@ -78,14 +152,16 @@ where
         scratch_bytes: Known(hints.scratch_bytes),
     };
     let (plan, configs) = crate::plan::configured_plan::<I>(name, &config)?;
-    let (component, export) = Export::from_plan::<I>(
-        I::declaration_name(),
-        name,
-        config,
-        bounds,
-        I::initialize,
-        plan,
-    )?;
+    let factory = I::bind(&mut SenderBindings {
+        instance: path,
+        fields: &plan.fields,
+        installed: inputs.installed,
+        paths: &mut inputs.paths,
+    })
+    .map_err(anyhow::Error::msg)
+    .with_context(|| format!("cannot bind initializer at {path}"))?;
+    let (component, export) =
+        Export::from_plan::<I>(I::declaration_name(), name, config, bounds, factory, plan)?;
     Ok(Prepared {
         wire: crate::topology::wiring::<I::Declaration>(),
         component,
@@ -94,6 +170,10 @@ where
     })
 }
 
+/// Erased factory for one configured instance.
+type Prepare =
+    fn(&mut PendingInputs<'_>, &str, &str, SizingHints, Box<dyn Any>) -> Result<Prepared>;
+
 /// Factory information for a live implementation before the builder configures it.
 #[doc(hidden)]
 #[derive(Clone)]
@@ -101,22 +181,22 @@ pub struct Registration {
     /// Implementation name used for registration and diagnostics.
     name: String,
     /// Check the erased configuration and prepare the deferred factory.
-    prepare: fn(&str, SizingHints, Box<dyn Any>) -> Result<Prepared>,
+    prepare: Prepare,
 }
 
 impl Registration {
     /// Register the factory for a concrete implementation and its configuration type.
-    pub fn of<I: Initialize + Send>(name: &str) -> Self
+    pub fn of<I: HostedInitialize + Send>(name: &str) -> Self
     where
         <I::Declaration as Reactor>::Config: 'static,
     {
         Registration {
             name: name.into(),
-            prepare: |name, hints, config| {
+            prepare: |inputs, path, name, hints, config| {
                 let config = config
                     .downcast::<<I::Declaration as Reactor>::Config>()
                     .map_err(|_| anyhow::anyhow!("incompatible configuration for {name}"))?;
-                prepare::<I>(name, hints, *config)
+                prepare::<I>(inputs, path, name, hints, *config)
             },
         }
     }
@@ -152,7 +232,7 @@ impl crate::TopologyBuilder {
     }
 
     /// Register a child implementation once, independent of instance paths and configuration.
-    pub fn register<I: Initialize + Send>(&mut self, name: &str) -> Result<()>
+    pub fn register<I: HostedInitialize + Send>(&mut self, name: &str) -> Result<()>
     where
         <I::Declaration as Reactor>::Config: 'static,
     {
@@ -186,11 +266,20 @@ impl crate::TopologyBuilder {
             .cloned()
             .or_else(I::registration)
             .with_context(|| format!("no live initializer registered for {path}"))?;
-        let prepared =
-            (registration.prepare)(&registration.name, SizingHints::default(), Box::new(config))?;
+        let mut inputs = PendingInputs {
+            installed: &self.live.inputs,
+            paths: Vec::new(),
+        };
+        let prepared = (registration.prepare)(
+            &mut inputs,
+            path,
+            &registration.name,
+            SizingHints::default(),
+            Box::new(config),
+        )?;
         // Resolve the complete tree before publishing any instance handles.
         let mut pending = BTreeMap::new();
-        self.expand(path, prepared, &mut Vec::new(), &mut pending)?;
+        self.expand(&mut inputs, path, prepared, &mut Vec::new(), &mut pending)?;
         let mut identities = BTreeMap::new();
         for export in self
             .live
@@ -206,12 +295,14 @@ impl crate::TopologyBuilder {
                 );
             }
         }
+        let paths = inputs.paths;
         let selected = self.install_tree::<I>(
             path,
             pending
                 .iter()
                 .map(|(path, p)| (path.as_str(), &p.component, p.wire)),
         )?;
+        self.live.inputs.paths.extend(paths);
         self.live.exports.extend(
             pending
                 .into_iter()
@@ -223,6 +314,7 @@ impl crate::TopologyBuilder {
     /// Resolves descendant factories and rejects recursive implementations.
     fn expand(
         &self,
+        inputs: &mut PendingInputs<'_>,
         path: &str,
         mut prepared: Prepared,
         ancestors: &mut Vec<TypeId>,
@@ -262,9 +354,15 @@ impl crate::TopologyBuilder {
                     })
                 })
                 .with_context(|| format!("unregistered child implementation at {child_path}"))?;
-            let child = (selected.prepare)(&selected.name, SizingHints::default(), config)
-                .with_context(|| format!("cannot configure {child_path}"))?;
-            self.expand(&child_path, child, ancestors, pending)?;
+            let child = (selected.prepare)(
+                inputs,
+                &child_path,
+                &selected.name,
+                SizingHints::default(),
+                config,
+            )
+            .with_context(|| format!("cannot configure {child_path}"))?;
+            self.expand(inputs, &child_path, child, ancestors, pending)?;
         }
         ancestors.pop();
         ensure!(
@@ -275,25 +373,6 @@ impl crate::TopologyBuilder {
     }
 }
 
-/// An external producer bound to a single configured run.
-pub struct PhysicalSender<T>(
-    boomerang_hosted::LocalSender<super::HostedValue>,
-    std::marker::PhantomData<T>,
-);
-impl<T> Clone for PhysicalSender<T> {
-    fn clone(&self) -> Self {
-        Self(self.0.clone(), std::marker::PhantomData)
-    }
-}
-impl<T: Send + Sync + 'static> PhysicalSender<T> {
-    /// Wait for scheduler acceptance on a separate producer thread.
-    /// A closed or full destination returns the original value.
-    pub fn send(&self, value: T) -> Result<(), T> {
-        self.0
-            .send(super::HostedValue(Box::new(value)))
-            .map_err(|v| *v.0.downcast::<T>().expect("producer type"))
-    }
-}
 impl ConfiguredGraph {
     /// Attach a fresh scheduler source from the hosted telemetry exporter.
     pub fn observe(&mut self, handle: boomerang_runtime_types::observation::ObservationHandle) {
@@ -307,10 +386,7 @@ impl ConfiguredGraph {
         path: &str,
     ) -> Result<PhysicalSender<T>> {
         let index = self.bind_input::<T>(instance, path)?;
-        Ok(PhysicalSender(
-            self.inputs.inbox.sender(index),
-            std::marker::PhantomData,
-        ))
+        Ok(PhysicalSender::live(self.inputs.inbox.sender(index)))
     }
 
     /// Bind one required pre-start sample. The initializer must use a capacity-one

@@ -138,6 +138,8 @@ pub struct Initializer {
     pub id: Ident,
     /// Whether the constructor returns a result.
     pub fallible: bool,
+    /// Physical actions requested after the configuration parameter.
+    pub senders: Vec<(ResourcePath, Type)>,
 }
 /// Role of a method in the generated reactor API.
 pub enum Method {
@@ -175,7 +177,7 @@ pub fn parse_method(
                 "expected a single dedicated initializer",
             ));
         }
-        if method.sig.receiver().is_some() || method.sig.inputs.len() != 1 {
+        if method.sig.receiver().is_some() || method.sig.inputs.is_empty() {
             return Err(Error::new_spanned(
                 &method.sig,
                 "expected one configuration argument",
@@ -188,7 +190,20 @@ pub fn parse_method(
                 "expected #[init] or #[init(fallible)]",
             ));
         }
-        return Ok(Some(Method::Init(Initializer { id, fallible })));
+        let mut senders = Vec::new();
+        for arg in method.sig.inputs.iter_mut().skip(1) {
+            let FnArg::Typed(arg) = arg else {
+                unreachable!()
+            };
+            let attr = take(&mut arg.attrs, "sender")?
+                .ok_or_else(|| Error::new_spanned(&arg.ty, "expected #[sender(action)]"))?;
+            senders.push((attr.parse_args()?, (*arg.ty).clone()));
+        }
+        return Ok(Some(Method::Init(Initializer {
+            id,
+            fallible,
+            senders,
+        })));
     }
     let mutable = method
         .sig

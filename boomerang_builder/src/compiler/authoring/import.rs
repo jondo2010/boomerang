@@ -190,6 +190,9 @@ pub enum DeclarationError {
     /// Invalid or conflicting field.
     #[error("duplicate or reserved field `{0}`")]
     DuplicateField(String),
+    /// Missing physical action or incompatible initializer payload.
+    #[error("invalid physical sender for action `{0}`")]
+    InvalidSender(String),
     /// Invalid child resource path.
     #[error("invalid child resource {0}")]
     InvalidChild(String),
@@ -319,6 +322,7 @@ impl ConfiguredComponent {
                 .or_insert_with(|| self.descriptor.clone())
         });
         if descriptor.bounds() != self.descriptor.bounds()
+            || descriptor.reactor_slots() != self.descriptor.reactor_slots()
             || !descriptor
                 .declaration
                 .as_ref()
@@ -424,6 +428,15 @@ impl ReactorDeclaration {
     pub fn resolve_with_bounds(
         self,
         bounds: DescriptorBounds,
+    ) -> Result<ConfiguredComponent, DeclarationError> {
+        self.resolve_with_senders(bounds, &[])
+    }
+
+    /// Validate the configured physical sender parameters and record their descriptor slots.
+    pub fn resolve_with_senders(
+        self,
+        bounds: DescriptorBounds,
+        senders: &[(&str, TypeId)],
     ) -> Result<ConfiguredComponent, DeclarationError> {
         ImplementationId::new(self.implementation.as_str())?;
         let root = StablePath::from_name(self.implementation.as_str())?;
@@ -584,6 +597,14 @@ impl ReactorDeclaration {
                 initial: Some(name) == initial,
             });
         }
+        let mut slots = Vec::with_capacity(senders.len());
+        for &(path, payload) in senders {
+            if !matches!(fields.get(path), Some(ReactorField::Physical(_, _, _, schema)) if schema.local == payload)
+            {
+                return Err(DeclarationError::InvalidSender(path.into()));
+            }
+            slots.push(ActionSlotId::from_path(root.append_name(path)?));
+        }
         let mut descriptor = ComponentDescriptor::try_new(
             ContractId::new(self.contract.as_str())?,
             1,
@@ -591,7 +612,12 @@ impl ReactorDeclaration {
             vec![ReactorSlot {
                 id: reactor,
                 parent: None,
-                capabilities: None,
+                capabilities: (!slots.is_empty()).then_some(crate::InitializerCapabilities {
+                    actions: slots,
+                    source: None,
+                    output_observer: false,
+                    clock_control: false,
+                }),
             }],
             ports,
             actions,

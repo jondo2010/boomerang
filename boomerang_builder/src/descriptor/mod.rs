@@ -46,12 +46,12 @@ pub type PlacementGroupSlotId = BindingSlotId<PlacementGroupSlotMarker>;
 /// Stable implementation-local Enclave slot identity.
 pub type EnclaveSlotId = BindingSlotId<EnclaveSlotMarker>;
 
-/// Hosted capabilities requested by one component's state initializer.
+/// Platform capabilities requested by one component's state initializer.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitializerCapabilities {
     /// Component-local source capability label; deployment policies bind each instance.
     pub source: Option<String>,
-    /// Existing implementation-local physical action slots in declared field order.
+    /// Existing implementation-local physical action slots in initializer parameter order.
     pub actions: Vec<ActionSlotId>,
     /// Explicit manual clock write authority.
     pub clock_control: bool,

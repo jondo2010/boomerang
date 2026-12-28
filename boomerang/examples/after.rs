@@ -92,12 +92,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
     let doubler = app.component::<Doubler>("doubler", ())?;
-    app.connect(&source.ports.out, &doubler.ports.x)?;
-    app.connect_after(
-        &doubler.ports.y,
-        &sink.ports.input,
-        Duration::from_millis(10),
-    )?;
+    app.connections([
+        connect(&source.ports.out, &doubler.ports.x),
+        connect(&doubler.ports.y, &sink.ports.input).after(Duration::from_millis(10)),
+    ])?;
     runner
         .with_timeout(Duration::from_secs(3))
         .run(app.finish()?)

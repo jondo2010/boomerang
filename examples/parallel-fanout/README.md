@@ -1,11 +1,11 @@
 # Hosted parallel fanout
 
 This example ports the fanout and join from [ThreadingMultiport](../../boomerang/examples/threading_multiport.rs).
-One Source sends three samples to four Computation instances.
+One Source sends three samples to a Fanout composite that owns four Computation instances.
 Each Computation updates its own checksum state and publishes a result.
 The Destination sums all four results at each logical tag and requests graceful shutdown after the third sample.
 
-All six reactors share one Enclave.
+All reactors share one Enclave.
 The four Computation reactions have independent state and share a compiler dependency level.
 The Destination depends on their results and prints the sum after the runtime publishes those results.
 
@@ -29,8 +29,8 @@ Both limits produce the same checksums and logical tags.
 
 | File | Responsibility |
 | --- | --- |
-| `src/components.rs` | Declare Source, Computation, and Destination. |
-| `topology.rs` | Connect the four workers to the source and destination. |
+| `src/components.rs` | Declare Source, Fanout, its Computation bank and Destination. |
+| `topology.rs` | Connect the three public interfaces. |
 | `build.rs` | Place all instances in one Enclave and enable lane inference. |
 | `src/main.rs` | Prepare the generated parts and pass the worker limit to the hosted runner. |
 

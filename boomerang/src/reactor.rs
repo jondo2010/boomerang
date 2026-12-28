@@ -22,6 +22,19 @@ pub trait Reactor {
     type Interface: Resource + Default;
     /// Private resources such as actions, timers, modes and child reactors.
     type Resources: Resource;
+    /// Declare internal wiring once per configured instance.
+    #[cfg(feature = "builder")]
+    fn connections(
+        _: &topology::ReactorPorts<Self>,
+        _: &topology::ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = topology::Connection>
+    where
+        Self: Sized,
+        Self::Interface: topology::ParentField,
+        Self::Resources: topology::ChildField,
+    {
+        core::iter::empty()
+    }
     /// Per-instance data used to configure the declaration and initialize its state.
     type Config;
     /// Build the private resource tree from a borrowed configuration.

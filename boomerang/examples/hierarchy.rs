@@ -72,10 +72,22 @@ impl Reactor for GainContainer {
     type Interface = ContainerPorts;
     type Resources = Inner;
     type Config = ();
+
     fn configure(_: &()) -> Result<Inner, Error> {
         Ok(Inner {
             gain: Child::new(2)?,
         })
+    }
+
+    fn connections(
+        ports: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [
+            connect(&ports.inp, &children.gain.inp),
+            connect(&children.gain.out, &ports.out),
+            connect(&children.gain.out, &ports.out2),
+        ]
     }
 }
 
@@ -120,8 +132,9 @@ struct Children {
 struct Hierarchy;
 impl Reactor for Hierarchy {
     type Interface = ();
-    type Config = ();
     type Resources = Children;
+    type Config = ();
+
     fn configure(_: &()) -> Result<Children, Error> {
         Ok(Children {
             source: Child::new(())?,
@@ -129,6 +142,17 @@ impl Reactor for Hierarchy {
             print: Child::new(())?,
             print2: Child::new(())?,
         })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [
+            connect(&children.source.out, &children.container.inp),
+            connect(&children.container.out, &children.print.inp),
+            connect(&children.container.out2, &children.print2.inp),
+        ]
     }
 }
 
@@ -143,20 +167,6 @@ impl Hierarchy {
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("hierarchy")?;
     app.component::<Hierarchy>("main", ())?;
-    let container = app.ports("main/container")?;
-    let gain = app.ports("main/container/gain")?;
-    let input = container.input::<u32>("inp")?;
-    let output = container.output::<u32>("out")?;
-    let output2 = container.output::<u32>("out2")?;
-    let scaled = gain.output::<u32>("out")?;
-    let gain_input = gain.input("inp")?;
-    app.forward_input(&input, &gain_input)?;
-    app.forward_output(&scaled, &output)?;
-    app.forward_output(&scaled, &output2)?;
-    app.connect(&app.ports("main/source")?.output("out")?, &input)?;
-    app.connect(&output, &app.ports("main/print")?.input("inp")?)?;
-    app.connect(&output2, &app.ports("main/print2")?.input("inp")?)?;
-
     runner.run(app.finish()?)
 }
 

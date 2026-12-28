@@ -35,8 +35,16 @@ fn typed_connections_preserve_canonical_ids_and_reject_foreign_handles() {
         app.connect(&other_a.1, &b.0),
         Err(TopologyAuthoringError::ForeignHandle)
     ));
+    assert!(matches!(
+        app.connect_batch([
+            PendingLink::connect(&b.1, &a.0),
+            PendingLink::connect(&other_a.1, &b.0),
+        ]),
+        Err(TopologyAuthoringError::ForeignHandle)
+    ));
     assert!(app.component("a", Definition, &enclave).is_err());
     let graph = app.finish().unwrap();
+    assert_eq!(graph.connections().count(), 1);
     assert_eq!(graph.components().count(), 2);
     assert_eq!(graph.actions().count(), 4);
     assert_eq!(

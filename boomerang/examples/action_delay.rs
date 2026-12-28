@@ -95,8 +95,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
     let delay = app.component::<Delay>("delay", ())?;
-    app.connect(&source.ports.out, &delay.ports.input)?;
-    app.connect(&delay.ports.out, &sink.ports.input)?;
+    app.connections([
+        connect(&source.ports.out, &delay.ports.input),
+        connect(&delay.ports.out, &sink.ports.input),
+    ])?;
     runner.run(app.finish()?)
 }
 

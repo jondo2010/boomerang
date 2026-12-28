@@ -72,10 +72,12 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let p1 = app.component::<Pass>("p1", ())?;
     let p2 = app.component::<Pass>("p2", ())?;
     let d = app.component::<Destination>("d", ())?;
-    app.connect(&s.ports.y, &d.ports.y)?;
-    app.connect(&s.ports.y, &p1.ports.x)?;
-    app.connect(&p1.ports.y, &p2.ports.x)?;
-    app.connect(&p2.ports.y, &d.ports.x)?;
+    app.connections([
+        connect(&s.ports.y, &d.ports.y),
+        connect(&s.ports.y, &p1.ports.x),
+        connect(&p1.ports.y, &p2.ports.x),
+        connect(&p2.ports.y, &d.ports.x),
+    ])?;
     runner.run(app.finish()?)
 }
 

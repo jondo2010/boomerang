@@ -16,6 +16,9 @@ pub enum TopologyAuthoringError {
     /// The logical delay does not fit the scheduler's nanosecond clock.
     #[error("logical delay exceeds the scheduler range")]
     DelayOverflow,
+    /// A component could not project its internal wiring.
+    #[error("invalid wiring: {0}")]
+    Wiring(String),
     /// A supplied identity is invalid.
     #[error(transparent)]
     InvalidStableId(#[from] InvalidStableId),
@@ -163,6 +166,62 @@ macro_rules! port_handle {
 port_handle!(TopologyInput);
 port_handle!(TopologyOutput);
 
+/// One typed connection awaiting an atomic topology update.
+pub struct PendingLink {
+    /// Ordered endpoint identities and their declaration attempts.
+    endpoints: [(PortId, DeclarationId); 2],
+    /// Delivery policy for this edge.
+    semantics: ConnectionSemantics,
+}
+
+impl PendingLink {
+    /// Apply a logical delay within the scheduler clock range.
+    pub fn after(mut self, delay: std::time::Duration) -> Result<Self, TopologyAuthoringError> {
+        let nanos =
+            u64::try_from(delay.as_nanos()).map_err(|_| TopologyAuthoringError::DelayOverflow)?;
+        let after = time::Duration::new(
+            (nanos / 1_000_000_000) as i64,
+            (nanos % 1_000_000_000) as i32,
+        );
+        self.semantics = ConnectionSemantics::Logical {
+            after: (!delay.is_zero()).then_some(after),
+        };
+        Ok(self)
+    }
+    /// Retain the endpoint pair for [`TopologyDraft::connect`].
+    pub fn connect<T>(from: &TopologyOutput<T>, to: &TopologyInput<T>) -> Self {
+        Self {
+            endpoints: [
+                (from.id.clone(), from.declaration),
+                (to.id.clone(), to.declaration),
+            ],
+            semantics: ConnectionSemantics::Logical { after: None },
+        }
+    }
+    /// Retain the endpoint pair for [`TopologyDraft::forward_input`].
+    pub fn forward_input<T>(from: &TopologyInput<T>, to: &TopologyInput<T>) -> Self {
+        Self {
+            endpoints: [
+                (from.id.clone(), from.declaration),
+                (to.id.clone(), to.declaration),
+            ],
+            semantics: ConnectionSemantics::Logical { after: None },
+        }
+    }
+    /// Retain the endpoint pair for [`TopologyDraft::forward_output`].
+    pub fn forward_output<T>(from: &TopologyOutput<T>, to: &TopologyOutput<T>) -> Self {
+        Self {
+            endpoints: [
+                (from.id.clone(), from.declaration),
+                (to.id.clone(), to.declaration),
+            ],
+            semantics: ConnectionSemantics::Logical { after: None },
+        }
+    }
+}
+/// Next ordinal for each ordered endpoint pair.
+type Ordinals = BTreeMap<(PortId, PortId), u32>;
+
 /// Compiler transaction for typed handles, graph records and configured implementations.
 ///
 /// Connections require matching payload types and output-to-input direction:
@@ -187,7 +246,7 @@ pub struct TopologyDraft {
     /// Last issued generation. This counter stays outside the rollback boundary.
     generation: u64,
     /// Next connection ordinal for each ordered pair of endpoints.
-    connections: BTreeMap<(PortId, PortId), u32>,
+    connections: Ordinals,
     /// Implementations available for component selection.
     catalog: ImplementationCatalog,
     /// Bindings between instances and selected implementations.
@@ -219,6 +278,19 @@ impl TopologyDraft {
         components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
         project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
     ) -> Result<ComponentTree<P>, TopologyAuthoringError> {
+        self.component_tree_with_links(root, components, project, |_| Ok(Vec::new()))
+    }
+
+    /// Declare a complete component tree in parent-first order. Publish only after validation.
+    pub fn component_tree_with_links<'a, P>(
+        &mut self,
+        root: &str,
+        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
+        project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
+        wire: impl FnOnce(
+            &BTreeMap<String, Instance<ComponentPorts>>,
+        ) -> Result<Vec<PendingLink>, TopologyAuthoringError>,
+    ) -> Result<ComponentTree<P>, TopologyAuthoringError> {
         let mut staged = self.builder.additions();
         let mut catalog = ImplementationCatalog::new();
         let mut selections = Vec::new();
@@ -245,11 +317,13 @@ impl TopologyDraft {
         let instance = instances
             .get(root)
             .ok_or(TopologyAuthoringError::ForeignHandle)?;
+        let updates = self.stage_links(&mut staged, wire(&instances)?)?;
         let selected = self.builder.commit(staged, || {
             project(&instance.ports)
                 .map(|ports| instance.project(ports))
                 .map_err(TopologyAuthoringError::from)
         })?;
+        self.connections.extend(updates);
         self.catalog.extend(catalog);
         self.selections.extend(selections);
         Ok((selected, instances))
@@ -454,20 +528,7 @@ impl TopologyDraft {
         input: &TopologyInput<T>,
         delay: std::time::Duration,
     ) -> Result<(), TopologyAuthoringError> {
-        if delay.is_zero() {
-            return self.connect(output, input);
-        }
-        let nanos =
-            u64::try_from(delay.as_nanos()).map_err(|_| TopologyAuthoringError::DelayOverflow)?;
-        let after = time::Duration::new(
-            (nanos / 1_000_000_000) as i64,
-            (nanos % 1_000_000_000) as i32,
-        );
-        self.connect_with_semantics(
-            output,
-            input,
-            ConnectionSemantics::Logical { after: Some(after) },
-        )
+        self.connect_batch([PendingLink::connect(output, input).after(delay)?])
     }
 
     /// Connect matching payloads with explicit logical or physical timing semantics.
@@ -477,11 +538,9 @@ impl TopologyDraft {
         input: &TopologyInput<T>,
         semantics: ConnectionSemantics,
     ) -> Result<(), TopologyAuthoringError> {
-        self.link(
-            (&output.id, output.declaration),
-            (&input.id, input.declaration),
-            semantics,
-        )
+        let mut link = PendingLink::connect(output, input);
+        link.semantics = semantics;
+        self.connect_batch([link])
     }
 
     /// Forward a parent input to a direct child's input at the same logical tag.
@@ -490,11 +549,7 @@ impl TopologyDraft {
         parent: &TopologyInput<T>,
         child: &TopologyInput<T>,
     ) -> Result<(), TopologyAuthoringError> {
-        self.link(
-            (&parent.id, parent.declaration),
-            (&child.id, child.declaration),
-            ConnectionSemantics::Logical { after: None },
-        )
+        self.connect_batch([PendingLink::forward_input(parent, child)])
     }
 
     /// Forward a direct child's output to the parent output at the same logical tag.
@@ -503,41 +558,57 @@ impl TopologyDraft {
         child: &TopologyOutput<T>,
         parent: &TopologyOutput<T>,
     ) -> Result<(), TopologyAuthoringError> {
-        self.link(
-            (&child.id, child.declaration),
-            (&parent.id, parent.declaration),
-            ConnectionSemantics::Logical { after: None },
-        )
+        self.connect_batch([PendingLink::forward_output(child, parent)])
     }
 
-    /// Validate both endpoint origins and assign a unique boundary path.
-    fn link(
+    /// Publish all links together, preserving ordinals on failure.
+    pub fn connect_batch(
         &mut self,
-        source: (&PortId, DeclarationId),
-        target: (&PortId, DeclarationId),
-        semantics: ConnectionSemantics,
+        links: impl IntoIterator<Item = PendingLink>,
     ) -> Result<(), TopologyAuthoringError> {
-        for (id, declaration) in [source, target] {
-            if declaration.owner != self.owner || !self.builder.accepts(id, declaration) {
-                return Err(TopologyAuthoringError::ForeignHandle);
-            }
-        }
-        let (source, target) = (source.0, target.0);
-        let pair = (source.clone(), target.clone());
-        let ordinal = self.connections.get(&pair).copied().unwrap_or(0);
-        let path = StablePath::from_name("boundary")?
-            .append_name(source.to_canonical_string())?
-            .append_name(target.to_canonical_string())?
-            .append_name(format!("c{ordinal}"))?;
-        self.builder.add_connection(
-            BoundaryId::from_path(path),
-            source.clone(),
-            target.clone(),
-            semantics,
-        )?;
-        // No graph can contain enough connections to exhaust this counter in memory.
-        self.connections.insert(pair, ordinal + 1);
+        let mut staged = self.builder.additions();
+        let updates = self.stage_links(&mut staged, links)?;
+        self.builder
+            .commit(staged, || Ok::<_, TopologyAuthoringError>(()))?;
+        self.connections.extend(updates);
         Ok(())
+    }
+
+    /// Only affected pairs need a temporary ordinal.
+    fn stage_links(
+        &self,
+        staged: &mut ApplicationTopologyBuilder,
+        links: impl IntoIterator<Item = PendingLink>,
+    ) -> Result<Ordinals, TopologyAuthoringError> {
+        let mut updates = Ordinals::new();
+        for PendingLink {
+            endpoints,
+            semantics,
+        } in links
+        {
+            for (id, declaration) in &endpoints {
+                if declaration.owner != self.owner
+                    || !(staged.accepts(id, *declaration) || self.builder.accepts(id, *declaration))
+                {
+                    return Err(TopologyAuthoringError::ForeignHandle);
+                }
+            }
+            let [(source, _), (target, _)] = endpoints;
+            let pair = (source.clone(), target.clone());
+            let ordinal = updates
+                .get(&pair)
+                .or_else(|| self.connections.get(&pair))
+                .copied()
+                .unwrap_or(0);
+            let path = StablePath::from_name("boundary")?
+                .append_name(source.to_canonical_string())?
+                .append_name(target.to_canonical_string())?
+                .append_name(format!("c{ordinal}"))?;
+            staged.add_connection(BoundaryId::from_path(path), source, target, semantics)?;
+            // No graph can contain enough connections to exhaust this counter in memory.
+            updates.insert(pair, ordinal + 1);
+        }
+        Ok(updates)
     }
     /// Freeze the graph and its instance bindings together.
     pub fn finish_configured(

@@ -97,15 +97,55 @@ impl Destination {
     }
 }
 
+#[derive(Resources)]
+struct Children {
+    source: Child<Source>,
+    workers: [Child<Computation>; WIDTH],
+    destination: Child<Destination>,
+}
+
+struct Pipeline;
+
+impl Reactor for Pipeline {
+    type Config = ();
+    type Interface = ();
+    type Resources = Children;
+
+    fn configure(_: &()) -> Result<Children, Error> {
+        Ok(Children {
+            source: Child::new(())?,
+            workers: [
+                Child::new(())?,
+                Child::new(())?,
+                Child::new(())?,
+                Child::new(())?,
+            ],
+            destination: Child::new(())?,
+        })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [
+            connect(&children.source.out, &children.workers.input),
+            connect(&children.workers.out, &children.destination.input),
+        ]
+    }
+}
+
+#[reactions]
+impl Pipeline {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
+    }
+}
+
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("threading_multiport")?;
-    let a = app.component::<Source>("a", ())?;
-    let b = app.component::<Destination>("b", ())?;
-    for i in 0..WIDTH {
-        let t = app.component::<Computation>(&format!("t{i}"), ())?;
-        app.connect(&a.ports.out[i], &t.ports.input)?;
-        app.connect(&t.ports.out, &b.ports.input[i])?;
-    }
+    app.component::<Pipeline>("main", ())?;
     runner
         .with_timeout(Duration::from_secs(2))
         .run(app.finish()?)

@@ -60,18 +60,16 @@ impl Sink {
     }
 }
 
-fn broadcast(runner: Runner) -> anyhow::Result<Run> {
+fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("broadcast")?;
     let source = app.component::<Source>("source", 7)?;
     let sink = app.component::<Sink>("sink", 7)?;
-    for input in &sink.ports.input {
-        app.connect(&source.ports.y, input)?;
-    }
+    app.connections([broadcast(&source.ports.y, &sink.ports.input)])?;
     runner.run(app.finish()?)
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = broadcast(Runner::from_cli())?;
+    let run = execute(Runner::from_cli())?;
     println!("Application stopped with {:?}", run.terminal);
     Ok(())
 }

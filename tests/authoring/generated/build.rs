@@ -2,6 +2,9 @@
 #[path = "../shared/src/application.rs"]
 mod application;
 #[allow(dead_code, unused_imports)]
+#[path = "../shared/src/composite.rs"]
+mod composite;
+#[allow(dead_code, unused_imports)]
 #[path = "../shared/src/deadlines.rs"]
 mod deadlines;
 #[allow(dead_code, unused_imports)]
@@ -60,6 +63,9 @@ fn main() -> anyhow::Result<()> {
                 schedule(stringify!($module), app)?;
             }};
         }
+        let mut composite = rx::TopologyBuilder::with_bounds("composite", bounds)?;
+        composite::assemble(&mut composite)?;
+        schedule("composite", composite)?;
         let mut bank = rx::TopologyBuilder::with_bounds("lanes", bounds)?;
         let source = bank.component::<lanes::Source>("source", ())?;
         let sink = bank.component::<lanes::Sink>("sink", ())?;

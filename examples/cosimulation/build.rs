@@ -1,5 +1,6 @@
 //! Compile the controller and two actuators into one local Federate.
 use boomerang::builder::{compiler::DeploymentBuilder, DescriptorBound::Known, DescriptorBounds};
+use boomerang::prelude::broadcast;
 use boomerang_codegen::{cargo_build::CargoBuild, Application, PortableOptions};
 
 #[path = "src/components.rs"]
@@ -21,8 +22,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let controller = graph.component::<components::Controller>("controller", ())?;
     let left = graph.component::<components::Actuator>("left", ())?;
     let right = graph.component::<components::Actuator>("right", ())?;
-    graph.connect(&controller.ports.command, &left.ports.command)?;
-    graph.connect(&controller.ports.command, &right.ports.command)?;
+    graph.connections([broadcast(
+        &controller.ports.command,
+        &[&left.ports.command, &right.ports.command],
+    )])?;
     let graph = graph.finish()?;
     let mut placement = DeploymentBuilder::new(graph.topology());
     let host = placement.federate("host")?;

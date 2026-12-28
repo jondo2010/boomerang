@@ -48,16 +48,51 @@ impl Node {
     }
 }
 
+#[derive(Resources)]
+struct Children {
+    nodes: [Child<Node>; WIDTH],
+}
+
+struct Network;
+
+impl Reactor for Network {
+    type Config = ();
+    type Interface = ();
+    type Resources = Children;
+
+    fn configure(_: &()) -> Result<Children, Error> {
+        Ok(Children {
+            nodes: [
+                Child::new(0)?,
+                Child::new(1)?,
+                Child::new(2)?,
+                Child::new(3)?,
+            ],
+        })
+    }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        children
+            .nodes
+            .iter()
+            .map(|node| connect(&children.nodes.output, &node.input))
+    }
+}
+
+#[reactions]
+impl Network {
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
+    }
+}
+
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("multiport_fully_connected")?;
-    let nodes = (0..WIDTH)
-        .map(|i| app.component::<Node>(&format!("node{i}"), i))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    for (i, node) in nodes.iter().enumerate() {
-        for target in &nodes {
-            app.connect(&node.ports.output, &target.ports.input[i])?;
-        }
-    }
+    app.component::<Network>("main", ())?;
     runner.run(app.finish()?)
 }
 

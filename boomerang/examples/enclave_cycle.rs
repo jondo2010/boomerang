@@ -94,12 +94,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("enclave_cycle")?;
     let ping = app.component::<Ping>("ping", ())?;
     let pong = app.component::<Pong>("pong", ())?;
-    app.connect(&ping.ports.output, &pong.ports.input)?;
-    app.connect_after(
-        &pong.ports.output,
-        &ping.ports.input,
-        Duration::from_millis(50),
-    )?;
+    app.connections([
+        connect(&ping.ports.output, &pong.ports.input),
+        connect(&pong.ports.output, &ping.ports.input).after(Duration::from_millis(50)),
+    ])?;
     runner
         .with_timeout(Duration::from_secs(1))
         .run(app.finish()?)

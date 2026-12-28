@@ -348,8 +348,8 @@ fn validate_declared_children(
                         Field::ChildOutput(n, s) => (n, false, s),
                         _ => return None,
                     };
-                    let (owner, port) = path.split_once('.')?;
-                    (owner == name).then_some((port, input, schema))
+                    let port = path.strip_prefix(name.as_str())?.strip_prefix('.')?;
+                    Some((port, input, schema))
                 })
                 .collect::<BTreeSet<_>>();
             let actual = selected

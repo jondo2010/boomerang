@@ -88,6 +88,65 @@ impl Computation {
     }
 }
 
+/// Each worker processes the same sample independently.
+const WIDTH: usize = 4;
+
+/// A single input fans out to one result per worker.
+#[derive(Default, Interface)]
+pub struct FanoutPorts {
+    /// Sample for every lane.
+    pub sample: Input<u32>,
+    /// Checksums in worker order.
+    pub results: [Output<u32>; WIDTH],
+}
+
+/// Independent state for each lane.
+#[derive(Resources)]
+pub struct Workers {
+    /// Computation bank.
+    lanes: [Child<Computation>; WIDTH],
+}
+
+/// Broadcast samples and expose the resulting checksums.
+pub struct Fanout;
+
+impl Reactor for Fanout {
+    type Config = ();
+    type Interface = FanoutPorts;
+    type Resources = Workers;
+
+    fn configure(_: &()) -> Result<Workers, Error> {
+        Ok(Workers {
+            lanes: [
+                Child::new(())?,
+                Child::new(())?,
+                Child::new(())?,
+                Child::new(())?,
+            ],
+        })
+    }
+
+    #[builder_only]
+    fn connections(
+        ports: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [
+            broadcast(&ports.sample, &children.lanes.input),
+            connect(&children.lanes.output, &ports.results),
+        ]
+    }
+}
+
+#[reactions]
+impl Fanout {
+    /// Each worker owns its checksum.
+    #[init]
+    fn new(_: ()) -> Self {
+        Self
+    }
+}
+
 /// Results for one sample.
 #[derive(Default, Interface)]
 pub struct Results {

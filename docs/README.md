@@ -1,6 +1,7 @@
 # Developer documentation
 
 Start with the [architecture](architecture.md) to follow a connection from its Rust declaration to execution.
+The [composite reactor contract](composite-reactors.md) defines endpoint identity, bank expansion and atomic topology installation.
 Use the [central RTI protocol](federated-protocol.md) when you change the codec, transport or grant algorithm.
 
 For application development, start with the [book](../book/src/SUMMARY.md) or the [runnable examples](../boomerang/examples/README.md).

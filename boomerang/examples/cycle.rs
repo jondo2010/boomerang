@@ -48,8 +48,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("cycle")?;
     let a = app.component::<A>("a", ())?;
     let b = app.component::<B>("b", ())?;
-    app.connect(&a.ports.y, &b.ports.x)?;
-    app.connect(&b.ports.y, &a.ports.x)?;
+    app.connections([
+        connect(&a.ports.y, &b.ports.x),
+        connect(&b.ports.y, &a.ports.x),
+    ])?;
     runner.run(app.finish()?)
 }
 

@@ -64,6 +64,13 @@ impl Reactor for Gain {
             tim: Once(0),
         })
     }
+
+    fn connections(
+        _: &ReactorPorts<Self>,
+        children: &ReactorChildren<Self>,
+    ) -> impl IntoIterator<Item = Connection> {
+        [connect(&children.g.y, &children.t.x)]
+    }
 }
 
 #[reactions]
@@ -81,9 +88,6 @@ impl Gain {
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("gain")?;
     app.component::<Gain>("main", 2)?;
-    let output = app.ports("main/g")?.output::<u32>("y")?;
-    let input = app.ports("main/t")?.input::<u32>("x")?;
-    app.connect(&output, &input)?;
     runner.run(app.finish()?)
 }
 

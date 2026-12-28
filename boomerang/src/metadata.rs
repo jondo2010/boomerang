@@ -23,7 +23,7 @@ pub(crate) fn schema_for<D: Reactor>(id: TypeId) -> Option<&'static str> {
 }
 
 /// Maps instance paths to configured components.
-type Tree = BTreeMap<String, ConfiguredComponent>;
+type Tree = BTreeMap<String, (ConfiguredComponent, Option<crate::topology::Wiring>)>;
 /// Accumulates a component tree before topology installation.
 struct Collection {
     /// Components indexed by full instance path.
@@ -94,7 +94,12 @@ impl Collection {
         .map_err(anyhow::Error::msg)?
         .resolve_with_bounds(self.bounds)?;
         ensure!(
-            self.tree.insert(path.to_owned(), component).is_none(),
+            self.tree
+                .insert(
+                    path.to_owned(),
+                    (component, crate::topology::wiring::<I::Declaration>())
+                )
+                .is_none(),
             "duplicate child {path}"
         );
         for (
@@ -131,7 +136,10 @@ where
     collection.collect::<I>(name, config)?;
     let selected = builder.install_tree::<I>(
         name,
-        collection.tree.iter().map(|(path, c)| (path.as_str(), c)),
+        collection
+            .tree
+            .iter()
+            .map(|(path, (c, wire))| (path.as_str(), c, *wire)),
     )?;
     builder.bindings.extend(collection.bindings);
     Ok(selected)

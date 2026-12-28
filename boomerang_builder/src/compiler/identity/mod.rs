@@ -28,7 +28,7 @@ pub struct InvalidStableId {
 
 impl InvalidStableId {
     /// Keep the rejected identifier and its validation failure together.
-    fn new(value: impl Into<Box<str>>, reason: &'static str) -> Self {
+    pub(super) fn new(value: impl Into<Box<str>>, reason: &'static str) -> Self {
         Self {
             value: value.into(),
             reason,

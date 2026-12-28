@@ -59,8 +59,10 @@ impl Breaker {
 fn local_cycle(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("breaker")?;
     let node = app.component::<Breaker>("main", ())?;
-    app.connect(&node.ports.left_out, &node.ports.right_in)?;
-    app.connect(&node.ports.right_out, &node.ports.left_in)?;
+    app.connections([
+        connect(&node.ports.left_out, &node.ports.right_in),
+        connect(&node.ports.right_out, &node.ports.left_in),
+    ])?;
     runner.run(app.finish()?)
 }
 

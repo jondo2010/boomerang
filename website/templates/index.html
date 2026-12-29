@@ -1,0 +1,131 @@
+{% extends "base.html" %}
+
+{% block content %}
+<section class="hero">
+  <small>Reactive programming for robotics and embedded systems</small>
+  <h1>Same inputs. <em>Same result.</em></h1>
+  {{ section.content | safe }}
+  <div class="actions">
+    <a class="button" href="#start">Get started ↓</a>
+    <a href="/book/">Read the book →</a>
+  </div>
+</section>
+
+<figure class="example">
+  <div class="pair">
+    <div>
+      <small>01 / Motor control</small>
+      <h2>Periodic meets reactive</h2>
+      {{ <diagram name="control" alt="A wheel sensor reports speed changes. A timer triggers the controller every millisecond." /> }}
+    </div>
+    <div>
+      <small>02 / Logical time →</small>
+      <h2>Which speed does the controller use?</h2>
+      <div class="scroll" role="region" tabindex="0" aria-label="Wheel speed timeline">
+        {{ <diagram name="timeline" alt="The controller uses 10 m/s at 249 ms. At 249.5 ms the sensor reports 12 m/s. The controller uses 12 m/s at 250 ms and 14 m/s at 251 ms." /> }}
+      </div>
+    </div>
+  </div>
+  <figcaption>The controller calculates torque every millisecond. It stores speed updates between ticks.<br>
+    At 251 ms, the sensor update and tick share the same logical instant.
+    The direct connection lets the controller use the new reading.</figcaption>
+</figure>
+
+<section class="build">
+  <div>
+    <small>Rust / Motor controller</small>
+    <h2>Build with <em>reactors.</em></h2>
+    <p>A reactor owns its state. You define which events trigger its Rust methods, called reactions.</p>
+    {{ <diagram name="reactor" alt="The Motor reactor has one reaction, update. It stores the latest speed and sends torque commands." /> }}
+    <p>A <code class="speed">speed</code> update or a timer <code class="tick">tick</code> triggers <code>update</code>.
+      If both coincide, the reaction runs once.</p>
+    <p>The reaction saves the new speed first. Only a tick produces a <code class="torque">torque</code> command.</p>
+  </div>
+  <div class="listing">
+    <div>motor.rs</div>
+    {% set motor = load_data(path="examples/motor.rs", format="plain") %}
+    {% set listing = "```rust\n" ~ motor ~ "```" %}
+    {{ listing | markdown
+       | replace(from="<pre ", to='<pre tabindex="0" aria-label="Rust motor controller" ')
+       | regex_replace(pattern='\\b(speed|tick|torque)\\b', rep='<span class="$1">$1</span>')
+       | safe }}
+  </div>
+</section>
+
+<section id="deployment">
+  <small>From simulation to hardware</small>
+  <h2>Define the behaviour once.<br><em>Choose where it runs.</em></h2>
+  <p>Boomerang uses the same scheduling core in every deployment.
+    Run the same reactors on one scheduler or distribute them across several coordinated schedulers.</p>
+  <div class="targets">
+    {% for target in section.extra.targets %}
+    <div>
+      {{ <diagram name={target.name} alt={target.alt} /> }}
+      <h3>{{ target.title }}</h3>
+      <p>{{ target.text }}</p>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+
+<section id="federation">
+  <small>Federated execution</small>
+  <h2>Multiple schedulers.<br><em>One deterministic result.</em></h2>
+  <p>Boomerang preserves determinism across scheduler boundaries.
+    Run multiple schedulers in one process or distribute them across networked devices.</p>
+  <div class="scroll" role="region" tabindex="0" aria-label="Federated execution diagram">
+    {{ <diagram name="federation" alt="Scheduler A sends a speed of 14 m/s at logical time 251 ms through the central coordinator to scheduler B on the motor host." /> }}
+  </div>
+  <div class="timing">
+    <div>
+      <small>ROS 2 over DDS · Latest sample</small>
+      <h3>Network timing decides.</h3>
+      <p>In this ROS 2 example, a subscription callback stores the latest speed.
+        If it stores the update before the 251 ms timer callback reads it, the controller uses 14 m/s.
+        Otherwise, it uses 12 m/s.</p>
+    </div>
+    <div>
+      <small>Boomerang federation</small>
+      <h3>Scheduler progress guides execution.</h3>
+      <p>The coordinator uses scheduler progress and declared connection delays to check when all required inputs are available.
+        The controller reads 14 m/s at the 251 ms tick.</p>
+    </div>
+  </div>
+  <p>With Boomerang, network latency can change the wait. The controller still uses the same reading.</p>
+</section>
+<aside>
+  <h3>What stays the same?</h3>
+  <p>Start from the same state. Replay the same inputs at the same logical instants.
+    The controller produces identical torque commands at identical logical times. Physical execution time depends on the hardware.</p>
+</aside>
+
+<section id="choose">
+  <div>
+    <small>Choosing a framework</small>
+    <h2>When to choose<br><em>Boomerang</em></h2>
+    <p>A motor controller runs at 1 kHz. A camera delivers frames at 30 Hz.
+      An obstacle sensor reports events asynchronously. Each runs on a different processor.</p>
+    <p><strong>Boomerang lets you define exactly how they interact.</strong></p>
+  </div>
+  <dl>
+    <dt>Copper and ROS 2</dt>
+    <dd>For conventional robotics pipelines, periodic control loops and integration with existing robotics software.</dd>
+    <dt>Boomerang</dt>
+    <dd>For reactive systems that combine periodic control loops, asynchronous events and multiple execution rates.
+      Preserve deterministic behaviour across cores, processors and networked devices.</dd>
+  </dl>
+</section>
+
+<section id="start">
+  <img width="62" height="52" src="/boomerang.svg" alt="">
+  <h2>Run your <em>first reactors.</em></h2>
+  <p>With Rust installed, run two reactors on your computer. One sends a number every 250 ms. The other stops after five messages.</p>
+  <pre tabindex="0" aria-label="Quickstart commands"><code>git clone https://github.com/jondo2010/boomerang.git
+cd boomerang
+cargo run -q -p boomerang --example deployment</code></pre>
+  <div class="actions">
+    <a class="button" href="/book/quickstart.html">Follow the quickstart ↗</a>
+    <a href="/book/static-federation.html">Run two schedulers →</a>
+  </div>
+</section>
+{% endblock content %}

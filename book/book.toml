@@ -6,5 +6,8 @@ title = "Boomerang Documentation"
 
 [preprocessor.lini]
 
+[output.html]
+site-url = "/book/"
+
 [output.html.redirect]
 "/replay.html" = "diagnostics.html"

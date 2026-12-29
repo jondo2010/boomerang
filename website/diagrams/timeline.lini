@@ -1,0 +1,48 @@
+{
+  fill: none;
+  --ink: #192554;
+  --orbit: #4649d3;
+  --guide: #919ec9;
+  --mint: #ccf1ed;
+  --pine: #126560;
+  font-size: 17; color: --ink; gap: 48; align: center;
+  |box| { radius: 18; padding: 13 17; stroke: #a5b2e7; fill: #ffffff; }
+  .sample { pin: center; stroke: --orbit; marker-end: arrow; }
+  .speed { fill: --mint; stroke: #6fbfb7; color: --pine; }
+  .motor { fill: --orbit; color: #ffffff; stroke: --orbit; }
+  .guide {
+    pin: center; points: 0 0, 0 140; stroke: --guide; stroke-style: dashed;
+  }
+  .mark {
+    pin: center; width: 9; height: 9; padding: 0; fill: --ink; stroke: none;
+  }
+}
+
+|block| { width: 644; height: 210; } [
+  |line| .guide { translate: -160 -15; }
+  |line| .guide { translate: -64 -15; stroke: --pine; }
+  |line| .guide { translate: 32 -15; }
+  |line| .guide { translate: 224 -15; stroke: --orbit; }
+  |line| {
+    pin: center; points: 0 0, 498 0; translate: 36 50; stroke: --guide; marker-end: arrow;
+  }
+  |box| .mark { translate: -160 50; }
+  |box| .mark { translate: -64 50; fill: --pine; }
+  |box| .mark { translate: 32 50; }
+  |box| .mark { translate: 224 50; fill: --orbit; }
+  |block| "Time (ms)" { pin: center; translate: -270 78; }
+
+  |block| "Sensor" { pin: center; translate: -270 -67; }
+  |block| "Controller" { pin: center; translate: -270 14; }
+  |box#first| "12 m/s" .speed { pin: center; translate: -64 -67; }
+  |box#second| "14 m/s" .speed { pin: center; translate: 224 -67; }
+  |box#v0| "10 m/s" .motor { pin: center; translate: -160 14; }
+  |block| "249" { pin: center; translate: -160 78; }
+  |block| "249.5" { pin: center; translate: -64 78; color: --pine; }
+  |box#v1| "12 m/s" .motor { pin: center; translate: 32 14; }
+  |block| "250" { pin: center; translate: 32 78; }
+  |box#v2| "14 m/s" .motor { pin: center; translate: 224 14; }
+  |block| "251" { pin: center; translate: 224 78; color: --orbit; }
+  |line| .sample { points: 0 0, 0 18, 96 18, 96 36; translate: -16 -27; }
+  |line| .sample { points: 0 0, 0 36; translate: 224 -27; }
+]

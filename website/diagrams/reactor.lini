@@ -1,0 +1,31 @@
+{
+  --ink: #192554;
+  --orbit: #4649d3;
+  --mist: #ebeefe;
+  --mint: #ccf1ed;
+  --pine: #126560;
+  --peach: #ffe7d4;
+  --rust: #a5451a;
+  font-size: 17; color: --ink; gap: 48; align: center;
+  |box| { radius: 18; padding: 13 17; stroke: #a5b2e7; fill: #ffffff; }
+  |-| { stroke: --orbit; }
+  .speed { fill: --mint; stroke: #6fbfb7; color: --pine; }
+  .motor { fill: --orbit; color: #ffffff; stroke: --orbit; }
+  .drive { fill: --peach; stroke: #efa97d; color: --rust; }
+  .host { fill: --mist; radius: 24; gap: 18; padding: 20; }
+}
+
+|column#inputs| { gap: 36; } [
+  |box#sensor| "speed" .speed
+  |box#clock| "tick" { color: --orbit; width: 90; }
+]
+|box#motor| "Motor" .host [
+  |box#reaction| "update" .motor
+  |box#state| "self.speed" .speed
+  reaction -> state
+]
+|box#out| "torque" .drive
+
+inputs.sensor -> motor.reaction
+inputs.clock -> motor.reaction
+motor.reaction -> out

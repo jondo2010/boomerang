@@ -26,7 +26,7 @@ The parent owns a child named `d`, a one-shot timer called `start`, and a logica
 The timer fires at `Tag::ZERO`.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/microsteps.rs:34:43}}
+{{#include ../../boomerang/examples/microsteps.rs:31:40}}
 ```
 
 The first reaction stages two commands.
@@ -43,7 +43,7 @@ The runtime never calls `second` recursively from `first`.
 The child uses one reaction for both inputs.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/microsteps.rs:68:79}}
+{{#include ../../boomerang/examples/microsteps.rs:61:72}}
 ```
 
 Either input can trigger the reaction. Each parameter uses `Option<&u32>` because the other input can be absent.

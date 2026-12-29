@@ -12,30 +12,17 @@ pub struct MarkerPorts {
 #[derive(Resources)]
 pub struct MarkerClock {
     /// Trigger the sentinel at 500 ms.
+    #[default(Once(500_000_000))]
     tick: Once,
 }
 
-impl Default for MarkerClock {
-    fn default() -> Self {
-        Self {
-            tick: Once(500_000_000),
-        }
-    }
-}
-
 /// Publish a sentinel on the second route.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = MarkerPorts, resources = MarkerClock)]
 pub struct Marker;
 
 #[reactions]
 impl Marker {
-    #[init]
-    /// Construct the initial state.
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     #[reaction(tick)]
     /// Publish the sentinel.
     fn send(&self, mut output: Out<u32>) -> ReactionResult {
@@ -56,17 +43,12 @@ pub struct RelayPorts {
 #[derive(Resources)]
 pub struct RelayClock {
     /// Start before the first peer value arrives.
+    #[default(Once(0))]
     start: Once,
 }
 
-impl Default for RelayClock {
-    fn default() -> Self {
-        Self { start: Once(0) }
-    }
-}
-
 /// Exchange five values across a positive-delay cycle.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = RelayPorts, resources = RelayClock)]
 pub struct Relay {
     /// Expected incoming sequence number.
@@ -75,12 +57,6 @@ pub struct Relay {
 
 #[reactions]
 impl Relay {
-    #[init]
-    /// Construct the initial state.
-    fn new(_: ()) -> Self {
-        Self { count: 0 }
-    }
-
     #[reaction(start)]
     #[effect]
     /// Check the peer value and request shutdown after the fourth exchange.

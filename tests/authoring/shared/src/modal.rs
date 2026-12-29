@@ -24,7 +24,7 @@ pub struct Local {
     pulse: Logical<()>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources=Local)]
 pub struct ModalBasic {
     trace: Vec<(State, Tag)>,
@@ -33,14 +33,6 @@ pub struct ModalBasic {
 
 #[reactions]
 impl ModalBasic {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            trace: Vec::new(),
-            stopped: false,
-        }
-    }
-
     #[reaction(startup)]
     fn start(&self, mut pulse: Schedule<()>) -> ReactionResult {
         pulse.after(1, ())?;

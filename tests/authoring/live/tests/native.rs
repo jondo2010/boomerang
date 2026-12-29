@@ -80,14 +80,8 @@ fn timeout_closes_retained_producer() -> anyhow::Result<()> {
 
 #[derive(Resources)]
 struct Period {
+    #[default(rx::Timer::every(Duration::from_millis(1)))]
     tick: rx::Timer,
-}
-impl Default for Period {
-    fn default() -> Self {
-        Self {
-            tick: rx::Timer::periodic(1_000_000),
-        }
-    }
 }
 type Requests = std::sync::mpsc::Sender<u32>;
 #[derive(Reactor)]

@@ -16,26 +16,15 @@ struct SourcePorts {
 
 #[derive(Resources)]
 struct Start {
+    #[default(Once(200_000_000))]
     tick: Once,
 }
 
-impl Default for Start {
-    fn default() -> Self {
-        Self {
-            tick: Once(200_000_000),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts, resources = Start)]
 struct Source(i32);
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
     #[reaction(tick)]
     fn send(&mut self, #[write(out)] mut out: Outputs<i32>) -> ReactionResult {
         for i in 0..WIDTH {
@@ -52,15 +41,11 @@ struct Ports {
     out: Output<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct Computation;
 #[reactions]
 impl Computation {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction]
     fn compute(&self, input: &i32, mut out: Out<i32>) -> ReactionResult {
         let mut offset = 0;
@@ -76,15 +61,11 @@ struct SinkPorts {
     input: [Input<i32>; WIDTH],
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 struct Destination(i32);
 #[reactions]
 impl Destination {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
     #[reaction]
     fn receive(&mut self, #[trigger(input)] input: Inputs<i32>) {
         let sum = input.enumerate_present().map(|(_, x)| *x).sum::<i32>();
@@ -104,6 +85,7 @@ struct Children {
     destination: Child<Destination>,
 }
 
+#[derive(Default)]
 struct Pipeline;
 
 impl Reactor for Pipeline {
@@ -136,12 +118,7 @@ impl Reactor for Pipeline {
 }
 
 #[reactions]
-impl Pipeline {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Pipeline {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("threading_multiport")?;

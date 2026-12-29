@@ -26,26 +26,17 @@ pub struct TrackerPorts {
 pub struct Events {
     modes: Modes<Phase>,
     select: Logical<Phase>,
+    #[default(Timer::every(Duration::from_millis(10)))]
     watchdog: Timer,
     #[mode(Phase::Idle)]
+    #[default(Timer::every(Duration::from_millis(500)))]
     idle: Timer,
     #[mode(Phase::Tracking)]
+    #[default(Timer::every(Duration::from_nanos(33_333_334)))]
     tracking: Timer,
     #[mode(Phase::Degraded)]
+    #[default(Timer::every(Duration::from_millis(200)))]
     degraded: Timer,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            modes: Default::default(),
-            select: Default::default(),
-            watchdog: Timer::periodic(10_000_000),
-            idle: Timer::periodic(500_000_000),
-            tracking: Timer::periodic(33_333_334),
-            degraded: Timer::periodic(200_000_000),
-        }
-    }
 }
 
 #[derive(Reactor)]

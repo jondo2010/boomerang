@@ -6,17 +6,9 @@ use std::time::Duration;
 
 #[derive(Resources)]
 struct Timing {
+    #[default(Timer::after_every(Duration::from_secs(1), Duration::from_secs(2)))]
     t: Timer,
     a: Logical<()>,
-}
-
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            t: Timer::with_offset(1_000_000_000, 2_000_000_000),
-            a: Logical::default(),
-        }
-    }
 }
 
 #[derive(Reactor)]
@@ -90,6 +82,7 @@ struct Children {
     inside: Child<Inside>,
 }
 
+#[derive(Default)]
 struct Main;
 fn first() -> (Duration, String) {
     (Duration::from_secs(4), "Hello from first.".into())
@@ -113,12 +106,7 @@ impl Reactor for Main {
 }
 
 #[reactions]
-impl Main {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Main {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("hello")?;

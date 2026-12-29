@@ -6,11 +6,13 @@ use core::time::Duration;
 
 #[derive(Resources)]
 struct Timers {
+    #[default(Timer::every(Duration::from_millis(50)))]
     t1: Timer,
+    #[default(Timer::after_every(Duration::from_millis(33), Duration::from_millis(33)))]
     t2: Timer,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Timers)]
 struct Main {
     ticks: [u64; 2],
@@ -18,25 +20,8 @@ struct Main {
     shutdown: Option<(Duration, bool, bool)>,
 }
 
-impl Default for Timers {
-    fn default() -> Self {
-        Self {
-            t1: Timer::periodic(50_000_000),
-            t2: Timer::with_offset(33_000_000, 33_000_000),
-        }
-    }
-}
-
 #[reactions]
 impl Main {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            ticks: [0; 2],
-            started: false,
-            shutdown: None,
-        }
-    }
     #[reaction(startup)]
     fn startup_check(&mut self, #[read(t1)] a: Presence, #[read(t2)] b: Presence, tag: Tag) {
         assert_eq!(tag, Tag::ZERO);

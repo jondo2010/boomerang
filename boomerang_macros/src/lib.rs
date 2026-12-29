@@ -12,8 +12,10 @@ pub fn derive_interface(input: proc_macro::TokenStream) -> proc_macro::TokenStre
         .into()
 }
 
+/// Use `#[default(expr)]` on a field to generate `Default` for the resource group.
+/// Other fields use `Default::default()`. Omit a separate `Default` derive in this case.
 /// Visit private resources. Use `#[mode(State::Active)]` for mode-local fields.
-#[proc_macro_derive(Resources, attributes(mode))]
+#[proc_macro_derive(Resources, attributes(mode, default))]
 pub fn derive_resources(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     authoring::resources(syn::parse_macro_input!(input), false)
         .unwrap_or_else(syn::Error::into_compile_error)
@@ -23,7 +25,9 @@ pub fn derive_resources(input: proc_macro::TokenStream) -> proc_macro::TokenStre
 /// Declare default resources. Set associated types with
 /// `#[reactor(interface = Ports, resources = Local, config = Settings)]`.
 /// Omitted types default to `()`. Implement `Reactor` manually for custom configuration.
-#[proc_macro_derive(Reactor, attributes(reactor))]
+/// Use `#[default(expr)]` on a state field to generate `Default` for the struct.
+/// Other fields use `Default::default()`.
+#[proc_macro_derive(Reactor, attributes(reactor, default))]
 pub fn derive_reactor(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     authoring::reactor(syn::parse_macro_input!(input))
         .unwrap_or_else(syn::Error::into_compile_error)
@@ -32,7 +36,9 @@ pub fn derive_reactor(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 
 /// Describe and dispatch the `#[reaction]` methods of one inherent impl.
 /// Use `#[reactions(Declaration)]` when the declaration differs from the state.
+/// With unit configuration and no constructor, reactions use the state’s `Default` implementation.
 /// Mark a constructor with `#[init]` or `#[init(fallible)]` for a result.
+/// For a handwritten `Initialize` impl, put `#[init(manual)]` below `#[reactions]` on the impl block.
 /// Attach a named start deadline with `#[deadline(limit, handler)]` or
 /// `#[deadline(limit, policy = Skip)]`. A miss invokes the handler instead of the body.
 /// `Skip` omits the invocation. `Fault` reports a deadline failure.

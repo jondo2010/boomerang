@@ -11,26 +11,15 @@ struct SourcePorts {
 
 #[derive(Resources)]
 struct Clock {
+    #[default(Timer::every(Duration::from_secs(1)))]
     tick: Timer,
 }
 
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(1_000_000_000),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts, resources = Clock)]
 struct Source;
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(tick)]
     fn send(&self, mut out: Out<i32>) -> ReactionResult {
         out.set(42)
@@ -43,15 +32,11 @@ struct DoublerPorts {
     y: Output<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = DoublerPorts)]
 struct Doubler;
 #[reactions]
 impl Doubler {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction]
     fn double(&self, x: &i32, mut y: Out<i32>) -> ReactionResult {
         y.set(2 * x)
@@ -63,15 +48,11 @@ struct SinkPorts {
     input: Input<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 struct Sink(Vec<Tag>);
 #[reactions]
 impl Sink {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn receive(&mut self, input: &i32, tag: Tag) {
         assert_eq!(*input, 84);

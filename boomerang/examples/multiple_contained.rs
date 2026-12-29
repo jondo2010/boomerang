@@ -10,15 +10,11 @@ struct Ports {
     trigger: Output<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct Contained(Vec<(u32, Tag)>);
 #[reactions]
 impl Contained {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
     #[reaction(startup)]
     fn publish(&self, mut trigger: Out<u32>) -> ReactionResult {
         trigger.set(42)
@@ -38,6 +34,7 @@ struct Children {
     c: Child<Contained>,
 }
 
+#[derive(Default)]
 struct MultipleContained;
 impl Reactor for MultipleContained {
     type Config = ();
@@ -50,10 +47,6 @@ impl Reactor for MultipleContained {
 
 #[reactions]
 impl MultipleContained {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction]
     fn relay(
         &self,

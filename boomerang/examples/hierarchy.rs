@@ -10,24 +10,15 @@ struct SourcePorts {
 
 #[derive(Resources)]
 struct Start {
+    #[default(Once(0))]
     t: Once,
 }
 
-impl Default for Start {
-    fn default() -> Self {
-        Self { t: Once(0) }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts, resources = Start)]
 struct Source;
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(t)]
     fn publish(&self, mut out: Out<u32>) -> ReactionResult {
         out.set(1)
@@ -67,6 +58,7 @@ struct Inner {
     gain: Child<Gain>,
 }
 
+#[derive(Default)]
 struct GainContainer;
 impl Reactor for GainContainer {
     type Interface = ContainerPorts;
@@ -92,27 +84,18 @@ impl Reactor for GainContainer {
 }
 
 #[reactions]
-impl GainContainer {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl GainContainer {}
 
 #[derive(Interface, Default)]
 struct PrintPorts {
     inp: Input<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = PrintPorts)]
 struct Print(Vec<(u32, Tag)>);
 #[reactions]
 impl Print {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
     #[reaction]
     fn receive(&mut self, inp: &u32, tag: Tag) {
         assert_eq!(*inp, 2);
@@ -129,6 +112,7 @@ struct Children {
     print2: Child<Print>,
 }
 
+#[derive(Default)]
 struct Hierarchy;
 impl Reactor for Hierarchy {
     type Interface = ();
@@ -157,12 +141,7 @@ impl Reactor for Hierarchy {
 }
 
 #[reactions]
-impl Hierarchy {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Hierarchy {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("hierarchy")?;

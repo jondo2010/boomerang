@@ -72,13 +72,10 @@ impl Alternative {
         out.set(self.0 + 1)
     }
 }
+#[derive(Default)]
 pub struct Source(pub bool);
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(false)
-    }
     #[mode(Scope::On)]
     #[reaction]
     fn collect(&mut self, #[trigger(nodes.stream.value)] inputs: Inputs<u32>) {
@@ -101,15 +98,11 @@ impl Source {
 pub struct SinkPorts {
     pub input: [Input<u32>; 3],
 }
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface=SinkPorts)]
 pub struct Sink(pub bool);
 #[reactions]
 impl Sink {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(false)
-    }
     #[reaction]
     fn observe(&mut self, #[trigger(input)] input: Inputs<u32>) {
         assert!(!self.0);

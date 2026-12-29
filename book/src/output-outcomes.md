@@ -74,7 +74,7 @@ It receives a displacement on its `command` port.
 Its reaction sends the logical tag and displacement to the host.
 
 ```rust,ignore
-{{#include ../../examples/cosimulation/src/components.rs:67:74}}
+{{#include ../../examples/cosimulation/src/components.rs:55:62}}
 ```
 
 1. `#[reaction]` declares the method. The `command` input triggers it.

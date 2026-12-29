@@ -111,3 +111,12 @@ mod shutdown {
         Ok(())
     }
 }
+
+#[test]
+#[should_panic(expected = "timer duration exceeds u64 nanoseconds")]
+fn timer_rejects_an_offset_that_wraps_to_zero() {
+    use boomerang::prelude::Timer;
+    use core::time::Duration;
+    let limit = Duration::from_nanos(u64::MAX);
+    Timer::after_every(limit + Duration::from_nanos(1), Duration::from_secs(1));
+}

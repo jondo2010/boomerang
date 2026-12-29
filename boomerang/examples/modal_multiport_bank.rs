@@ -71,6 +71,7 @@ struct Local {
     nodes: [Child<Node>; WIDTH],
 }
 
+#[derive(Default)]
 struct Parent;
 impl Reactor for Parent {
     type Interface = ();
@@ -101,10 +102,6 @@ impl Reactor for Parent {
 
 #[reactions]
 impl Parent {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[mode(State::Idle)]
     #[reaction(startup)]
     fn inactive(&self) {

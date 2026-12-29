@@ -11,33 +11,21 @@ use std::time::Duration;
 const STEP: u64 = 100_000_000;
 #[derive(Resources)]
 struct Events {
+    #[default(Logical::new(STEP))]
     a: Logical<()>,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            a: Logical::new(STEP),
-        }
-    }
 }
 
 #[derive(Reactor)]
 #[reactor(resources = Events)]
 struct SlowingClock {
+    #[default(STEP)]
     interval: u64,
+    #[default(STEP)]
     expected: u64,
 }
 
 #[reactions]
 impl SlowingClock {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            interval: STEP,
-            expected: STEP,
-        }
-    }
     #[reaction(startup)]
     fn start(&self, mut a: Schedule<()>) -> ReactionResult {
         a.now(())?;

@@ -65,6 +65,7 @@ fn node_bank() -> Result<[Child<Node>; WIDTH], Error> {
     ])
 }
 
+#[derive(Default)]
 struct Network;
 
 impl Reactor for Network {
@@ -97,12 +98,7 @@ impl Reactor for Network {
 }
 
 #[reactions]
-impl Network {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Network {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("fully_connected_addressable")?;

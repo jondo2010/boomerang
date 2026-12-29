@@ -15,30 +15,17 @@ pub struct Samples {
 #[derive(Resources)]
 pub struct Clock {
     /// One release per millisecond, starting at zero.
+    #[default(Timer::every(core::time::Duration::from_millis(1)))]
     tick: Timer,
-}
-
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(1_000_000),
-        }
-    }
 }
 
 /// Next sample number.
 #[derive(Reactor)]
 #[reactor(interface = Samples, resources = Clock)]
-pub struct Source(u32);
+pub struct Source(#[default(1)] u32);
 
 #[reactions]
 impl Source {
-    /// Start at one.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(1)
-    }
-
     /// Send one sample per release.
     #[reaction(tick)]
     fn send(&mut self, mut sample: Out<u32>) -> ReactionResult {
@@ -60,18 +47,12 @@ pub struct WorkerPorts {
 }
 
 /// Accumulated checksum for one independent lane.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = WorkerPorts)]
 pub struct Computation(u32);
 
 #[reactions]
 impl Computation {
-    /// Start each lane with an empty checksum.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
-
     /// Mix the sample into the retained checksum.
     #[reaction]
     fn compute(&mut self, sample: &u32, mut output: Out<u32>) -> ReactionResult {
@@ -108,6 +89,7 @@ pub struct Workers {
 }
 
 /// Broadcast samples and expose the resulting checksums.
+#[derive(Default)]
 pub struct Fanout;
 
 impl Reactor for Fanout {
@@ -139,13 +121,7 @@ impl Reactor for Fanout {
 }
 
 #[reactions]
-impl Fanout {
-    /// Each worker owns its checksum.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Fanout {}
 
 /// Results for one sample.
 #[derive(Default, Interface)]
@@ -161,18 +137,12 @@ pub struct Results {
 }
 
 /// Count the samples that reached all four lanes.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Results)]
 pub struct Destination(u32);
 
 #[reactions]
 impl Destination {
-    /// No results have arrived at startup.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
-
     /// Print the sum at the original sample tag.
     #[reaction]
     #[effect]

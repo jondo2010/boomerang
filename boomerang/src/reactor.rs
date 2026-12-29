@@ -59,6 +59,52 @@ pub trait Initialize: ReactorImplementation {
     /// Return an error to stop startup if the state cannot be initialized.
     fn initialize(config: <Self::Declaration as Reactor>::Config) -> Result<Self, Error>;
 }
+/// Support for reaction blocks without an explicit initializer.
+#[doc(hidden)]
+pub mod initialization {
+    use super::*;
+
+    /// Only the reactions macro opts a state into automatic construction.
+    pub trait Automatic: ReactorImplementation {}
+
+    impl<T> Initialize for T
+    where
+        T: Automatic + Default,
+        T::Declaration: Reactor<Config = ()>,
+    {
+        fn initialize(_: ()) -> Result<Self, Error> {
+            Ok(Self::default())
+        }
+    }
+
+    /// Prefer inherent items when Rust can prove the initializer bounds.
+    pub struct State<T>(PhantomData<T>);
+
+    /// Keep descriptions available for states that lack a constructor.
+    pub trait DescriptionOnly {
+        const AVAILABLE: bool = false;
+        #[cfg(feature = "hosted")]
+        fn registration() -> Option<crate::Registration> {
+            None
+        }
+    }
+    impl<T> DescriptionOnly for State<T> {}
+
+    impl<T: Automatic + Initialize> State<T> {
+        pub const AVAILABLE: bool = true;
+    }
+
+    #[cfg(feature = "hosted")]
+    impl<T: Automatic + Initialize + Send> State<T>
+    where
+        <T::Declaration as Reactor>::Config: 'static,
+    {
+        pub fn registration() -> Option<crate::Registration> {
+            Some(crate::Registration::of::<T>(T::implementation_name()))
+        }
+    }
+}
+
 /// Typed constructor shared by generated and live adapters.
 #[doc(hidden)]
 pub trait InitializeWithSenders: ReactorImplementation {

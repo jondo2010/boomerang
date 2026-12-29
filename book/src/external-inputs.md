@@ -28,7 +28,7 @@ The type parameter on `Physical<u32>` determines the type of its payload.
 ```rust,ignore
 {{#include ../../boomerang/examples/physical_action_with_keepalive.rs:7:10}}
 
-{{#include ../../boomerang/examples/physical_action_with_keepalive.rs:27:46}}
+{{#include ../../boomerang/examples/physical_action_with_keepalive.rs:27:42}}
 ```
 
 The attribute `#[trigger(act)]` binds the reaction parameter to the action.
@@ -47,7 +47,7 @@ Its startup reaction sends the unit value `()` to signal that the run has starte
 The `execute` function creates the graph and starts the worker.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/physical_action_with_keepalive.rs:48:69}}
+{{#include ../../boomerang/examples/physical_action_with_keepalive.rs:44:65}}
 ```
 
 The string `"main"` identifies the reactor instance. The string `"act"` identifies its resource.
@@ -119,7 +119,7 @@ The `async_callback` example issues ten requests. A worker replies twice to each
 Here is the part of the worker loop that produces the two replies.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/async_callback.rs:101:103}}
+{{#include ../../boomerang/examples/async_callback.rs:90:92}}
 ```
 
 Run the example twice. Give the second run a timeout shorter than the worker delay.

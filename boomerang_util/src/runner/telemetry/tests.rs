@@ -8,16 +8,11 @@ use clap::Parser;
 use std::{net::UdpSocket, time::Duration};
 
 /// Complete one callback without a physical delay.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 struct Once;
 
 #[reactions]
 impl Once {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     #[reaction(startup)]
     fn start(&mut self) {}
 }

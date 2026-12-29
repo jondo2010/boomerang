@@ -21,7 +21,7 @@ The container exposes one input and two outputs.
 Its private resources declare one child.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/hierarchy.rs:58:92}}
+{{#include ../../boomerang/examples/hierarchy.rs:49:84}}
 ```
 
 `configure` supplies the gain factor to `Child::new`.
@@ -51,13 +51,13 @@ The enclosing reactor connects the source and both receivers to the container.
 It never accesses the gain.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/hierarchy.rs:124:157}}
+{{#include ../../boomerang/examples/hierarchy.rs:107:141}}
 ```
 
 The application now needs only one component.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/hierarchy.rs:167:171}}
+{{#include ../../boomerang/examples/hierarchy.rs:146:150}}
 ```
 
 Keep connections between independent roots in the application.
@@ -89,7 +89,7 @@ The example declares three nodes. Each node has four input ports and four output
 One declaration connects all twelve pairs.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/connection_to_self_multiport.rs:55:81}}
+{{#include ../../boomerang/examples/connection_to_self_multiport.rs:55:82}}
 ```
 
 `children.nodes[i].output[j]` and `children.nodes.output[i][j]` select the same port.
@@ -128,7 +128,7 @@ Its input delay is 2 ns. Its output delay is 3 ns.
 The receivers observe all six values at 5 ns when the source publishes at time zero.
 
 ```rust,ignore
-{{#include ../../tests/authoring/shared/src/composite.rs:86:96}}
+{{#include ../../tests/authoring/shared/src/composite.rs:87:97}}
 ```
 
 Use `#[builder_only]` on the method when the same source also compiles for a portable target.

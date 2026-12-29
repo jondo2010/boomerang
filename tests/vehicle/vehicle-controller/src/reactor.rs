@@ -9,18 +9,12 @@ pub struct Ports {
 }
 
 /// Send one command at startup.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 pub struct Controller;
 
 #[reactions]
 impl Controller {
-    /// Construct a stateless controller.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     /// Send the command before the first logical delay.
     #[reaction(startup)]
     fn control(&self, mut command: Out<u32>) -> ReactionResult {

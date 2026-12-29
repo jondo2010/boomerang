@@ -64,15 +64,11 @@ mod dependencies {
         input: Input<()>,
         output: Output<()>,
     }
-    #[derive(Reactor)]
+    #[derive(Default, Reactor)]
     #[reactor(interface=Ports)]
     struct Forward;
     #[reactions]
     impl Forward {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
         #[reaction(input)]
         fn forward(&self, mut output: Out<()>) -> ReactionResult {
             output.set(())
@@ -87,6 +83,7 @@ mod dependencies {
         #[mode(State::Active)]
         right: Child<Forward>,
     }
+    #[derive(Default)]
     struct Parent;
     impl Reactor for Parent {
         type Interface = ();
@@ -102,10 +99,6 @@ mod dependencies {
     }
     #[reactions]
     impl Parent {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
         #[reaction(startup)]
         fn start(&self, stop: Stop) -> ReactionResult {
             stop.request()
@@ -210,15 +203,11 @@ mod reset {
         Ok(())
     }
 
-    #[derive(Reactor)]
+    #[derive(Default, Reactor)]
     #[reactor(resources=Local)]
     struct Empty(bool);
     #[reactions]
     impl Empty {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self(false)
-        }
         #[reaction(startup)]
         fn enter(&self, #[reset(State::Active)] next: Transition) -> ReactionResult {
             next.request()

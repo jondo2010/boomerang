@@ -7,7 +7,8 @@ Run these commands at the repository root. Use Rust 1.100 or later for the curre
 The [live entry point](live/src/main.rs) and [build script](generated/build.rs) call the same [topology function](shared/src/topology.rs).
 The [component module](shared/src/application.rs) imports `rx::prelude::*` in both crates. Cargo names the facade `rx`.
 The build script collects descriptions without calling state initializers.
-The target uses the same module paths and calls each selected `#[init]` after validation.
+The target uses the same module paths and constructs each state after validation.
+For unit configuration, the target uses `Default` if the state omits `#[init]`.
 
 Use `TopologyBuilder::with_bounds` for generated storage limits.
 Pass the finished graph and Cargo target to `boomerang_codegen::render::authored_schedule` for one local Enclave.

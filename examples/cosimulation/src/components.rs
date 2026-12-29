@@ -11,28 +11,16 @@ pub struct Outputs {
 
 #[derive(Resources)]
 pub struct Events {
+    #[default(Physical::new(DELAY_NS))]
     measurement: Physical<i32>,
 }
 
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            measurement: Physical::new(DELAY_NS),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Outputs, resources = Events)]
 pub struct Controller;
 
 #[reactions]
 impl Controller {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     #[reaction]
     fn control(
         &self,

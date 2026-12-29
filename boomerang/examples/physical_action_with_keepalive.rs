@@ -24,7 +24,7 @@ impl Starter {
     }
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Events)]
 struct Main {
     success: bool,
@@ -32,10 +32,6 @@ struct Main {
 
 #[reactions]
 impl Main {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self { success: false }
-    }
     #[reaction]
     fn receive(&mut self, #[trigger(act)] value: &u32, tag: Tag, stop: Stop) -> ReactionResult {
         assert_eq!(*value, 434);

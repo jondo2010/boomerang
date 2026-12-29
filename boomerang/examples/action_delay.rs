@@ -9,15 +9,11 @@ struct SourcePorts {
     out: Output<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts)]
 struct Source;
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(startup)]
     fn send(&self, mut out: Out<u32>) -> ReactionResult {
         out.set(1)
@@ -32,26 +28,15 @@ struct Ports {
 
 #[derive(Resources)]
 struct Events {
+    #[default(Logical::new(100_000_000))]
     action: Logical<()>,
 }
 
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            action: Logical::new(100000000),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports, resources = Events)]
 struct Delay(u32);
 #[reactions]
 impl Delay {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
     #[reaction]
     fn queue(&mut self, #[trigger(input)] value: &u32, mut action: Schedule<()>) -> ReactionResult {
         self.0 = *value;
@@ -69,15 +54,11 @@ struct SinkPorts {
     input: Input<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 struct Sink(Vec<Tag>);
 #[reactions]
 impl Sink {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn receive(&mut self, input: &u32, tag: Tag) {
         assert_eq!(*input, 1);

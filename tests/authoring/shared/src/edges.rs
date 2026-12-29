@@ -63,15 +63,11 @@ impl Source {
 pub struct Inputs {
     pub input: Input<u32>,
 }
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface=Inputs)]
 pub struct Sink(Vec<(Tag, u32)>);
 #[reactions]
 impl Sink {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
     #[reaction]
     fn receive(&mut self, input: &u32, tag: Tag) -> ReactionResult {
         if *input == 0 {

@@ -18,14 +18,10 @@ impl Mode for State {
     }
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 struct InactiveChild;
 #[reactions]
 impl InactiveChild {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(startup)]
     fn start(&self) {
         panic!("Inactive child started");
@@ -39,6 +35,7 @@ struct Local {
     inactive_child: Child<InactiveChild>,
 }
 
+#[derive(Default)]
 struct Parent(bool);
 impl Reactor for Parent {
     type Interface = ();
@@ -54,10 +51,6 @@ impl Reactor for Parent {
 
 #[reactions]
 impl Parent {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(false)
-    }
     #[reaction(startup)]
     fn start(&mut self, stop: Stop) -> ReactionResult {
         self.0 = true;

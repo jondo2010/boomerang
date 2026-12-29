@@ -7,14 +7,11 @@
 //! ```rust
 //! use boomerang::prelude::*;
 //!
-//! #[derive(Reactor)]
+//! #[derive(Default, Reactor)]
 //! struct Hello(bool);
 //!
 //! #[reactions]
 //! impl Hello {
-//!     #[init]
-//!     fn new(_: ()) -> Self { Self(false) }
-//!
 //!     #[reaction(startup)]
 //!     fn start(&mut self) { self.0 = true; }
 //! }

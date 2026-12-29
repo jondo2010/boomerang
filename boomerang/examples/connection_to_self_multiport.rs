@@ -59,6 +59,7 @@ struct Members {
     nodes: [Child<Node>; NODES],
 }
 
+#[derive(Default)]
 struct Loopback;
 
 impl Reactor for Loopback {
@@ -81,12 +82,7 @@ impl Reactor for Loopback {
 }
 
 #[reactions]
-impl Loopback {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Loopback {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("connection_to_self_multiport")?;

@@ -7,6 +7,59 @@ Use a configuration value for each instance.
 Use `#[init]` to turn that value into state.
 Use `#[reaction(startup)]` for work that belongs to logical time.
 
+## Start with fixed values
+
+Use field defaults when all instances start with the same values.
+This counter starts at one. Its first tick arrives after 50 microseconds.
+Later ticks arrive every 10 milliseconds.
+
+```rust,ignore
+use boomerang::prelude::*;
+use core::time::Duration;
+
+#[derive(Resources)]
+struct Clock {
+    #[default(Timer::after_every(Duration::from_micros(50), Duration::from_millis(10)))]
+    tick: Timer,
+}
+
+#[derive(Reactor)]
+#[reactor(resources = Clock)]
+struct Counter {
+    #[default(1)]
+    next: u32,
+    last: Option<u32>,
+}
+
+#[reactions]
+impl Counter {
+    #[reaction(tick)]
+    fn increment(&mut self) {
+        self.last = Some(self.next);
+        self.next += 1;
+    }
+}
+```
+
+The first `#[default(expr)]` on a struct tells the derive to implement `Default`.
+Each call to `default()` evaluates the supplied Rust expressions.
+Other fields use their type's default, so `last` starts as `None`.
+Omit a separate `Default` implementation or derive on that struct.
+If all fields use their type's default, use `#[derive(Default, Reactor)]`.
+
+With unit configuration `()`, `#[reactions]` uses `Default` when you omit `#[init]`.
+An explicit `#[init]` takes precedence. It can use `..Self::default()` to fill the remaining fields.
+
+If you implement `Initialize` yourself, put `#[init(manual)]` directly below `#[reactions]` on the inherent impl.
+This prevents a second implementation when the state also implements `Default`.
+For generic states, the reaction impl needs bounds that prove `Self: Default` for automatic initialization.
+Hosted registration also requires `Self: Send`.
+
+Use `Timer::every(Duration::from_secs(1))` for a first tick at startup.
+Both duration constructors accept seconds, milliseconds, microseconds and nanoseconds through `Duration`.
+They panic if either value exceeds `u64::MAX` nanoseconds.
+The constructors `Timer::periodic` and `Timer::with_offset` accept raw nanoseconds.
+
 ## Give each instance its own state
 
 This complete example uses the `hosted` feature of `boomerang` and the `anyhow` crate.
@@ -140,7 +193,7 @@ The sample passes through a physical action with a minimum delay of one millisec
 The delay argument uses nanoseconds.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/input_initialization.rs:12:35}}
+{{#include ../../boomerang/examples/input_initialization.rs:12:28}}
 ```
 
 The configuration type `Setup` gives the initializer two ways to obtain state.
@@ -148,7 +201,7 @@ The following excerpt comes from `boomerang/examples/input_initialization.rs`.
 The `supplied` flag selects between existing state and a fresh sample.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/input_initialization.rs:69:83}}
+{{#include ../../boomerang/examples/input_initialization.rs:62:76}}
 ```
 
 The example passes `false` for `supplied`.
@@ -158,7 +211,7 @@ The sender and the physical action both carry `u32`.
 The example uses an atomic counter and a timestamp to check when the initializer runs.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/input_initialization.rs:37:66}}
+{{#include ../../boomerang/examples/input_initialization.rs:30:59}}
 ```
 
 The initializer uses `try_send` on a channel with capacity one.

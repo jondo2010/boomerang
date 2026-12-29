@@ -640,12 +640,19 @@ impl ReactorDeclaration {
 }
 
 /// One method parameter paired with its compiled scheduler destination.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ArgumentBinding<'a> {
     /// Borrow the current action payload with its presence requirement.
     ActionRead(&'a str, ActionIndex, bool),
-    /// Name and number of contiguous member bindings.
-    Aggregate(&'a str, u32),
+    /// A port bank in declaration order. Each entry retains its logical member path.
+    Bank {
+        /// Path of the entire collection.
+        path: &'a str,
+        /// True when the reaction can publish to these ports.
+        write: bool,
+        /// Individual port bindings in lane order.
+        members: Vec<(&'a str, PortIndex)>,
+    },
     /// Transition target and policy from the reaction declaration.
     Transition(&'a str, ModeTransitionKind),
     /// Path, port and presence requirement.
@@ -679,10 +686,37 @@ impl ReactionDeclaration {
         use ReactionArgument as Arg;
         let mut slots = slots.iter().copied();
         let mut result = Vec::with_capacity(self.arguments.len());
-        for arg in &self.arguments {
+        let mut arguments = self.arguments.iter();
+        while let Some(arg) = arguments.next() {
+            let invalid = || DeclarationError::Layout(self.name.clone(), result.len());
             let binding = match arg {
                 Arg::Transition(name, kind) => Bound::Transition(name, *kind),
-                Arg::Aggregate(path, width) => Bound::Aggregate(path, *width),
+                Arg::Aggregate(path, width) => {
+                    // The descriptor expands a bank into scheduler slots. Both dispatchers
+                    // need one argument with its complete member list, including absent inputs.
+                    let mut members = Vec::new();
+                    let write = matches!(arguments.as_slice().first(), Some(Arg::Write(_)));
+                    for _ in 0..*width {
+                        members.push(match (write, arguments.next(), slots.next()) {
+                            (
+                                true,
+                                Some(Arg::Write(name)),
+                                Some(CallbackArgument::Output(port)),
+                            )
+                            | (
+                                false,
+                                Some(Arg::OptionalRead(name)),
+                                Some(CallbackArgument::Input(port)),
+                            ) => (name.as_str(), port),
+                            _ => return Err(invalid()),
+                        });
+                    }
+                    Bound::Bank {
+                        path,
+                        write,
+                        members,
+                    }
+                }
                 Arg::Tag => Bound::Tag,
                 Arg::Stop => Bound::Stop,
                 _ => match (arg, slots.next()) {
@@ -703,7 +737,7 @@ impl ReactionDeclaration {
                     (Arg::Presence(path), Some(CallbackArgument::Presence(action))) => {
                         Bound::Presence(path, action)
                     }
-                    _ => return Err(DeclarationError::Layout(self.name.clone(), result.len())),
+                    _ => return Err(invalid()),
                 },
             };
             result.push(binding);

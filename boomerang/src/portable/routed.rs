@@ -7,8 +7,6 @@
 use super::*;
 use boomerang_runtime::execution::invocation::CallbackOutcome;
 
-use core::cell::Cell;
-
 /// A command staged by an authored deployment callback.
 pub enum RoutedCommand<'a> {
     /// Output path and the typed option that owns its value.
@@ -27,12 +25,17 @@ struct Commands<F> {
 
 impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Sink for Commands<F> {
     #[inline(always)]
-    fn publish(&self, path: &str, value: &mut dyn Publication) -> ReactionResult {
-        (self.stage)(RoutedCommand::Publish(path, value.option()))
+    fn publish(&self, target: Destination<'_>, value: &mut dyn Publication) -> ReactionResult {
+        (self.stage)(RoutedCommand::Publish(target.path, value.option()))
     }
 
-    fn schedule(&self, path: &str, delay: u64, value: &mut dyn Publication) -> ReactionResult {
-        (self.stage)(RoutedCommand::Schedule(path, delay, value.option()))
+    fn schedule(
+        &self,
+        target: Destination<'_>,
+        delay: u64,
+        value: &mut dyn Publication,
+    ) -> ReactionResult {
+        (self.stage)(RoutedCommand::Schedule(target.path, delay, value.option()))
     }
 
     fn command(&self, role: Role, _: &str, delay: u64, _: &mut dyn Any) -> ReactionResult {
@@ -45,16 +48,23 @@ impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Sink for Commands<F> {
 
 /// Run a statically selected callback with a lease-backed frame.
 #[inline(always)]
-pub fn routed_invoke<Key>(
-    state: &mut impl InvokeReaction<Key>,
+pub fn routed_invoke(
+    invoke: impl FnOnce(&Frame<'_>) -> InvocationResult,
     tag: Tag,
     slots: &[Slot<'_>],
     reject: &mut impl FnMut(boomerang_runtime::error::ExecutionError),
     stage: impl Fn(RoutedCommand<'_>) -> ReactionResult,
 ) -> CallbackOutcome {
-    let sink = Commands::new(stage);
-    let frame = sink.frame(tag, slots);
-    let result = state.invoke_reaction(&frame);
+    let sink = Commands { stage };
+    let frame = Frame::new(
+        tinymap::TinyMapRef::from_slice(slots),
+        Info {
+            tag,
+            ..Default::default()
+        },
+        &sink,
+    );
+    let result = invoke(&frame);
     let (report, result) = frame.finish(result);
     if let Err(message) = result {
         reject(boomerang_runtime::error::ExecutionError::Callback(message));
@@ -62,26 +72,5 @@ pub fn routed_invoke<Key>(
     CallbackOutcome {
         failed: result.is_err(),
         effect: report,
-    }
-}
-
-impl<F: Fn(RoutedCommand<'_>) -> ReactionResult> Commands<F> {
-    /// Starts a command submission.
-    fn new(stage: F) -> Self {
-        Self { stage }
-    }
-
-    /// Binds the current tag and borrowed arguments to this command sink.
-    #[inline(always)]
-    fn frame<'a>(&'a self, tag: Tag, slots: &'a [Slot<'a>]) -> Frame<'a> {
-        Frame {
-            slots,
-            info: Info {
-                tag,
-                ..Default::default()
-            },
-            failure: Cell::new(None),
-            sink: self,
-        }
     }
 }

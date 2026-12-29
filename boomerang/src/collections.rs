@@ -148,7 +148,7 @@ impl<'a, T: 'static> Inputs<'a, T> {
     }
 }
 /// Permission to publish values to individual members of an output collection.
-pub struct Outputs<'a, T>(&'a Frame<'a>, usize, PhantomData<T>);
+pub struct Outputs<'a, T>(&'a Frame<'a>, ArgumentIndex, PhantomData<T>);
 impl<T: crate::payload::Transfer> Outputs<'_, T> {
     /// Publish a value to one member. Return an error if the index is outside the collection.
     pub fn set(&mut self, index: usize, value: T) -> ReactionResult {
@@ -156,8 +156,14 @@ impl<T: crate::payload::Transfer> Outputs<'_, T> {
             .members
             .get(index)
             .ok_or("invalid index")?;
-        self.0
-            .retain(self.0.sink.publish(member.path, &mut Some(value)))
+        self.0.retain(self.0.sink.publish(
+            Destination {
+                argument: self.1,
+                member: Some(index),
+                path: member.path,
+            },
+            &mut Some(value),
+        ))
     }
 }
 impl<'a, T: 'static> Param<'a> for Inputs<'a, T> {
@@ -169,7 +175,7 @@ impl<'a, T: 'static> Param<'a> for Inputs<'a, T> {
             ..Option::<&T>::arg(path, trigger)
         }
     }
-    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(f: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         let members = f.slots[i].members;
         if members
             .iter()
@@ -189,7 +195,7 @@ impl<'a, T: 'static> Param<'a> for Outputs<'a, T> {
             ..Out::<T>::arg(path, trigger)
         }
     }
-    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(f: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         Ok(Self(f, i, PhantomData))
     }
 }

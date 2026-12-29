@@ -99,7 +99,7 @@ impl<'a, T: 'static> Param<'a> for Option<&'a T> {
             ..<&T>::arg(path, trigger)
         }
     }
-    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(f: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         f.slots[i]
             .value
             .map(|v| v.downcast_ref().ok_or("wrong payload"))
@@ -120,7 +120,7 @@ impl<T> From<Rejected<T>> for Error {
     }
 }
 /// Permission to schedule values of type `T` on one action during this invocation.
-pub struct Schedule<'a, T>(&'a Frame<'a>, usize, PhantomData<T>);
+pub struct Schedule<'a, T>(&'a Frame<'a>, ArgumentIndex, PhantomData<T>);
 impl<'a, T: 'static> Param<'a> for Schedule<'a, T> {
     type Access = check::Schedule;
     type Value = T;
@@ -130,7 +130,7 @@ impl<'a, T: 'static> Param<'a> for Schedule<'a, T> {
             ..Out::<T>::arg(path, trigger)
         }
     }
-    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(f: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         Ok(Self(f, i, PhantomData))
     }
 }
@@ -144,7 +144,7 @@ impl<T: crate::payload::Transfer> Schedule<'_, T> {
             .retain(
                 self.0
                     .sink
-                    .schedule(self.0.slots[self.1].path, delay, &mut slot),
+                    .schedule(self.0.destination(self.1), delay, &mut slot),
             )
             .map_err(|reason| Rejected {
                 reason,
@@ -160,7 +160,7 @@ impl<T: crate::payload::Transfer> Schedule<'_, T> {
 /// Permission to request graceful shutdown from the current reaction.
 pub struct Stop<'a>(&'a Frame<'a>);
 /// Permission to enter one declared mode with reset or history semantics.
-pub struct Transition<'a>(&'a Frame<'a>, usize);
+pub struct Transition<'a>(&'a Frame<'a>, ArgumentIndex);
 impl Stop<'_> {
     /// Request graceful shutdown with no additional delay.
     pub fn request(self) -> ReactionResult {
@@ -216,7 +216,7 @@ macro_rules! capability {
                     ..Out::<()>::arg(path, trigger)
                 }
             }
-            fn get($f: &'a Frame<'a>, $i: usize) -> Result<Self, Error> {
+            fn get($f: &'a Frame<'a>, $i: ArgumentIndex) -> Result<Self, Error> {
                 $get
             }
         }

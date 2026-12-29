@@ -262,58 +262,46 @@ impl InvokeMethod for Method {
         sink: &dyn Sink,
         info: Info,
     ) -> Result<(OutputOutcome, ReactionResult), Error> {
-        invoke_bound(self, state, values, sink, info)
-    }
-}
-
-/// Preserve the returned device report if a command failed in the same invocation.
-pub(crate) fn invoke_bound<I: ReactorImplementation>(
-    method: &Method,
-    state: &mut I,
-    values: &[(&str, &dyn Any)],
-    sink: &dyn Sink,
-    info: Info,
-) -> Result<(OutputOutcome, ReactionResult), Error> {
-    if TypeId::of::<I>() != method.owner() {
-        return Err("wrong implementation");
-    }
-    // Store bank members in one buffer. Scalar arguments require no member allocation.
-    let lookup = |path: &str| {
-        values
+        if TypeId::of::<I>() != self.owner() {
+            return Err("wrong implementation");
+        }
+        // Store bank members in one buffer. Scalar arguments require no member allocation.
+        let lookup = |path: &str| {
+            values
+                .iter()
+                .find(|(name, _)| *name == path)
+                .map(|(_, v)| *v)
+        };
+        let members: Vec<_> = self
+            .members()
             .iter()
-            .find(|(name, _)| *name == path)
-            .map(|(_, v)| *v)
-    };
-    let members: Vec<_> = method
-        .members()
-        .iter()
-        .flatten()
-        .map(|path| Member {
-            path,
-            value: lookup(path),
-        })
-        .collect();
-    let mut remaining = members.as_slice();
-    let slots: Vec<_> = method
-        .args()
-        .iter()
-        .zip(method.members())
-        .map(|((path, role), paths)| {
-            let (members, rest) = remaining.split_at(paths.len());
-            remaining = rest;
-            Slot {
-                members,
+            .flatten()
+            .map(|path| Member {
                 path,
-                role: *role,
                 value: lookup(path),
-            }
-        })
-        .collect();
-    let frame = Frame {
-        slots: &slots,
-        sink,
-        info,
-        failure: Default::default(),
-    };
-    Ok(frame.finish(state.invoke_index(method.index(), &frame)))
+            })
+            .collect();
+        let mut remaining = members.as_slice();
+        let slots = self
+            .args()
+            .iter()
+            .zip(self.members())
+            .map(|((path, role), paths)| {
+                let (members, rest) = remaining.split_at(paths.len());
+                remaining = rest;
+                Slot {
+                    members,
+                    path,
+                    role: *role,
+                    value: lookup(path),
+                }
+            });
+        let mut arguments = tinymap::HeapTinyMapBuilder::heap();
+        arguments
+            .try_extend_exact(slots)
+            .map_err(|_| "callback argument capacity")?;
+        let arguments = arguments.seal();
+        let frame = Frame::new(arguments.as_ref(), info, sink);
+        Ok(frame.finish(state.invoke(self.index(), &frame)))
+    }
 }

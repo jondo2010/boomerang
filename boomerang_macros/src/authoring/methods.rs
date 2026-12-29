@@ -115,31 +115,36 @@ pub(crate) fn expand(
     if matches!(output, Output::Metadata) {
         return Ok(description);
     }
-    let keys = model
-        .reactions
-        .iter()
-        .map(|r| super::path::key(&api, &r.id))
-        .collect::<Vec<_>>();
-    let names = model.reactions.iter().map(|r| &r.id);
-    let indices = 0..keys.len();
+    let mut adapters = Vec::new();
+    let mut methods = Vec::new();
+    let mut indices = Vec::new();
+    for (index, reaction) in model.reactions.iter().enumerate() {
+        let name = &reaction.id;
+        adapters.push(quote::format_ident!("__boomerang_invoke_{}", name));
+        methods.push(quote::format_ident!("__METHOD_{}", name));
+        indices.push(
+            u32::try_from(index)
+                .map_err(|_| syn::Error::new_spanned(name, "too many reactions"))?,
+        );
+    }
     Ok(quote! {#item #description #initializer
-        #(
-            impl #imp #api::InvokeReaction<#keys> for #state #bounds {
+        impl #imp #state #bounds {
+            #(
+                #[doc(hidden)]
                 #[inline(always)]
-                fn invoke_reaction(&mut self, frame: &#api::Frame<'_>) -> #api::InvocationResult {
+                pub fn #adapters(&mut self, frame: &#api::Frame<'_>) -> #api::InvocationResult {
                     #bodies
                 }
-            }
-        )*
+            )*
+        }
         impl #imp #api::ReactorImplementation for #state #bounds {
-            fn invoke(&mut self, id: &str, frame: &#api::Frame<'_>) -> #api::InvocationResult {
-                const NAMES: &[&str] = &[#(stringify!(#names)),*];
-                let index = NAMES.iter().position(|name| *name == id).ok_or("unknown callback")?;
-                <Self as #api::ReactorImplementation>::invoke_index(self, index, frame)
-            }
-            fn invoke_index(&mut self, index: usize, frame: &#api::Frame<'_>) -> #api::InvocationResult {
-                match index {
-                    #(#indices => <Self as #api::InvokeReaction<#keys>>::invoke_reaction(self, frame),)*
+            #[allow(non_upper_case_globals)]
+            fn invoke(&mut self, method: #api::MethodIndex, frame: &#api::Frame<'_>) -> #api::InvocationResult {
+                #(
+                    const #methods: #api::MethodIndex = #api::MethodIndex::new(#indices);
+                )*
+                match method {
+                    #(#methods => self.#adapters(frame),)*
                     _ => ::core::result::Result::Err("unknown callback"),
                 }
             }
@@ -178,7 +183,8 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         .map_or_else(|| quote!(""), |m| quote!(#api::Mode::name(#m)));
     let mut args = Vec::new();
     let mut invoke = Vec::new();
-    for (index, (ty, binding)) in params.iter().enumerate() {
+    let mut constants = Vec::new();
+    for (index, (ty, binding, label)) in params.iter().enumerate() {
         let (annotation, path) = match binding {
             Binding::Infer => (quote!(Infer), quote!("")),
             Binding::Reset(m) => (quote!(Reset), quote!(#api::Mode::name(#m))),
@@ -192,7 +198,16 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         args.push(
             quote!(<#ty as #api::Param>::arg(#path,#trigger).bind(#api::Binding::#annotation)),
         );
-        invoke.push(quote!(<#ty as #api::Param>::get(frame,#index)?));
+        let key = match label {
+            Some(name) => quote::format_ident!("__ARG_{}_{}", index, name),
+            None => quote::format_ident!("__ARG_{}", index),
+        };
+        let index = u32::try_from(index).expect("argument count fits in u32");
+        constants.push(quote! {
+            #[allow(non_upper_case_globals)]
+            const #key: #api::ArgumentIndex = #api::ArgumentIndex::new(#index);
+        });
+        invoke.push(quote!(frame.get(#key)?));
     }
     let contract = match effect {
         Some(Effect::Unsupervised) => {
@@ -218,7 +233,10 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         }
         None => quote!(#api::ReactionReturn::outcome(#call).map(#api::OutputOutcome::from)),
     };
-    (signature, quote! {frame.validate(&[#(#args),*])?;#result})
+    (
+        signature,
+        quote! {#(#constants)* frame.validate(&[#(#args),*])?;#result},
+    )
 }
 /// Quote a resource path as a string literal for the generated signature.
 fn literal(path: &super::path::ResourcePath) -> TokenStream {

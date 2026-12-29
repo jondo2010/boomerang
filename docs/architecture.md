@@ -106,6 +106,47 @@ The [application layer](../boomerang_runtime/src/execution/application/mod.rs) s
   `Application` exposes control operations such as `step` and `stop`.
   The `Enclave` trait adds the operations that a coordinator needs for tag retirement and shutdown.
 
+## How a deployment dispatches a reaction
+
+In the [deployment example](../examples/deployment/src/components.rs), the scheduler selects `Sink::receive` when the input arrives.
+The live application looks up the method on the selected reactor instance.
+Both generated placements call the same generated adapter for `receive`.
+Moving the producer to another Federate changes how the input arrives. The receiving Enclave still dispatches the reaction locally.
+
+The scheduler issues a ticket with a `ReactionIndex` in the Enclave image.
+The binding selects the instance and callback. The way the application binds its target determines the call path.
+
+| Binding | How the binding selects the callback | How the callback receives inputs |
+| --- | --- | --- |
+| [Live hosted](../boomerang/src/hosted/execution.rs) | Setup binds each reaction to an instance and a `MethodIndex`. The worker calls `ReactorImplementation::invoke`. | Each worker lane reuses storage for a borrowed `Frame`. |
+| [Closed generated, authored target](../boomerang_codegen/src/render/portable/runner.rs) | `authored_schedule` emits a direct call to the method adapter for each reaction. | The portable dispatcher builds a `Frame` in fixed stack arrays. |
+| [Closed generated, explicit target](../tests/authoring/generated/tests/modal.rs) | `local_runner` and `local_runner_with_payloads` resolve names during target verification. Dispatch passes the stored `MethodIndex` to `ReactorImplementation::invoke`. | The same portable dispatcher supplies the frame to generated or handwritten implementations. |
+| [Generated deployment, authored target](../boomerang_codegen/src/render/portable/bindings/callbacks/authored.rs) | Generated code selects the method adapter directly. | `routed_invoke` wraps borrowed inputs in a `Frame` and forwards commands to the generated writer. |
+| [Generated deployment, explicit descriptor](../boomerang_codegen/src/render/portable/bindings/callbacks/mod.rs) | Generated code calls the exported callback symbol for the reaction. | The callback receives the runtime context, state, and typed arguments directly. |
+
+### Index domains and frame lifetime
+
+A `MethodIndex` identifies a position in one implementation's `Describe` signatures, including deadline handlers.
+Two instances can share a method index while their reactions have different image indices.
+An explicit target can also declare methods in a different order from the build host.
+The [target verifier](../boomerang/src/portable/mod.rs) records that mapping once, before initialization.
+
+An `ArgumentIndex` selects one parameter in the callback signature.
+For example, `Sink::receive` takes the value, tag, and stop capability in that order.
+The [reaction macro](../boomerang_macros/src/authoring/methods.rs) generates typed constants for these positions.
+The adapter checks the argument count, roles, and explicit paths before it borrows values.
+
+Live and closed generated execution share [frame preparation and command routing](../boomerang/src/binding.rs).
+The binding reads the scheduler's input tables and borrows payloads from the pool for one invocation.
+A bank occupies one argument slot. Absent members retain their positions.
+Output and action commands use the argument index and, for a bank, the member index to select a compiled destination.
+`Frame::finish` preserves the first command failure and any direct effect that the callback reported.
+
+Live setup reserves space for the largest frame on each lane and separate storage for parallel batches.
+Payload boxing, command buffer growth, and application code can still allocate.
+The [manual plan API](../boomerang/src/plan.rs) accepts named inputs and builds temporary tables for each call.
+Deployed schedulers bypass that API.
+
 ## One scheduler turn
 
 One [machine](../boomerang_runtime/src/sched/machine/mod.rs) owns the mutable scheduling state of each Enclave.

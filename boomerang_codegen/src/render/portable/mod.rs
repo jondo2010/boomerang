@@ -16,6 +16,11 @@ use proc_macro2::TokenStream;
 use quote::quote;
 use std::collections::BTreeMap;
 
+/// Match the inherent adapter emitted by the reactions macro, including raw identifiers.
+fn reaction_adapter(name: &str) -> proc_macro2::Ident {
+    quote::format_ident!("__boomerang_invoke_{}", name.trim_start_matches("r#"))
+}
+
 mod application;
 mod bindings;
 mod companion;

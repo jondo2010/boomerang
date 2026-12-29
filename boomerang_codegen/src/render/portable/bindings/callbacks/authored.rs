@@ -90,11 +90,11 @@ pub(super) fn call(
             quote!(#api::Slot { role: #api::Role::#role, path:#path, value:#value, members:&[] }),
         );
     }
-    let bytes = name.bytes();
+    let adapter = crate::render::portable::reaction_adapter(name);
     Ok(Some(quote! {{
         let writer = context.writer();
         #(#views)*
-        #api::portable::routed_invoke::<(#(#api::check::Byte<#bytes>,)*)>(state, tag, &[#(#slots),*], _reject, |command| match command {
+        #api::portable::routed_invoke(|frame| state.#adapter(frame), tag, &[#(#slots),*], _reject, |command| match command {
             #(#outputs)*
             #api::portable::RoutedCommand::Stop(delay) => writer.stop(runtime::sched::lifecycle::StopRequest::Graceful { delay:core::time::Duration::from_nanos(delay) }).map_err(|_| "stop command rejected"),
             _ => Err("invalid routed command"),

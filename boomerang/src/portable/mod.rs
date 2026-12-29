@@ -7,7 +7,7 @@
 
 use super::*;
 use boomerang_runtime::execution::setup::BindingRegistry;
-use boomerang_runtime_types::image::{ActionIndex, BindingKind, BindingSlotIndex, PortIndex};
+use boomerang_runtime_types::image::{BindingKind, BindingSlotIndex, PortIndex};
 mod dispatch;
 mod routed;
 #[doc(hidden)]
@@ -54,21 +54,8 @@ pub struct Method {
     /// Argument bindings in Rust signature order.
     pub parameters: &'static [Parameter],
 }
-/// One resolved callback argument and its access to compiled resources.
-pub struct Parameter {
-    /// Paths and port indices for members of an indexed port collection.
-    pub members: &'static [(&'static str, PortIndex)],
-    /// Operation that the callback can perform through this parameter.
-    pub role: Role,
-    /// Resolved resource path for this argument.
-    pub path: &'static str,
-    /// Port index for a scalar port binding.
-    pub port: Option<PortIndex>,
-    /// Action index for a timer or action binding.
-    pub timer: Option<ActionIndex>,
-    /// Whether the callback needs a present value for this argument.
-    pub required: bool,
-}
+/// Static parameter layout emitted by the portable runner.
+pub type Parameter = crate::binding::Parameter<'static, &'static [(&'static str, PortIndex)]>;
 
 /// Passes a named child configuration to the target for acceptance.
 type TakeChild<'a> = dyn FnMut(&str, &dyn Any) -> bool + 'a;
@@ -294,11 +281,14 @@ impl Schema {
         })
     }
 
-    /// Check the selected target's real resources and methods before construction.
+    /// Check the selected target's resources and methods before construction.
+    /// Pass each verified schema position and target method index to `bind`.
+    /// Discard all bindings if verification fails.
     pub fn verify<I: ReactorImplementation, V: PayloadSet>(
         &self,
         config: &<I::Declaration as Reactor>::Config,
         mut take: impl FnMut(&str, &dyn Any) -> bool,
+        mut bind: impl FnMut(usize, MethodIndex),
     ) -> ReactionResult {
         let mut check = Check {
             take: &mut take,
@@ -331,10 +321,11 @@ impl Schema {
             if rows.len() != self.methods.len() {
                 return Err("incompatible method count");
             }
-            for m in self.methods {
-                let row = rows
+            let rows = tinymap::TinyMapRef::from_slice(rows);
+            for (position, m) in self.methods.iter().enumerate() {
+                let (index, row) = rows
                     .iter()
-                    .find(|row| row.id == m.name)
+                    .find(|(_, row)| row.id == m.name)
                     .ok_or("missing method")?;
                 let handler = self.methods.iter().any(|body| {
                     matches!(body.deadline, Some((_, DeadlineMiss::Handler(id))) if id == m.name)
@@ -447,6 +438,7 @@ impl Schema {
                 if triggers.next().is_some() {
                     return Err("missing target trigger");
                 }
+                bind(position, index);
             }
             Ok(())
         })

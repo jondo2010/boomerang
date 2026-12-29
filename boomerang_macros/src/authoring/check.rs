@@ -86,11 +86,11 @@ pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
         && !r
             .params
             .iter()
-            .any(|(_, b)| matches!(b, Binding::Trigger(_)))
+            .any(|(_, b, _)| matches!(b, Binding::Trigger(_)))
     {
         let mut sources =
             quote_spanned!(r.id.span()=> (#api::check::Missing, #api::check::Missing));
-        for (ty, binding) in &r.params {
+        for (ty, binding, _) in &r.params {
             let source = match binding {
                 Binding::Read(_) => quote!(#api::check::One<#api::check::Read>),
                 _ => quote!(<<#ty as #api::Param>::Access as #api::check::Activation>::Source),
@@ -112,7 +112,7 @@ pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
         let key = deadline.limit.selector(api);
         checks.push(quote_spanned!(deadline.limit.span()=>#api::check::resource::<Self::Declaration,#api::check::Limit,#key,_,_>();));
     }
-    for (ty, b) in &r.params {
+    for (ty, b, _) in &r.params {
         let access = quote!(<#ty as #api::Param>::Access);
         let (path, kind) = match b {
             Binding::Infer => {

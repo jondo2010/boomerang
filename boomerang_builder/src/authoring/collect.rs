@@ -219,16 +219,12 @@ impl<K: ResourceKind> Collector<K> {
             })
             .collect();
         let mut methods = Vec::new();
-        for (index, row) in rows
-            .iter()
-            .enumerate()
-            .filter(|(_, row)| !handlers.contains(row.id))
-        {
+        let rows = tinymap::TinyMapRef::from_slice(rows);
+        for (index, row) in rows.iter().filter(|(_, row)| !handlers.contains(row.id)) {
             let mut primary = resolve::callback(owner, &fields, index, row, None, info)?;
             if let Some((_, DeadlineMiss::Handler(name))) = row.deadline {
                 let (handler_index, handler) = rows
                     .iter()
-                    .enumerate()
                     .find(|(_, h)| h.id == name)
                     .ok_or("missing handler")?;
                 primary.handler = Some(Box::new(resolve::callback(

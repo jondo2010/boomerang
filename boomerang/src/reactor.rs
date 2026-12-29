@@ -6,6 +6,7 @@
 //! Each call to [`ReactorImplementation::invoke`] borrows a [`Frame`] for that invocation only.
 
 use super::*;
+pub use boomerang_runtime_types::binding::MethodIndex;
 pub use boomerang_runtime_types::effects::{DirectOutcome, OutputOutcome};
 pub use boomerang_runtime_types::image::{DeadlineMiss, EffectContract};
 /// Static diagnostic returned by reactor configuration, initialization or execution.
@@ -106,27 +107,15 @@ pub trait Describe: Sized + 'static {
 /// Execute the reactions of a declaration against concrete instance state.
 /// The `reactions` attribute generates this implementation for annotated methods.
 pub trait ReactorImplementation: Describe {
-    /// Invoke by name for explicit callers and handwritten implementations.
-    fn invoke(&mut self, id: &str, frame: &Frame<'_>) -> InvocationResult;
-
-    /// Hosted plans retain the implementation-local position in Describe::describe.
-    /// Handwritten implementations can keep their original name-based entry point.
-    #[doc(hidden)]
-    fn invoke_index(&mut self, index: usize, frame: &Frame<'_>) -> InvocationResult {
-        Self::describe(|rows| {
-            let row = rows.get(index).ok_or("unknown callback")?;
-            self.invoke(row.id, frame)
-        })
-    }
+    /// Invoke the method at its position in this implementation's signature list.
+    fn invoke(&mut self, method: MethodIndex, frame: &Frame<'_>) -> InvocationResult;
 }
 
-/// Static entry point for a reaction identified by its Rust method name.
-/// The key exists only in the type system. Target declaration order is irrelevant.
-#[doc(hidden)]
-pub trait InvokeReaction<Key>: ReactorImplementation {
-    /// Invoke the reaction selected by the generated method key.
-    fn invoke_reaction(&mut self, frame: &Frame<'_>) -> InvocationResult;
-}
+tinymap::key_type!(
+    /// Position of a parameter in one reaction signature.
+    pub ArgumentIndex
+);
+
 /// Access that one reaction parameter requests from its invocation frame.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
@@ -176,6 +165,7 @@ pub struct Arg {
     pub required: bool,
 }
 /// Description of a reaction before the builder resolves its resource paths.
+#[derive(Clone)]
 pub struct Signature<'a> {
     /// Declared priority for ordering reactions.
     pub priority: i32,
@@ -204,7 +194,7 @@ pub trait Param<'a>: Sized {
     /// Describe the access requirements at the supplied path before resolution.
     fn arg(path: &'static str, trigger: bool) -> Arg;
     /// Borrow the argument at `index` from the validated frame for this invocation.
-    fn get(f: &'a Frame<'a>, index: usize) -> Result<Self, Error>;
+    fn get(f: &'a Frame<'a>, index: ArgumentIndex) -> Result<Self, Error>;
 }
 /// One member of an indexed callback argument.
 pub struct Member<'a> {
@@ -224,33 +214,80 @@ pub struct Slot<'a> {
     /// Current scalar value, if the slot supplies one.
     pub value: Option<&'a dyn Any>,
 }
+/// A writable argument and the path used by named command sinks.
+#[derive(Clone, Copy)]
+pub struct Destination<'a> {
+    /// Position in the verified method signature.
+    pub argument: ArgumentIndex,
+    /// Selected bank member, or None for a scalar.
+    pub member: Option<usize>,
+    /// Resolved resource name for manual and routed callbacks.
+    pub path: &'a str,
+}
+
 /// Receive commands from a reaction.
 /// A rejected scheduling request must leave the original value in its publication slot.
 pub trait Sink {
     /// Schedule a value at `path` with an additional delay in nanoseconds.
-    fn schedule(&self, path: &str, delay: u64, value: &mut dyn Publication) -> ReactionResult {
-        self.command(Role::Schedule, path, delay, value.option())
+    fn schedule(
+        &self,
+        target: Destination<'_>,
+        delay: u64,
+        value: &mut dyn Publication,
+    ) -> ReactionResult {
+        self.command(Role::Schedule, target.path, delay, value.option())
     }
     /// Submit a control or scheduling command. The default adapter rejects unsupported commands.
     fn command(&self, _: Role, _: &str, _: u64, _: &mut dyn Any) -> ReactionResult {
         Err("unsupported command")
     }
     /// Submit an output value to the port at `path`.
-    fn publish(&self, path: &str, value: &mut dyn Publication) -> ReactionResult;
+    fn publish(&self, target: Destination<'_>, value: &mut dyn Publication) -> ReactionResult;
 }
 /// Inputs, capabilities and command destination for one callback.
 /// The frame retains the first command failure until the adapter finishes the callback.
 pub struct Frame<'a> {
     /// Arguments in callback signature order.
-    pub(crate) slots: &'a [Slot<'a>],
+    pub(crate) slots: tinymap::TinyMapRef<'a, ArgumentIndex, Slot<'a>>,
     /// Logical tag and optional execution capabilities.
     pub(crate) info: Info,
     /// Retains command errors until the callback finishes.
-    pub(crate) failure: core::cell::Cell<Option<Error>>,
+    failure: core::cell::Cell<Option<Error>>,
     /// Routes commands to the execution adapter.
     pub(crate) sink: &'a dyn Sink,
 }
-impl Frame<'_> {
+impl<'a> Frame<'a> {
+    /// Borrow a complete argument layout for exactly one callback.
+    #[cfg(any(feature = "builder", feature = "portable"))]
+    #[inline]
+    pub(crate) fn new(
+        slots: tinymap::TinyMapRef<'a, ArgumentIndex, Slot<'a>>,
+        info: Info,
+        sink: &'a dyn Sink,
+    ) -> Self {
+        Self {
+            slots,
+            info,
+            sink,
+            failure: Default::default(),
+        }
+    }
+
+    /// Borrow a parameter from a validated callback frame.
+    #[inline(always)]
+    pub fn get<P: Param<'a>>(&'a self, index: ArgumentIndex) -> Result<P, Error> {
+        P::get(self, index)
+    }
+
+    /// Select a scalar command destination without looking up its path.
+    pub(crate) fn destination(&self, argument: ArgumentIndex) -> Destination<'a> {
+        Destination {
+            argument,
+            member: None,
+            path: self.slots[argument].path,
+        }
+    }
+
     /// Saves the first command failure and returns the current result.
     pub fn retain(&self, result: ReactionResult) -> ReactionResult {
         if self.failure.get().is_none() {
@@ -259,6 +296,7 @@ impl Frame<'_> {
         result
     }
     /// Gives the first command failure priority over the callback result.
+    #[cfg(any(feature = "builder", feature = "portable"))]
     pub(crate) fn finish(&self, result: InvocationResult) -> (OutputOutcome, ReactionResult) {
         let report = result.unwrap_or(OutputOutcome::NotReported);
         (report, self.failure.get().map_or(result.map(|_| ()), Err))
@@ -270,7 +308,7 @@ impl Frame<'_> {
         if self.slots.len() != expected.len() {
             return Err("incorrect callback argument count");
         }
-        for (arg, slot) in expected.iter().zip(self.slots) {
+        for (arg, slot) in expected.iter().zip(self.slots.values()) {
             if arg.role == Role::Invalid
                 || arg.role != slot.role
                 || (!arg.path.is_empty() && arg.path != slot.path)
@@ -295,7 +333,7 @@ impl<'a, T: 'static> Param<'a> for &'a T {
             payload: TypeId::of::<T>(),
         }
     }
-    fn get(f: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(f: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         f.slots[i]
             .value
             .and_then(|v| v.downcast_ref())
@@ -307,7 +345,7 @@ pub struct Out<'a, T> {
     /// Borrows the current invocation and its command sink.
     frame: &'a Frame<'a>,
     /// Selects the slot that supplies the output path.
-    i: usize,
+    i: ArgumentIndex,
     /// Constrains values to the declared output type.
     marker: PhantomData<T>,
 }
@@ -324,7 +362,7 @@ impl<T: crate::payload::Transfer> Out<'_, T> {
         self.frame.retain(
             self.frame
                 .sink
-                .publish(self.frame.slots[self.i].path, &mut Some(value)),
+                .publish(self.frame.destination(self.i), &mut Some(value)),
         )
     }
 }
@@ -342,7 +380,7 @@ impl<'a, T: 'static> Param<'a> for Out<'a, T> {
             payload: TypeId::of::<T>(),
         }
     }
-    fn get(frame: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(frame: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         Ok(Self {
             frame,
             i,

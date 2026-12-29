@@ -1,13 +1,14 @@
 //! Match reaction parameters to declared resources.
 
 use super::*;
+use boomerang_runtime_types::binding::MethodIndex;
 use core::any::TypeId;
 
 /// Resolve one callback signature against available resources and any parent reaction.
 pub(super) fn callback<R: ParameterRole>(
     owner: TypeId,
     fields: &[Field<R::Kind>],
-    index: usize,
+    index: MethodIndex,
     s: &Signature<'_, R>,
     parent: Option<&Method<R>>,
     info: Availability,

@@ -1,6 +1,6 @@
 //! Resource declarations and the bindings that the host resolves for one reactor.
 
-use boomerang_runtime_types::image::DeadlineMiss;
+use boomerang_runtime_types::{binding::MethodIndex, image::DeadlineMiss};
 use core::any::TypeId;
 
 /// Resource properties that affect scheduling. All durations use nanoseconds.
@@ -164,7 +164,7 @@ pub struct Method<R> {
     /// Local dispatch guard for the callback owner. Never serialize this Rust type ID.
     pub(super) owner: TypeId,
     /// Local signature position before handler grouping.
-    pub(super) index: usize,
+    pub(super) index: MethodIndex,
     /// Presence requirements in parameter order.
     pub(super) required: Vec<bool>,
     /// Authored method identifier for diagnostics and dispatch.
@@ -190,7 +190,7 @@ pub struct Method<R> {
 }
 impl<R> Method<R> {
     /// Position in the local signature list before deadline handlers are grouped.
-    pub fn index(&self) -> usize {
+    pub fn index(&self) -> MethodIndex {
         self.index
     }
     /// Return the process-local type ID of the implementation that owns this callback.

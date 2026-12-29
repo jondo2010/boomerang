@@ -6,6 +6,7 @@ It deploys one artifact after a push to `main`.
 ## Build locally
 
 Use Rust, Python 3.9 or later and mdBook 0.5.
+Install [Zola 0.23.6](https://github.com/getzola/zola/releases/tag/v0.23.6) on your PATH.
 Install the diagram tools once.
 
 ```sh
@@ -26,13 +27,30 @@ Open [the homepage](http://127.0.0.1:8000/).
 Check [the book](http://127.0.0.1:8000/book/) and its search field.
 The build replaces the generated `target/pages/` directory each time.
 
+## Preview just the homepage
+
+After the first full build, run these commands from the repository root.
+
+```sh
+cd website
+zola serve --extra-watch-path examples
+```
+
+Open [the Zola preview](http://127.0.0.1:1111/).
+Zola reloads the page when you edit the templates, content or Sass.
+Rerun the full build after changes to Lini sources.
+Use the full site on port 8000 to check book links and redirects.
+
 ## Edit the page
 
-- Edit `index.html` and `orbit.css` for content and layout.
-- Edit `motor.rs` for the Rust listing. The build escapes and highlights the source.
-- Edit the homepage diagrams under `diagrams/`. The build compiles each Lini file to a static SVG.
+- Edit `content/_index.md` for the introduction and deployment examples.
+- Edit `templates/index.html` for the homepage layout and remaining sections.
+- Edit `templates/base.html` for shared navigation and `sass/orbit.scss` for styling.
+- Use the diagram component from `templates/figures.html` to supply an image name and alternative text.
+- Edit `examples/motor.rs` for the Rust listing. Zola loads the file and highlights its Rust syntax.
+- Edit the homepage diagrams under `diagrams/`. The build generates SVGs in `static/diagrams/`.
 - Use `lini --check --strict website/diagrams/timeline.lini` to check a single diagram.
-- Keep the boomerang logo in `boomerang.svg`.
+- Keep the boomerang logo in `static/boomerang.svg`.
 - The book uses its own Lini fences. Its quickstart illustrates a different application.
 
 Inspect the diagrams at phone and desktop widths. Check the speed reading at the 251 ms tick in both the timeline and federation diagram.

@@ -78,7 +78,7 @@ pre { padding: 20px; margin: 0; }
 .speed { color: #126560; }
 .tick { color: var(--orbit); }
 .torque { color: #a5451a; }
-.kw { color: #7345a2; }
+.giallo-l { display: inline-block; min-height: 1lh; width: 100%; }
 
 #deployment { border-top: 1px solid var(--rule); }
 .targets { grid-template-columns: repeat(3, 1fr); gap: 30px 3%; margin-top: 40px; text-align: left; }

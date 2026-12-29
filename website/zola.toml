@@ -1,0 +1,7 @@
+base_url = "https://boom.erang.rs"
+title = "Boomerang · Deterministic reactive programming in Rust"
+description = "Build deterministic robotics and embedded systems in Rust. Combine periodic control loops and asynchronous events across processors and networked devices."
+compile_sass = true
+
+[markdown.highlighting]
+theme = "github-light"

@@ -27,6 +27,14 @@ jobs:
           tool: mdbook
       - run: cargo install mdbook-lini --version 0.5.7 --locked
       - run: cargo install lini --version 1.2.0 --locked
+      - name: Install Zola
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL --retry 3 https://github.com/getzola/zola/releases/download/v0.23.6/zola-v0.23.6-x86_64-unknown-linux-gnu.tar.gz -o zola.tar.gz
+          echo "8f5132b3522412d04e395e0b25f6d68613ad272a873e54a2b3ebf664873024a4  zola.tar.gz" | sha256sum --check
+          mkdir zola-bin
+          tar -xzf zola.tar.gz -C zola-bin zola
+          echo "$RUNNER_TEMP/zola-bin" >> "$GITHUB_PATH"
       - run: mdbook build book
       - run: mdbook test book
       - run: python3 website/build.py

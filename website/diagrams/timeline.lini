@@ -1,4 +1,5 @@
 {
+  fill: none;
   --ink: #192554;
   --orbit: #4649d3;
   --mist: #ebeefe;

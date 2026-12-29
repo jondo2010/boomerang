@@ -4,5 +4,7 @@ language = "en"
 src = "src"
 title = "Boomerang Documentation"
 
+[preprocessor.lini]
+
 [output.html.redirect]
 "/replay.html" = "diagnostics.html"

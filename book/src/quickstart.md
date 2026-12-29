@@ -4,6 +4,13 @@ In this chapter you will connect a periodic source to a receiver.
 The source owns a counter. The receiver decides when to stop.
 Neither reactor needs a reference to the other.
 
+```lini
+{ gap: 96 }
+|box#source| "source.output" { fill: --teal-wash; stroke: --teal-deep }
+|box#sink| "sink.input" { fill: --sky-wash; stroke: --sky-deep }
+source -> sink "u32"
+```
+
 ## Run the application
 
 From the repository root, run the live example.

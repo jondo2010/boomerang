@@ -5,7 +5,26 @@ The [composite reactor contract](composite-reactors.md) defines endpoint identit
 Use the [central RTI protocol](federated-protocol.md) when you change the codec, transport or grant algorithm.
 
 For application development, start with the [book](../book/src/SUMMARY.md) or the [runnable examples](../boomerang/examples/README.md).
-Run `mdbook serve book` from the repository root to read the book with its Rust listings.
+
+## Preview the book
+
+Install mdBook and the [Lini preprocessor](https://github.com/monfa-red/mdbook-lini).
+
+```sh
+cargo install mdbook --locked
+cargo install mdbook-lini --version 0.5.7 --locked
+```
+
+Run `mdbook serve book` from the repository root.
+Write [Lini](https://lini.rs/docs/) directly in a Markdown code block with the `lini` language tag.
+The preprocessor converts each diagram to inline SVG during the build.
+See the [quickstart](../book/src/quickstart.md) for a working example.
+
+````markdown
+```lini
+source -> sink "u32"
+```
+````
 
 ## Planned work
 

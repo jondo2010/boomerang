@@ -3,6 +3,43 @@
 Suppose the receiver in [the microsteps example](logical-time.md) processes two values at offset zero.
 How can you tell whether the scheduler ran it twice or both inputs arrived together?
 
+## Inspect the reactor graph
+
+The runner writes a self-contained [Lini](https://lini.rs/) file before it starts the application.
+Install the Lini CLI to render the file as an SVG.
+
+```sh
+cargo install lini --version 1.2.0 --locked
+cargo run -p boomerang --example hierarchy -- --fast-forward --reaction-graph hierarchy.lini
+lini --strict --static hierarchy.lini -o hierarchy.svg
+```
+
+Triangles mark ports. Hollow triangles mark multiports.
+Numbered chevrons show declaration order within a reactor.
+Solid lines connect ports. Dashed lines show triggers and effects. Dotted lines show reads without a trigger.
+A stack represents a bank of equivalent reactors.
+
+Choose a layout with `--reaction-graph-layout`.
+
+| Layout | Output |
+| --- | --- |
+| `auto` (default) | Nested frames for small graphs and separate panels for feedback between several roots |
+| `expanded` | One nested diagram with the connections in place |
+| `panels` | One diagram with separate wiring and reaction panels |
+| `split` | A wiring overview and separate files for reactor details, including their modes |
+
+For example, inspect the vision tracker's feedback paths without opening a camera.
+
+```sh
+cargo run -p vision-tracker -- --synthetic --timeout 200ms \
+    --reaction-graph vision.lini --reaction-graph-layout split
+lini --strict --static vision.lini -o vision.svg
+```
+
+The overview lists the aliases for the detail files.
+For example, alias `r1` identifies `vision.r1.lini`.
+Repeated event symbols refer to the same event within a reactor.
+
 ## Follow a reaction
 
 Run the example with reaction tracing. Redirect diagnostics to a separate file.

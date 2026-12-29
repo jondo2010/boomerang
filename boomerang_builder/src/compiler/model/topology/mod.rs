@@ -565,10 +565,18 @@ impl ApplicationTopology {
         debug::reactor_graph(self)
     }
 
-    /// Render all roots, containment, port banks, reaction relations and connections.
-    /// Numeric aliases keep authored names out of the diagram syntax.
-    pub fn create_plantuml_graph(&self) -> String {
-        diagram::render(self)
+    /// Render the reactor hierarchy and its connections as a standalone Lini diagram.
+    /// The output embeds the stylesheet. Rendering an SVG requires the Lini CLI.
+    pub fn create_lini_graph(&self) -> String {
+        self.lini_diagram(crate::compiler::LiniLayout::Auto).main
+    }
+
+    /// Select a static layout and return the corresponding Lini documents.
+    pub fn lini_diagram(
+        &self,
+        layout: crate::compiler::LiniLayout,
+    ) -> crate::compiler::LiniDiagram {
+        diagram::render(self, layout)
     }
 
     /// Expand Enclave choices using the placement groups of their reactors.

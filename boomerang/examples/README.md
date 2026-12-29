@@ -7,7 +7,7 @@ cargo run -p boomerang --example hello_world
 cargo run -p boomerang --example hello -- --help
 cargo run -p boomerang --example hello -- --fast-forward --timeout 1500ms --trace
 cargo run -p boomerang --example hello -- --fast-forward --timeout 1500ms --bounded-trace=128 2>hello.jsonl
-cargo run -p boomerang --example gain -- --reaction-graph gain.puml --print-debug-info
+cargo run -p boomerang --example gain -- --reaction-graph gain.lini --print-debug-info
 ```
 
 [Hello](hello.rs) runs three instances of the same reactor.
@@ -41,7 +41,7 @@ Keep native pacing for physical inputs and external effects. Use `--fast-forward
 - `--bounded-trace` retains the newest 64 records. Use `--bounded-trace=256` to select another capacity.
   The runner writes JSON Lines to stderr at shutdown. Check the last line for capture losses.
   Select only one trace mode. Omit both flags to leave tracing off.
-- `--reaction-graph` writes a PlantUML file under `target/boomerang/diagrams`. Supply a path to select another file.
+- `--reaction-graph` writes a Lini file under `target/boomerang/diagrams`. Supply a path to select another file. See the [diagram layouts](../../book/src/diagnostics.md#inspect-the-reactor-graph).
 - `--print-debug-info` shows pacing, timeout, topology counts and callback capacity.
   Each section lists up to six timers, reactions or connections. The last line reports any omitted entries.
   Reactions appear in dispatch rank order. The level indicates dependencies. Use `--trace` to see which reactions actually run.

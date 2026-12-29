@@ -25,6 +25,7 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: mdbook
+      - run: cargo install mdbook-lini --version 0.5.7 --locked
       - run: mdbook build book
       - run: mdbook test book
       - uses: actions/configure-pages@v6

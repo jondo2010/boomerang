@@ -115,10 +115,10 @@ fn render_schedule(
         pub fn config()->Config{Config{#(#defaults),*}}
         impl portable::Target for States{
             fn method(id:ReactionIndex)->Option<&'static portable::Method>{
-                match id.as_u32(){#(#methods,)*_=>None}
+                match id {#(#methods,)*_=>None}
             }
             fn invoke(&mut self,id:ReactionIndex,frame:&api::Frame<'_>)->api::InvocationResult{
-                match id.as_u32(){#(#invoke,)*_=>Err("unknown callback")}
+                match id {#(#invoke,)*_=>Err("unknown callback")}
             }
         }
         /// Admission storage for one run. The runner lends it to the application after schedule validation.
@@ -266,7 +266,7 @@ fn project(
         if let Some(callback) = image.authored_callback(key) {
             positions.insert(
                 (callback.component, callback.position),
-                (key.as_u32(), callback.arguments),
+                (key, callback.arguments),
             );
         }
     }
@@ -443,7 +443,20 @@ fn project(
         } else {
             quote!(|name,value|match name{#(#capture,)* _=>false})
         };
-        verify.push(quote!(layout.verify::<#ty>(&#schema,&#config,#take_child)?;));
+        // Explicit targets can declare their methods in a different order.
+        // Only these targets need a schema-to-implementation table after verification.
+        let bound = format_ident!("methods_{index}");
+        if matches!(schedule, Schedule::Explicit) {
+            let count = decl.reactions.len();
+            states.push(quote!(#bound: [api::MethodIndex; #count]));
+            initialize.push(quote!(#bound));
+            verify.push(quote! {
+                let mut #bound = [api::MethodIndex::default(); #count];
+                layout.verify::<#ty>(&#schema, &#config, #take_child, |i, method| #bound[i] = method)?;
+            });
+        } else {
+            verify.push(quote!(layout.verify::<#ty>(&#schema, &#config, #take_child, |_, _| {})?;));
+        }
         let mut rows = Vec::new();
         for (i, m) in decl.reactions.iter().enumerate() {
             let id = &m.name;
@@ -452,9 +465,10 @@ fn project(
                 .remove(&(instance, i))
                 .context("unresolved callback")?;
             let mut parameters = Vec::new();
-            let mut bindings = m.bind_arguments(ports)?.into_iter();
+            let bindings = m.bind_arguments(ports)?;
+            let mut member_count = 0;
             max_args = max_args.max(bindings.len());
-            while let Some(binding) = bindings.next() {
+            for binding in bindings {
                 let required = matches!(
                     binding,
                     ArgumentBinding::Read(_, _, true) | ArgumentBinding::ActionRead(_, _, true)
@@ -492,24 +506,17 @@ fn project(
                         };
                         (role, path, quote!(None))
                     }
-                    ArgumentBinding::Aggregate(path, width) => {
-                        let mut members = Vec::new();
-                        let mut role = quote!(Read);
-                        for member in bindings.by_ref().take(width as usize) {
-                            let (name, index) = match member {
-                                ArgumentBinding::Read(name, p, _) => (name, p.as_u32()),
-                                ArgumentBinding::Write(name, p) => {
-                                    role = quote!(Write);
-                                    (name, p.as_u32())
-                                }
-                                _ => anyhow::bail!("invalid aggregate {path}"),
-                            };
-                            members.push(quote!((#name,PortIndex::new(#index))));
-                        }
-                        ensure!(
-                            members.len() == width as usize,
-                            "incomplete aggregate {path}"
-                        );
+                    ArgumentBinding::Bank {
+                        path,
+                        write,
+                        members,
+                    } => {
+                        member_count += members.len();
+                        let role = if write { quote!(Write) } else { quote!(Read) };
+                        let members = members.into_iter().map(|(name, port)| {
+                            let port = indices::port(port);
+                            quote!((#name, #port))
+                        });
                         parameters.push(quote!(portable::Parameter{role:api::Role::#role,path:#path,port:None,timer:None,required:false,members:&[#(#members),*]}));
                         continue;
                     }
@@ -519,6 +526,7 @@ fn project(
                 parameters.push(quote!(portable::Parameter{role:api::Role::#role,path:#path,port:#port,timer:#timer,required:#required,members:&[]}));
             }
 
+            max_args = max_args.max(member_count);
             let triggers = m.triggers.iter().map(|t| match t {
                 ReactionTrigger::Reset => "reset",
                 ReactionTrigger::Startup => "startup",
@@ -542,20 +550,23 @@ fn project(
                 None => quote!(None),
             };
             rows.push(quote!(portable::Method{effect:#effect,deadline:#deadline,mode:#mode,name:#id,priority:#priority,mutable:#mutable,triggers:&[#(#triggers),*],parameters:&[#(#parameters),*]}));
-            methods.push(quote!(#reaction=>Some(&#schema.methods[#i])));
+            let reaction = indices::reaction(reaction);
+            let position = format_ident!("{schema}_METHOD_{i}");
             match schedule {
                 Schedule::Explicit => invoke.push(quote!(
-                    #reaction => api::ReactorImplementation::invoke(&mut self.#state, #id, frame)
+                    #reaction => api::ReactorImplementation::invoke(&mut self.#state, self.#bound[#position], frame)
                 )),
                 Schedule::Authored => {
-                    let bytes = id.bytes();
+                    let adapter = super::reaction_adapter(id);
                     invoke.push(quote!(
-                        #reaction => api::InvokeReaction::<(#(api::check::Byte<#bytes>,)*)>::invoke_reaction(&mut self.#state, frame)
+                        #reaction => self.#state.#adapter(frame)
                     ));
                 }
-                // Routed schedules use the callback bridge and only need the schema here.
-                Schedule::Deployment => {}
+                // Routed schedules use the callback bridge and only need the schema.
+                Schedule::Deployment => continue,
             }
+            schemas.push(quote!(const #position: usize = #i;));
+            methods.push(quote!(#reaction=>Some(&#schema.methods[#position])));
         }
         schemas.push(quote!(static #schema:portable::Schema=portable::Schema{children:&[#(#children),*],fields:&[#(#fields),*],methods:&[#(#rows),*]};));
     }

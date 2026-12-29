@@ -1,6 +1,11 @@
 //! Descriptor identity shared by compiler and target payloads.
 //! Hashing stays in host tooling. Const comparisons require no allocator.
 
+tinymap::key_type!(
+    /// Position in one implementation's signature list before deadline handlers are grouped.
+    pub MethodIndex
+);
+
 /// Macro ABI for the component descriptor and its payload.
 pub const COMPONENT_DESCRIPTOR_MACRO_ABI: u32 = 0;
 

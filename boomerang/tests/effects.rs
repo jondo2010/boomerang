@@ -57,7 +57,7 @@ mod initialization {
         }
     }
     impl ReactorImplementation for Driver {
-        fn invoke(&mut self, _: &str, _: &Frame<'_>) -> InvocationResult {
+        fn invoke(&mut self, _: boomerang::MethodIndex, _: &Frame<'_>) -> InvocationResult {
             Ok(DirectOutcome::Committed.into())
         }
     }
@@ -231,8 +231,8 @@ mod outcomes {
         }
     }
     impl<const DECLARED: bool> ReactorImplementation for Bound<DECLARED> {
-        fn invoke(&mut self, id: &str, _: &Frame<'_>) -> InvocationResult {
-            assert_eq!(id, "apply");
+        fn invoke(&mut self, id: boomerang::MethodIndex, _: &Frame<'_>) -> InvocationResult {
+            assert_eq!(id, boomerang::MethodIndex::new(0));
             let (calls, output) = &self.0;
             calls.lock().unwrap().push("apply");
             Ok(*output)

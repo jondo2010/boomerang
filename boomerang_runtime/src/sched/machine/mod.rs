@@ -325,6 +325,32 @@ enum Phase<'i> {
     /// Release one port value after current-tag work completes.
     CleanPorts(#[doc = "Remaining current-tag port values."] Keys<PortIndex>),
 }
+/// Read-only callback inputs. Payload ownership stays with the machine.
+#[derive(Clone, Copy)]
+pub struct CallbackInputs<'a> {
+    /// Action payloads and their delivery tags.
+    actions: tinymap::TinyMapRef<'a, ActionIndex, super::work::ActionState>,
+    /// Current port payloads.
+    ports: tinymap::TinyMapRef<'a, PortIndex, super::work::PortState>,
+}
+
+impl<'a> CallbackInputs<'a> {
+    /// Borrows current-tag action values for the payload binding.
+    pub fn action_present(&self, action: ActionIndex, tag: Tag) -> bool {
+        self.actions
+            .get(action)
+            .is_some_and(|state| state.present_at == Some(tag))
+    }
+    /// Borrow the current concrete payload identity for a standard action.
+    pub fn action_value(&self, action: ActionIndex) -> Option<&'a PayloadHandle> {
+        self.actions.get(action).and_then(|s| s.value.as_ref())
+    }
+    /// Borrows a current-tag port value for the payload binding.
+    pub fn port_value(&self, port: PortIndex) -> Option<&'a PayloadHandle> {
+        self.ports.get(port).and_then(|s| s.value.as_ref())
+    }
+}
+
 /// The canonical owner of one Enclave's scheduler resources and continuation state.
 ///
 /// The checked image supplies topology and policy, `S` supplies concrete state storage, and `E` selects effect accounting.
@@ -882,26 +908,26 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     pub fn last_executed_tag(&self) -> Option<Tag> {
         self.last_executed
     }
-    /// Borrows current-tag action values for the payload binding.
+    /// Borrow only the input tables so parallel callbacks need no access to the scheduler.
+    #[inline]
+    pub fn callback_inputs(&self) -> CallbackInputs<'_> {
+        CallbackInputs {
+            actions: self.storage.action_values(),
+            ports: self.storage.port_values(),
+        }
+    }
+
+    /// Check whether the action fired at this tag.
     pub fn action_present(&self, action: ActionIndex, tag: Tag) -> bool {
-        self.storage
-            .action_values()
-            .get(action)
-            .is_some_and(|state| state.present_at == Some(tag))
+        self.callback_inputs().action_present(action, tag)
     }
-    /// Borrow the current concrete payload identity for a standard action.
+    /// Borrow the payload identity for a standard action.
     pub fn action_value(&self, action: ActionIndex) -> Option<&PayloadHandle> {
-        self.storage
-            .action_values()
-            .get(action)
-            .and_then(|s| s.value.as_ref())
+        self.callback_inputs().action_value(action)
     }
-    /// Borrows a current-tag port value for the payload binding.
+    /// Borrow the current port payload identity.
     pub fn port_value(&self, port: PortIndex) -> Option<&PayloadHandle> {
-        self.storage
-            .port_values()
-            .get(port)
-            .and_then(|s| s.value.as_ref())
+        self.callback_inputs().port_value(port)
     }
     /// Capture an immutable identity for native input and worker events.
     #[inline]

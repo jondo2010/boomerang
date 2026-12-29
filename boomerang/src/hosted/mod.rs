@@ -38,28 +38,16 @@ fn check_requirements<I: Initialize>(
 
 /// Erases reactor types for dispatch across heterogeneous instances.
 trait InstanceState {
-    /// Invokes a method with the current values and command sink.
-    fn call(
-        &mut self,
-        method: &plan::Method,
-        values: &[(&str, &dyn Any)],
-        sink: &dyn Sink,
-        info: Info,
-    ) -> Result<(OutputOutcome, ReactionResult), Error>;
+    /// Invoke the implementation-local method selected when the call was bound.
+    fn call(&mut self, method: MethodIndex, frame: &Frame<'_>) -> InvocationResult;
     /// Transfers ownership of the concrete state for downcasting.
     fn into_state(self: Box<Self>) -> Box<dyn Any>;
     /// Borrows the concrete state for inspection.
     fn state(&self) -> &dyn Any;
 }
 impl<I: ReactorImplementation> InstanceState for I {
-    fn call(
-        &mut self,
-        method: &plan::Method,
-        values: &[(&str, &dyn Any)],
-        sink: &dyn Sink,
-        info: Info,
-    ) -> Result<(OutputOutcome, ReactionResult), Error> {
-        plan::invoke_bound(method, self, values, sink, info)
+    fn call(&mut self, method: MethodIndex, frame: &Frame<'_>) -> InvocationResult {
+        self.invoke(method, frame)
     }
     fn into_state(self: Box<Self>) -> Box<dyn Any> {
         self

@@ -109,14 +109,16 @@ impl<V: PayloadSet> Layout<V> {
     {
         Layout::selected()
     }
-    /// Check the configured resources against the schema with this layout's payload set.
+    /// Check the configured resources with this layout's payload set.
+    /// Forward the schema-to-target method mapping to `bind` during verification.
     pub fn verify<I: ReactorImplementation>(
         &self,
         schema: &Schema,
         config: &<I::Declaration as Reactor>::Config,
         take: impl FnMut(&str, &dyn Any) -> bool,
+        bind: impl FnMut(usize, MethodIndex),
     ) -> ReactionResult {
-        schema.verify::<I, V>(config, take)
+        schema.verify::<I, V>(config, take, bind)
     }
     /// Bind the completed layout to the supplied states and execution epoch.
     pub fn dispatch<T, const A: usize, const C: usize, const P: usize>(

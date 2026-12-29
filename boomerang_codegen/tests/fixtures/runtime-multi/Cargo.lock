@@ -71,6 +71,7 @@ dependencies = [
  "boomerang_builder",
  "boomerang_macros",
  "boomerang_runtime_types",
+ "boomerang_tinymap",
  "document-features",
  "thiserror",
 ]

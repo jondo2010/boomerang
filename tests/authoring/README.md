@@ -368,7 +368,11 @@ cargo test -p boomerang_codegen --test isolation --test runtime
 ```
 
 The allocation test covers runtime steady operations. The Arm symbol check covers the linked application.
-The live adapter still allocates memory.
+Live and portable dispatch share argument projection and indexed command routing.
+Live setup reserves frame storage for each worker and batch storage for parallel calls.
+Portable execution uses fixed stack arrays.
+The manual `InvokeMethod::call` adapter builds a temporary argument table from named inputs.
+Live payload boxing, command growth and user callbacks can still allocate.
 
 ## Production limits
 

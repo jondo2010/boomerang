@@ -193,7 +193,7 @@ impl<'a> Param<'a> for Presence {
             ..Out::<()>::arg(path, trigger)
         }
     }
-    fn get(frame: &'a Frame<'a>, i: usize) -> Result<Self, Error> {
+    fn get(frame: &'a Frame<'a>, i: ArgumentIndex) -> Result<Self, Error> {
         frame.slots[i]
             .value
             .and_then(|v| v.downcast_ref::<bool>())

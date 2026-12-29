@@ -5,7 +5,7 @@
 //! After termination, [`Run`] retains the reactor states and the identity needed to validate instance handles.
 
 use super::*;
-use crate::binding::{BoundCommands, Destinations};
+use crate::binding::{BoundCommands, FrameStorage, Parameter};
 use boomerang_hosted::{CommandRows, LocalStorage, PayloadRows, PreparedLocal, RunOutcome};
 use boomerang_runtime::execution::context::materialize_commands;
 use boomerang_runtime::{
@@ -17,6 +17,8 @@ use boomerang_runtime::{
     sched::{effects::*, machine::*},
     storage::{scheduler::*, BatchSlot, PayloadHandle, PayloadPool},
 };
+use bumpalo::{collections::Vec as BumpVec, Bump};
+use tinymap::{HeapSealedTinyMap, HeapTinyMapBuilder, TinyMap};
 
 /// Maps runtime binding slots to validated symbol categories.
 struct Registry(Vec<BindingKind>);
@@ -26,22 +28,19 @@ impl BindingRegistry for Registry {
     }
 }
 /// Binds a callback to its state and resource indices.
-struct Call {
+struct Call<'a> {
     /// Index of the owning reactor state.
     instance: usize,
-    /// Executable reaction or handler from the configured plan.
-    method: plan::Method,
-    /// Port paths and indices for input lookup.
-    reads: Vec<(String, PortIndex)>,
-    /// Action destinations by writable path.
-    schedules: BTreeMap<String, ActionIndex>,
-    /// Action paths and indices for payload lookup.
-    actions: Vec<(String, ActionIndex)>,
-    /// Timer paths and indices for presence checks.
-    timers: Vec<(String, ActionIndex)>,
-    /// Output destinations by writable path.
-    writes: BTreeMap<String, PortIndex>,
+    /// Position in the verified implementation.
+    method: MethodIndex,
+    /// Whether this callback declares a direct effect.
+    effect: bool,
+    /// Dense argument layout borrowed from the compiled image.
+    parameters: HeapSealedTinyMap<ArgumentIndex, Parameter<'a, Vec<(&'a str, PortIndex)>>>,
+    /// Total number of bank members across this signature.
+    members: usize,
 }
+
 /// Owns the hosted bindings and reusable storage for one run.
 struct Execution<'a, V> {
     /// Returns the original reaction error to the runner.
@@ -50,12 +49,14 @@ struct Execution<'a, V> {
     overwrote_present_output: bool,
     /// Executes independent callbacks within a batch.
     workers: boomerang_hosted::ParallelWorkers,
+    /// Batch-local borrows of reactor states and worker jobs.
+    batch: Bump,
     /// Private staging space for concurrent callbacks.
     lanes: Vec<Lane<V>>,
     /// Reactor instances in dispatch order.
     states: Vec<Callback>,
     /// Callback bindings in compiled dispatch order.
-    calls: Vec<Call>,
+    calls: &'a TinyMap<ReactionIndex, Call<'a>>,
     /// Owns values behind runtime payload handles.
     pool: PayloadPool<V, PayloadRows<V>>,
     /// Current command report for the scheduler.
@@ -70,16 +71,10 @@ impl<V> boomerang_runtime::execution::input::LiveInputBinding for Execution<'_, 
         &mut self.pool
     }
 }
-impl Destinations for Call {
-    fn output(&self, path: &str) -> Option<PortIndex> {
-        self.writes.get(path).copied()
-    }
-    fn action(&self, path: &str) -> Option<ActionIndex> {
-        self.schedules.get(path).copied()
-    }
-}
 /// Isolates one callback report until the scheduler consumes it.
 struct Lane<V> {
+    /// Reuse the allocation, never the references stored by the previous invocation.
+    arena: Bump,
     /// Failure from the authored method.
     error: Option<Error>,
     /// Direct effect retained even when the callback fails.
@@ -94,24 +89,18 @@ struct Lane<V> {
     commands: Vec<Option<Command>>,
 }
 
-/// Supplies either a borrowed payload or a timer flag.
-enum Input<'a, V> {
-    /// Port or action payload at the current tag.
-    Value(&'a V),
-    /// Whether a timer fired at the current tag.
-    Presence(bool),
-}
-
 /// Borrows the state, inputs and report space for one callback.
 struct Job<'a, V> {
     /// Identity for parallel workers. The driver traces sequential callbacks.
     trace: boomerang_runtime::diagnostics::Callback<'a>,
     /// Resolved method and resource paths.
-    call: &'a Call,
+    call: &'a Call<'a>,
     /// Exclusive access to the reactor during dispatch.
     state: &'a mut Callback,
-    /// Available values and timer flags by parameter path.
-    inputs: Vec<(&'a str, Input<'a, V>)>,
+    /// Immutable scheduler tables shared by all workers in the batch.
+    inputs: CallbackInputs<'a>,
+    /// The driver retains the payloads until all callbacks return.
+    pool: &'a PayloadPool<V, PayloadRows<V>>,
     /// Logical time of this invocation.
     tag: crate::Tag,
     /// Permitted mode effect for this invocation.
@@ -121,93 +110,66 @@ struct Job<'a, V> {
 }
 
 impl<'a, V: PayloadSet> Job<'a, V> {
-    /// Collects present payloads and checks each timer at the invocation tag.
-    fn inputs<S: SchedulerStorage, E: EffectPolicy<Permits = ()>>(
-        call: &'a Call,
-        pool: &'a PayloadPool<V, PayloadRows<V>>,
-        machine: &Machine<'_, S, E>,
-        tag: crate::Tag,
-    ) -> Option<Vec<(&'a str, Input<'a, V>)>> {
-        let mut values = Vec::new();
-        if values
-            .try_reserve(call.reads.len() + call.actions.len() + call.timers.len())
-            .is_err()
-        {
-            return None;
-        }
-        for (name, port) in &call.reads {
-            if let Some(handle) = machine.port_value(*port) {
-                let Ok(value) = pool.get(handle) else {
-                    return None;
-                };
-                values.push((name.as_str(), Input::Value(value)));
-            }
-        }
-        for (path, key) in &call.actions {
-            if machine.action_present(*key, tag) {
-                let value = machine.action_value(*key).and_then(|h| pool.get(h).ok())?;
-                values.push((path.as_str(), Input::Value(value)));
-            }
-        }
-        for (path, key) in &call.timers {
-            let present = if machine.action_present(*key, tag) {
-                &true
-            } else {
-                &false
-            };
-            values.push((path.as_str(), Input::Presence(*present)));
-        }
-        Some(values)
-    }
-    /// Invokes the method and checks that it declared any direct effect.
+    /// Invoke the selected method before returning its commands to the driver.
     fn run(&mut self, limit: usize) -> ReactionResult {
         self.lane.effect = OutputOutcome::NotReported;
-        let mut values = Vec::new();
-        values
-            .try_reserve(self.inputs.len())
-            .map_err(|_| "callback inputs")?;
-        for (path, input) in &self.inputs {
-            let value: &dyn Any = match input {
-                Input::Value(v) => v.borrow(),
-                Input::Presence(p) => p,
-            };
-            values.push((*path, value));
-        }
-        let result = {
-            let sink = BoundCommands {
-                routes: self.call,
-                writer: self.lane.pending.writer(limit, self.mode),
-            };
-            self.state.call(
-                &self.call.method,
-                &values,
-                &sink,
-                Info {
-                    tag: self.tag,
-                    ..Default::default()
-                },
-            )
-        };
-        let (report, result) =
-            result.unwrap_or_else(|error| (OutputOutcome::NotReported, Err(error)));
+        let (report, result) = self
+            .invoke(limit)
+            .unwrap_or_else(|error| (OutputOutcome::NotReported, Err(error)));
         self.lane.effect = report;
         self.lane.error = result.err();
         // Keep the report even on failure. A device can commit before the callback fails.
-        if !self.call.method.effect() && !matches!(self.lane.effect, OutputOutcome::NotReported) {
+        if !self.call.effect && !matches!(self.lane.effect, OutputOutcome::NotReported) {
             return Err("undeclared direct effect");
         }
         result
     }
+
+    /// End all frame borrows before the lane publishes its result.
+    fn invoke(&mut self, limit: usize) -> Result<(OutputOutcome, ReactionResult), Error> {
+        self.lane.arena.reset();
+        let parameters = self.call.parameters.as_ref();
+        let sink = BoundCommands {
+            parameters,
+            writer: self.lane.pending.writer(limit, self.mode),
+        };
+        let storage = FrameStorage {
+            slots: self
+                .lane
+                .arena
+                .try_alloc_slice_fill_with(parameters.len(), |_| Slot::EMPTY)
+                .map_err(|_| "callback argument capacity")?,
+            members: self
+                .lane
+                .arena
+                .try_alloc_slice_fill_with(self.call.members, |_| Member::EMPTY)
+                .map_err(|_| "callback member capacity")?,
+        };
+        let frame = storage
+            .project(self.inputs, self.pool, self.tag, &sink)
+            .ok_or("invalid callback input")?;
+        Ok(frame.finish(self.state.call(self.call.method, &frame)))
+    }
+}
+
+/// Allocate once during setup. A capacity error must never trigger heap growth on a worker.
+fn scratch(bytes: usize) -> Result<Bump> {
+    let arena =
+        Bump::try_with_capacity(bytes).map_err(|_| anyhow::anyhow!("callback storage capacity"))?;
+    arena.set_allocation_limit(Some(0));
+    Ok(arena)
 }
 
 impl<V: PayloadSet> Lane<V> {
     /// Reserves space for provisional and runtime commands.
-    fn new(initial: usize) -> Result<Self> {
+    fn new(initial: usize, frame_bytes: usize) -> Result<Self> {
+        let arena = scratch(frame_bytes)?;
         let pending = CommandRows::new(initial)?;
         let mut commands = Vec::new();
 
         commands.try_reserve(initial)?;
         Ok(Self {
+            arena,
             effect: OutputOutcome::NotReported,
             error: None,
             slot: None,
@@ -245,22 +207,22 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
         tickets: impl Iterator<Item = &'a Invocation<()>>,
     ) -> bool {
         self.discard_batch_results();
-        let mut states = Vec::new();
-        if states.try_reserve(self.states.len()).is_err() {
+        self.batch.reset();
+        let mut jobs = BumpVec::new_in(&self.batch);
+        if jobs.try_reserve_exact(self.lanes.len()).is_err() {
             return false;
         }
-        states.extend(self.states.iter_mut().map(Some));
-        let mut jobs = Vec::new();
-        if jobs.try_reserve(self.lanes.len()).is_err() {
+        let Ok(states) = self
+            .batch
+            .try_alloc_slice_fill_iter(self.states.iter_mut().map(Some))
+        else {
             return false;
-        }
+        };
+        let inputs = machine.callback_inputs();
         for (ticket, lane) in tickets.zip(self.lanes.iter_mut()) {
             let id = ticket.reaction();
-            let call = &self.calls[id.as_u32() as usize];
+            let call = &self.calls[id];
             let Some(state) = states[call.instance].take() else {
-                return false;
-            };
-            let Some(inputs) = Job::inputs(call, &self.pool, machine, ticket.tag()) else {
                 return false;
             };
             lane.slot = Some(ticket.slot());
@@ -270,6 +232,7 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
                 call,
                 state,
                 inputs,
+                pool: &self.pool,
                 tag: ticket.tag(),
                 mode: machine.image().enclave().reactions()[id].mode_effect(),
                 lane,
@@ -359,16 +322,14 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
         access: CallbackAccess<'_, ()>,
         machine: &Machine<'_, S, E>,
     ) -> CallbackOutcome {
-        let call = &self.calls[id.as_u32() as usize];
-        let Some(inputs) = Job::inputs(call, &self.pool, machine, access.tag()) else {
-            return CallbackOutcome::INVALID_CALLBACK;
-        };
+        let call = &self.calls[id];
         let lane = &mut self.lanes[0];
         let mut job = Job {
             trace: Default::default(),
             call,
             state: &mut self.states[call.instance],
-            inputs,
+            inputs: machine.callback_inputs(),
+            pool: &self.pool,
             tag: access.tag(),
             mode: machine.image().enclave().reactions()[id].mode_effect(),
             lane,
@@ -385,7 +346,6 @@ impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
                 effect: job.lane.effect,
             };
         }
-        drop(job);
         let mut outcome =
             lane.materialize(&mut self.pool, machine, &mut self.overwrote_present_output);
         outcome.effect = lane.effect;
@@ -580,7 +540,8 @@ fn execute<V: PayloadSet + Send + Sync>(
                 .ok_or_else(|| anyhow::anyhow!("missing export {name}.{symbol}"))?,
         );
     }
-    let mut calls = Vec::new();
+    let mut calls = TinyMap::new();
+    let mut frame_bytes = 0;
     ensure!(
         image.enclave().reactions().len() == compiled.callback_arguments().len(),
         "reaction count mismatch"
@@ -596,11 +557,10 @@ fn execute<V: PayloadSet + Send + Sync>(
             .get_mut(name)
             .and_then(|e| e.methods.remove(symbol))
             .ok_or_else(|| anyhow::anyhow!("unknown callback"))?;
-        let mut reads = Vec::new();
-        let mut schedules = BTreeMap::new();
-        let mut actions = Vec::new();
-        let mut timers = Vec::new();
-        let mut writes = BTreeMap::new();
+        ensure!(
+            method.owner() == exports[name].implementation,
+            "wrong implementation"
+        );
         let callback = compiled
             .authored_callback(id)
             .ok_or_else(|| anyhow::anyhow!("missing reaction {}", method.id()))?;
@@ -609,47 +569,74 @@ fn execute<V: PayloadSet + Send + Sync>(
             "incompatible reaction {}",
             method.id()
         );
-        for binding in callback.method.bind_arguments(callback.arguments)? {
-            match binding {
-                ArgumentBinding::Schedule(path, action) => {
-                    schedules.insert(path.to_owned(), action);
+        let mut parameters = HeapTinyMapBuilder::heap();
+        let mut members = 0;
+        let bindings = callback.method.bind_arguments(callback.arguments)?;
+        ensure!(
+            bindings.len() == method.args().len(),
+            "incompatible argument count"
+        );
+        for (binding, (_, role)) in bindings.into_iter().zip(method.args()) {
+            let mut bank = Vec::new();
+            let (path, port, timer, required) = match binding {
+                ArgumentBinding::ActionRead(path, action, required) => {
+                    destinations.insert((name.clone(), path.to_owned()), action);
+                    (path, None, Some(action), required)
                 }
-                ArgumentBinding::ActionRead(path, key, _) => {
-                    destinations.insert((name.clone(), path.to_owned()), key);
-                    actions.push((path.to_owned(), key));
+                ArgumentBinding::Schedule(path, action)
+                | ArgumentBinding::Presence(path, action) => (path, None, Some(action), false),
+                ArgumentBinding::Read(path, port, required) => (path, Some(port), None, required),
+                ArgumentBinding::Write(path, port) => (path, Some(port), None, false),
+                ArgumentBinding::Bank {
+                    path,
+                    write,
+                    members: ports,
+                } => {
+                    ensure!(write == (*role == Role::Write), "incompatible bank {path}");
+                    members += ports.len();
+                    bank = ports;
+                    (path, None, None, false)
                 }
-                ArgumentBinding::Presence(path, action) => timers.push((path.to_owned(), action)),
-                ArgumentBinding::Read(path, port, _) => {
-                    ensure!(
-                        image.enclave().reaction_use_ports(id).contains(&port),
+                ArgumentBinding::Transition(path, _) => (path, None, None, false),
+                ArgumentBinding::Tag | ArgumentBinding::Stop => ("", None, None, false),
+            };
+            for key in port.into_iter().chain(bank.iter().map(|m| m.1)) {
+                match role {
+                    Role::Read => ensure!(
+                        image.enclave().reaction_use_ports(id).contains(&key),
                         "undeclared read"
-                    );
-                    reads.push((path.to_owned(), port));
-                }
-                ArgumentBinding::Write(path, port) => {
-                    ensure!(
-                        image.enclave().reaction_effect_ports(id).contains(&port),
+                    ),
+                    Role::Write => ensure!(
+                        image.enclave().reaction_effect_ports(id).contains(&key),
                         "undeclared write"
-                    );
-                    writes.insert(path.to_owned(), port);
+                    ),
+                    _ => bail!("invalid port argument {path}"),
                 }
-                ArgumentBinding::Aggregate(..)
-                | ArgumentBinding::Transition(..)
-                | ArgumentBinding::Tag
-                | ArgumentBinding::Stop => (),
             }
+            parameters
+                .try_insert(Parameter {
+                    path,
+                    role: *role,
+                    members: bank,
+                    port,
+                    timer,
+                    required,
+                })
+                .map_err(|_| anyhow::anyhow!("callback argument capacity"))?;
         }
+        let parameters = parameters.seal();
+        frame_bytes =
+            frame_bytes.max(parameters.len() * size_of::<Slot>() + members * size_of::<Member>());
         #[cfg(feature = "hosted-tracing")]
         tracing::debug!(target: "boomerang::reaction", event="bind",instance, path = name.as_str(), reaction = id.as_u32(),method=method.id());
-        calls.push(Call {
+        let key = calls.insert(Call {
             instance,
-            method,
-            reads,
-            schedules,
-            timers,
-            actions,
-            writes,
+            method: method.index(),
+            effect: method.effect(),
+            parameters,
+            members,
         });
+        debug_assert_eq!(key, id);
     }
 
     let mut commands = Vec::new();
@@ -668,8 +655,13 @@ fn execute<V: PayloadSet + Send + Sync>(
         PayloadRows::new(payload_slots as usize, limits.payloads)?,
     )?;
     let workers = boomerang_hosted::ParallelWorkers::new(width)?;
+    let batch = if width > 1 {
+        scratch(width * size_of::<Job<V>>() + exports.len() * size_of::<Option<&mut Callback>>())?
+    } else {
+        Bump::new()
+    };
     let lanes = (0..width)
-        .map(|_| Lane::new(initial))
+        .map(|_| Lane::new(initial, frame_bytes))
         .collect::<Result<Vec<_>>>()?;
     let actions = inputs
         .paths
@@ -697,9 +689,10 @@ fn execute<V: PayloadSet + Send + Sync>(
                 callback_error: &mut callback_error,
                 overwrote_present_output: false,
                 states: core::mem::take(&mut states),
-                calls,
+                calls: &calls,
                 pool,
                 workers,
+                batch,
                 lanes,
                 limit: limits.commands.unwrap_or(usize::MAX),
                 commands,

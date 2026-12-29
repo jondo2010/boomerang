@@ -222,7 +222,8 @@ impl Controller {
 #[derive(Default)]
 struct Journal(RefCell<Vec<String>>);
 impl Sink for Journal {
-    fn publish(&self, path: &str, value: &mut dyn Publication) -> ReactionResult {
+    fn publish(&self, target: Destination<'_>, value: &mut dyn Publication) -> ReactionResult {
+        let path = target.path;
         let v = value
             .option()
             .downcast_mut::<Option<u32>>()
@@ -452,7 +453,7 @@ fn handwritten_callback_cannot_clear_an_ignored_failure() {
         }
     }
     impl ReactorImplementation for Manual {
-        fn invoke(&mut self, _: &str, frame: &Frame<'_>) -> InvocationResult {
+        fn invoke(&mut self, _: MethodIndex, frame: &Frame<'_>) -> InvocationResult {
             let _ = frame.retain(Err("command capacity exceeded"));
             Ok(DirectOutcome::Committed.into())
         }

@@ -129,8 +129,8 @@ pub struct Reaction {
     pub effect: Option<Effect>,
     /// Optional mode that enables the callback.
     pub mode: Option<Path>,
-    /// Parameter types and binding rules in signature order.
-    pub params: Vec<(Type, Binding)>,
+    /// Parameter types, binding rules and optional display names in signature order.
+    pub params: Vec<(Type, Binding, Option<Ident>)>,
 }
 /// Method that constructs the target state from configuration.
 pub struct Initializer {
@@ -247,7 +247,15 @@ pub fn parse_method(
     let mut params = Vec::new();
     for input in &mut method.sig.inputs {
         if let FnArg::Typed(param) = input {
-            params.push(((*param.ty).clone(), Binding::extract(&mut param.attrs)?));
+            let label = match param.pat.as_ref() {
+                syn::Pat::Ident(pat) => Some(pat.ident.clone()),
+                _ => None,
+            };
+            params.push((
+                (*param.ty).clone(),
+                Binding::extract(&mut param.attrs)?,
+                label,
+            ));
         }
     }
     Ok(Some(Method::Callback(Box::new(Reaction {

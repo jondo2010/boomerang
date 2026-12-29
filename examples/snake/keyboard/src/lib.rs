@@ -30,27 +30,15 @@ pub mod keyboard {
     }
     #[derive(Resources)]
     pub struct Events {
+        #[default(Physical::new(10_000_000))]
         key_press: Physical<Key>,
     }
-    impl Default for Events {
-        fn default() -> Self {
-            Self {
-                key_press: Physical::new(10_000_000),
-            }
-        }
-    }
-
-    #[derive(Reactor)]
+    #[derive(Default, Reactor)]
     #[reactor(interface = Ports, resources = Events)]
     pub struct Keyboard;
 
     #[reactions]
     impl Keyboard {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
-
         #[reaction(startup)]
         fn start(&self, #[write(ready)] mut ready: Out<()>) -> ReactionResult {
             ready.set(())
@@ -84,17 +72,12 @@ pub mod display {
         pub key: Input<Key>,
     }
 
-    #[derive(Reactor)]
+    #[derive(Default, Reactor)]
     #[reactor(interface = Ports)]
     pub struct ArrowDisplay;
 
     #[reactions]
     impl ArrowDisplay {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
-
         #[reaction]
         fn display(&self, key: &Key) {
             let arrow = match key.0.code {

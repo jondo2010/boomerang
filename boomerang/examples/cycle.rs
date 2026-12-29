@@ -8,30 +8,22 @@ struct Ports {
     y: Output<()>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct A;
 #[reactions]
 impl A {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(x)]
     fn forward(&self, #[write(y)] mut y: Out<()>) -> ReactionResult {
         y.set(())
     }
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct B(bool);
 #[reactions]
 impl B {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(false)
-    }
     // Only startup writes y. The input reader creates no combinational cycle.
     #[reaction(startup)]
     fn start(&self, #[write(y)] mut y: Out<()>) -> ReactionResult {

@@ -8,15 +8,11 @@ struct SourcePorts {
     out: [Output<i32>; 3],
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts)]
 struct Source;
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(startup)]
     fn publish(&self, #[write(out)] mut out: Outputs<i32>) -> ReactionResult {
         for i in 0..3 {

@@ -24,18 +24,11 @@ struct CountPorts<T: CountData> {
 
 #[derive(Resources)]
 struct Clock {
+    #[default(Timer::every(Duration::from_secs(1)))]
     t: Timer,
 }
 
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            t: Timer::periodic(1_000_000_000),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = CountPorts<T>, resources = Clock)]
 struct Count<T: CountData> {
     count: T,
@@ -44,13 +37,6 @@ struct Count<T: CountData> {
 
 #[reactions]
 impl<T: CountData> Count<T> {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            count: T::default(),
-            at_shutdown: None,
-        }
-    }
     #[reaction(t)]
     fn increment(&mut self, mut c: Out<T>, tag: Tag) -> ReactionResult {
         assert_eq!(tag.microstep(), 0);

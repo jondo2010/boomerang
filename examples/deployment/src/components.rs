@@ -12,15 +12,8 @@ pub struct SourcePorts {
 #[derive(Resources)]
 pub struct Clock {
     /// Release the source every 250 milliseconds.
+    #[default(Timer::every(core::time::Duration::from_millis(250)))]
     tick: Timer,
-}
-
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(250_000_000),
-        }
-    }
 }
 
 /// Publish five values while the receiver controls shutdown.
@@ -28,17 +21,12 @@ impl Default for Clock {
 #[reactor(interface = SourcePorts, resources = Clock)]
 pub struct Source {
     /// Value for the next publication.
+    #[default(1)]
     pub(crate) next: u32,
 }
 
 #[reactions]
 impl Source {
-    /// Start the sequence at one.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self { next: 1 }
-    }
-
     /// Send at most five values.
     #[reaction(tick)]
     fn send(&mut self, mut output: Out<u32>) -> ReactionResult {
@@ -59,18 +47,12 @@ pub struct SinkPorts {
 }
 
 /// Print each delivery and request shutdown after the fifth value.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 pub struct Sink;
 
 #[reactions]
 impl Sink {
-    /// Construct the stateless receiver.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     /// Report each delivery at its logical tag.
     #[reaction]
     #[effect]

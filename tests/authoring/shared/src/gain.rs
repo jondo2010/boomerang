@@ -51,10 +51,6 @@ impl Other {
 pub struct Hello(pub bool);
 #[reactions]
 impl Hello {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self::default()
-    }
     #[reaction(startup)]
     fn start(&mut self) {
         self.0 = true;

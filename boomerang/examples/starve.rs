@@ -5,28 +5,16 @@ use std::time::Duration;
 
 #[derive(Resources)]
 struct Events {
+    #[default(Once(1_000_000_000))]
     t: Once,
     after_shutdown: Logical<()>,
 }
 
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            t: Once(1_000_000_000),
-            after_shutdown: Default::default(),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Events)]
 struct Main(u8, Option<Tag>);
 #[reactions]
 impl Main {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0, None)
-    }
     #[reaction(t)]
     fn tick(&mut self, tag: Tag, #[schedule(after_shutdown)] _next: Schedule<()>) {
         assert_eq!(tag, Tag::new(Duration::from_secs(1), 0));

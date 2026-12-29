@@ -24,15 +24,11 @@ struct Local {
     pulse: Logical<()>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Local)]
 struct Example([u32; 2]);
 #[reactions]
 impl Example {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self([0, 0])
-    }
     #[reaction(startup)]
     fn start(&self, mut pulse: Schedule<()>) -> ReactionResult {
         pulse.after(1, ())?;

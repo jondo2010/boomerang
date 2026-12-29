@@ -159,6 +159,7 @@ mod dynamic {
         output: Bank<Output<u32>>,
     }
 
+    #[derive(Default)]
     struct Member;
 
     impl Reactor for Member {
@@ -177,12 +178,7 @@ mod dynamic {
     }
 
     #[reactions]
-    impl Member {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
-    }
+    impl Member {}
 
     struct Opaque;
     impl boomerang::Resource for Opaque {

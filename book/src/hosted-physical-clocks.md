@@ -56,14 +56,14 @@ The `slowing_clock` example declares a logical action with a minimum delay of 10
 The delay arguments to `Logical::new`, `Physical::new` and `Schedule::after` use nanoseconds.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/slowing_clock.rs:11:23}}
+{{#include ../../boomerang/examples/slowing_clock.rs:11:16}}
 ```
 
 The startup reaction calls `a.now(())`. This request adds no extra delay.
 The minimum still applies. The tick reaction schedules the next event before it increases `interval`.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/slowing_clock.rs:41:53}}
+{{#include ../../boomerang/examples/slowing_clock.rs:29:41}}
 ```
 
 Both `interval` and `expected` start at `STEP`.
@@ -92,7 +92,7 @@ This example uses `Physical::new(STEP)`. It also changes the order of the arithm
 The tick reaction increments `interval` **before** it calls `after`.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/slowing_clock_physical.rs:49:57}}
+{{#include ../../boomerang/examples/slowing_clock_physical.rs:36:44}}
 ```
 
 The first tick occurs at 100 ms. The next request adds 200 ms to the 100 ms minimum.

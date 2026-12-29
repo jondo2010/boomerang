@@ -13,6 +13,7 @@ struct Children {
     repeat: Logical<u32>,
 }
 
+#[derive(Default)]
 struct MicrostepsMultipleActions;
 impl Reactor for MicrostepsMultipleActions {
     type Config = ();
@@ -29,10 +30,6 @@ impl Reactor for MicrostepsMultipleActions {
 
 #[reactions]
 impl MicrostepsMultipleActions {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(start)]
     fn first(&self, #[write(d.x)] mut x: Out<u32>, mut repeat: Schedule<u32>) -> ReactionResult {
         x.set(1)?;
@@ -56,15 +53,11 @@ struct Inputs {
     y: Input<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Inputs)]
 struct Destination(Vec<(Tag, char, u32)>);
 #[reactions]
 impl Destination {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn receive(&mut self, tag: Tag, #[trigger(x)] x: Option<&u32>, #[trigger(y)] y: Option<&u32>) {
         assert!(tag.offset().is_zero());

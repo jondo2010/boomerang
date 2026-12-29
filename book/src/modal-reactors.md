@@ -33,7 +33,7 @@ Each call to `after` measures a delay in nanoseconds from the current tag.
 Both calls use the same starting point.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/modal_basic.rs:35:77}}
+{{#include ../../boomerang/examples/modal_basic.rs:35:69}}
 ```
 
 The `#[mode]` attribute restricts each pulse reaction to its mode.
@@ -67,7 +67,7 @@ The attribute on `tick` puts the timer inside that mode.
 The unscoped action `pulse` can still trigger a return from `Inactive`.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/modal_timers.rs:22:38}}
+{{#include ../../boomerang/examples/modal_timers.rs:22:29}}
 ```
 
 The timer starts at 0 ns with a delay of 5 ns.
@@ -76,7 +76,7 @@ The second pulse arrives at 2 ns.
 These reactions choose how to return.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/modal_timers.rs:80:97}}
+{{#include ../../boomerang/examples/modal_timers.rs:71:88}}
 ```
 
 Both reactions listen for the second pulse.

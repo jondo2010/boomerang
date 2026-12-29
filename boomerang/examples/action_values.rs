@@ -7,15 +7,8 @@ use std::time::Duration;
 
 #[derive(Resources)]
 struct Actions {
+    #[default(Logical::new(100_000_000))]
     act: Logical<i32>,
-}
-
-impl Default for Actions {
-    fn default() -> Self {
-        Self {
-            act: Logical::new(100_000_000),
-        }
-    }
 }
 
 #[derive(Interface, Default)]
@@ -23,15 +16,11 @@ struct OutputsPort {
     out: Output<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = OutputsPort, resources = Actions)]
 struct ActionValues(Vec<i32>);
 #[reactions]
 impl ActionValues {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction(startup)]
     fn start(&self, mut act: Schedule<i32>) -> ReactionResult {
         act.now(100)?;
@@ -58,15 +47,11 @@ struct InPort {
     input: Input<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = InPort)]
 struct Listener(Vec<i32>);
 #[reactions]
 impl Listener {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn observe(&mut self, input: &i32) {
         self.0.push(*input);

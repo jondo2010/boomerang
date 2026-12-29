@@ -16,15 +16,11 @@ pub struct Ports {
     x: Input<u32>,
     y: Input<u32>,
 }
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface=Ports)]
 pub struct Receiver(Vec<(Tag, Option<u32>, Option<u32>)>);
 #[reactions]
 impl Receiver {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
     #[reaction]
     fn input(&mut self, tag: Tag, #[trigger(x)] x: Option<&u32>, #[trigger(y)] y: Option<&u32>) {
         self.0.push((tag, x.copied(), y.copied()));
@@ -37,6 +33,7 @@ pub struct Local {
     again: Logical<u32>,
     delayed: Logical<Option<i32>>,
 }
+#[derive(Default)]
 pub struct Source {
     loopback: Vec<(Tag, u32)>,
     delayed: Vec<(Tag, Option<Option<i32>>)>,
@@ -56,13 +53,6 @@ impl Reactor for Source {
 }
 #[reactions]
 impl Source {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            loopback: Vec::new(),
-            delayed: Vec::new(),
-        }
-    }
     #[reaction(startup)]
     fn start(
         &self,

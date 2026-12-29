@@ -63,11 +63,6 @@ pub mod game {
 
     #[reactions]
     impl SnakeState {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self::default()
-        }
-
         #[reaction(ready)]
         fn start(
             &self,

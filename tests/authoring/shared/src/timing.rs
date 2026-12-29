@@ -8,6 +8,7 @@ pub struct Children {
     start: Once,
 }
 
+#[derive(Default)]
 pub struct Parent;
 impl Reactor for Parent {
     type Config = ();
@@ -23,10 +24,6 @@ impl Reactor for Parent {
 
 #[reactions]
 impl Parent {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(start)]
     fn send(&self, #[write(probe.input)] mut input: Out<u32>) -> ReactionResult {
         input.set(42)
@@ -39,16 +36,9 @@ pub struct Ports {
 }
 #[derive(Resources)]
 pub struct Timing {
+    #[default(Timer::every(Duration::from_secs(1)))]
     tick: Timer,
     delayed: Logical<()>,
-}
-impl Default for Timing {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(1_000_000_000),
-            delayed: Logical::default(),
-        }
-    }
 }
 #[derive(Reactor, Default)]
 #[reactor(interface=Ports, resources=Timing)]
@@ -59,10 +49,6 @@ pub struct Probe {
 }
 #[reactions]
 impl Probe {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self::default()
-    }
     #[reaction]
     fn receive(
         &self,

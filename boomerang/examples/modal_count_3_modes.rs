@@ -46,11 +46,6 @@ struct ModalCount3Modes {
 
 #[reactions]
 impl ModalCount3Modes {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self::default()
-    }
-
     #[reaction(startup)]
     fn start(&self, #[schedule(pulse)] mut pulse: Schedule<()>) -> ReactionResult {
         pulse.after(1, ())?;

@@ -5,6 +5,7 @@
 //! A leaf identifies one port, timer, action, deadline or mode group.
 
 use super::*;
+use core::time::Duration;
 /// Resource category and declaration parameters reported during traversal.
 /// All offsets, periods and delays use nanoseconds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -164,7 +165,7 @@ port!(
     Output,
     "Declare a port that publishes values of type `T` to connected destinations."
 );
-/// Periodic timer. All times use nanoseconds.
+/// Periodic timer with nanosecond resolution.
 pub struct Timer {
     /// Delay in nanoseconds before the first tick.
     offset: u64,
@@ -172,6 +173,32 @@ pub struct Timer {
     period: u64,
 }
 impl Timer {
+    /// Fire at startup and repeat at the specified interval.
+    ///
+    /// # Panics
+    /// Panics if the period exceeds `u64::MAX` nanoseconds.
+    pub const fn every(period: Duration) -> Self {
+        Self::after_every(Duration::ZERO, period)
+    }
+
+    /// Fire after the initial offset and repeat at the specified interval.
+    ///
+    /// # Panics
+    /// Panics if either duration exceeds `u64::MAX` nanoseconds.
+    pub const fn after_every(offset: Duration, period: Duration) -> Self {
+        Self::with_offset(Self::nanos(offset), Self::nanos(period))
+    }
+
+    /// Convert without truncating durations outside the timer range.
+    const fn nanos(duration: Duration) -> u64 {
+        let nanos = duration.as_nanos();
+        assert!(
+            nanos <= u64::MAX as u128,
+            "timer duration exceeds u64 nanoseconds"
+        );
+        nanos as u64
+    }
+
     /// Set the first tick at offset zero and repeat every `period` nanoseconds.
     pub const fn periodic(period: u64) -> Self {
         Self::with_offset(0, period)

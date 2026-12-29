@@ -15,18 +15,11 @@ struct Ports {
 
 #[derive(Resources)]
 struct Clock {
+    #[default(Timer::every(Duration::from_millis(100)))]
     tick: Timer,
 }
 
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(100_000_000),
-        }
-    }
-}
-
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports, resources = Clock)]
 struct Ping {
     counter: i32,
@@ -35,13 +28,6 @@ struct Ping {
 
 #[reactions]
 impl Ping {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            counter: 0,
-            received: 0,
-        }
-    }
     #[reaction(tick)]
     fn send(&mut self, mut output: Out<i32>) -> ReactionResult {
         output.set(self.counter)?;
@@ -63,15 +49,11 @@ impl Ping {
     }
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct Pong(i32);
 #[reactions]
 impl Pong {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0)
-    }
     #[reaction]
     fn receive(
         &mut self,

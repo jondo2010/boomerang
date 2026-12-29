@@ -11,15 +11,8 @@ use std::{
 };
 #[derive(Resources)]
 struct Events {
+    #[default(Physical::new(1_000_000))]
     sample: Physical<u32>,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            sample: Physical::new(1_000_000),
-        }
-    }
 }
 
 enum Setup {

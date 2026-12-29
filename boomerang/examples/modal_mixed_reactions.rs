@@ -21,33 +21,21 @@ impl Mode for State {
 
 #[derive(Resources)]
 struct Local {
+    #[default(Timer::every(core::time::Duration::from_millis(100)))]
     t: Timer,
     modes: Modes<State>,
 }
 
+#[derive(Reactor)]
+#[reactor(resources = Local)]
 struct MixedReactions {
     x: i32,
+    #[default(true)]
     first: bool,
-}
-
-impl Reactor for MixedReactions {
-    type Resources = Local;
-    type Config = ();
-    type Interface = ();
-    fn configure(_: &()) -> Result<Local, Error> {
-        Ok(Local {
-            t: Timer::periodic(100_000_000),
-            modes: Modes::default(),
-        })
-    }
 }
 
 #[reactions]
 impl MixedReactions {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self { x: 0, first: true }
-    }
     #[reaction(t)]
     fn one(&mut self) {
         self.x = self.x * 10 + 1;

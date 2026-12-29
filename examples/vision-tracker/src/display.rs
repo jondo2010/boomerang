@@ -63,11 +63,6 @@ pub struct Visualization {
 
 #[reactions]
 impl Visualization {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self::default()
-    }
-
     #[reaction]
     fn configure(&mut self, #[trigger(settings)] settings: &Settings) {
         self.settings = *settings;
@@ -181,17 +176,12 @@ impl Terminal {
     }
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 pub struct History(pub Vec<Update>);
 
 #[reactions]
 impl History {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
-
     #[reaction]
     fn record(&mut self, update: &Update) {
         if update.changed_since(self.0.last()) {

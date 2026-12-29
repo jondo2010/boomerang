@@ -9,18 +9,12 @@ pub struct Ports {
 }
 
 /// Report one command and stop both participants.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 pub struct Sensor;
 
 #[reactions]
 impl Sensor {
-    /// Construct a stateless sensor.
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     /// The failure scenario exits after delivery and before shutdown.
     #[reaction]
     #[effect]

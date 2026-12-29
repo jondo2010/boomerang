@@ -1,5 +1,6 @@
 //! Shared reactor declarations. The target supplies the GPIO binding.
 use boomerang::prelude::*;
+use core::time::Duration;
 
 /// Connect the source to the LED.
 #[derive(Default, Interface)]
@@ -11,20 +12,13 @@ pub struct SourcePorts {
 /// Schedule the first update at the next microstep and subsequent updates each second.
 #[derive(Resources)]
 pub struct Clock {
+    #[default(Logical::new(0))]
     later: Logical<bool>,
+    #[default(Timer::after_every(Duration::from_secs(1), Duration::from_secs(1)))]
     tick: Timer,
 }
-impl Default for Clock {
-    fn default() -> Self {
-        Self {
-            later: Logical::new(0),
-            tick: Timer::with_offset(1_000_000_000, 1_000_000_000),
-        }
-    }
-}
-
 /// Alternate the output level after the initial action.
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts, resources = Clock)]
 pub struct Source {
     high: bool,
@@ -32,11 +26,6 @@ pub struct Source {
 
 #[reactions]
 impl Source {
-    #[init]
-    pub fn new(_: ()) -> Self {
-        Self { high: false }
-    }
-
     #[reaction(startup)]
     fn start(&self, mut later: Schedule<bool>) -> ReactionResult {
         later.now(true)?;

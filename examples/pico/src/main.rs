@@ -61,7 +61,7 @@ type Parts = generated::DeploymentParts<Leases>;
 
 /// Supplies authored Source state for either placement.
 fn source_state() -> components::Source {
-    components::Source::new(())
+    components::Source::default()
 }
 
 /// Give the sink exclusive ownership of the LED.

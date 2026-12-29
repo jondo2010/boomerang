@@ -22,6 +22,21 @@ pub(crate) fn expand(
 ) -> Result<TokenStream> {
     let api = api()?;
     let model = validate::analyze(&mut item)?;
+    let manual = super::take(&mut item.attrs, "init")?;
+    if let Some(attr) = &manual {
+        if attr.parse_args::<syn::Ident>()? != "manual" {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "expected #[init(manual)] on the impl",
+            ));
+        }
+        if model.init.is_some() {
+            return Err(syn::Error::new_spanned(
+                attr,
+                "remove the method initializer when implementing Initialize manually",
+            ));
+        }
+    }
     let state = &item.self_ty;
     // A target-only state need not exist in the build script. A second type
     // names the metadata owner when a declaration has multiple implementations.
@@ -81,7 +96,8 @@ pub(crate) fn expand(
         .reactions
         .iter()
         .map(|r| super::check::reaction(&api, r));
-    let registration = if initializer.is_some() && matches!(output, Output::Executable) {
+    let explicit = initializer.is_some() || manual.is_some();
+    let registration = if explicit && matches!(output, Output::Executable) {
         quote! { #api::__hosted_items!{
             fn registration()->Option<#api::Registration> where <Self::Declaration as #api::Reactor>::Config:'static {
                 Some(#api::Registration::of::<Self>(Self::implementation_name()))
@@ -90,12 +106,26 @@ pub(crate) fn expand(
     } else {
         quote! {}
     };
-    let source = initializer.as_ref().map(|_| {
+    let source = explicit.then(|| {
         quote! {
             const SENDERS: &'static [(&'static str, ::core::any::TypeId)] =
                 &[#((#paths, <#sender_types>::payload_type()),)*];
             fn initializer_source() -> ::core::option::Option<(&'static str, &'static str)> {
                 ::core::option::Option::Some((::core::module_path!(), ::core::stringify!(#api)))
+            }
+        }
+    });
+    let automatic = (!explicit && matches!(output, Output::Executable))
+        .then(|| quote!(impl #imp #api::initialization::Automatic for #state #bounds {}));
+    let fallback = automatic.as_ref().map(|_| quote! {
+        fn initializer_source() -> ::core::option::Option<(&'static str, &'static str)> {
+            use #api::initialization::DescriptionOnly as _;
+            #api::initialization::State::<Self>::AVAILABLE.then_some((::core::module_path!(), ::core::stringify!(#api)))
+        }
+        #api::__hosted_items! {
+            fn registration() -> Option<#api::Registration> where <Self::Declaration as #api::Reactor>::Config:'static {
+                use #api::initialization::DescriptionOnly as _;
+                #api::initialization::State::<Self>::registration()
             }
         }
     });
@@ -106,6 +136,7 @@ pub(crate) fn expand(
             fn implementation_name()->&'static str{ stringify!(#state) }
             #source
             #registration
+            #fallback
             fn describe<__BoomerangResult>(emit:impl ::core::ops::FnOnce(&[#api::Signature<'_>])->__BoomerangResult)->__BoomerangResult{
                 let _ = || { #(#checks)* };
                 emit(&[#(#signatures),*])
@@ -127,7 +158,7 @@ pub(crate) fn expand(
                 .map_err(|_| syn::Error::new_spanned(name, "too many reactions"))?,
         );
     }
-    Ok(quote! {#item #description #initializer
+    Ok(quote! {#item #description #initializer #automatic
         impl #imp #state #bounds {
             #(
                 #[doc(hidden)]

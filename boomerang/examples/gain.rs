@@ -29,15 +29,11 @@ struct TestPorts {
     x: Input<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = TestPorts)]
 struct Test(Vec<(u32, Tag)>);
 #[reactions]
 impl Test {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(Vec::new())
-    }
     #[reaction]
     fn receive(&mut self, x: &u32, tag: Tag) {
         assert_eq!(*x, 2);

@@ -2,22 +2,14 @@ use rx::prelude::*;
 
 #[derive(Resources)]
 pub struct Limits {
+    #[default(Deadline(0))]
     limit: Deadline,
 }
-impl Default for Limits {
-    fn default() -> Self {
-        Self { limit: Deadline(0) }
-    }
-}
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources=Limits)]
 pub struct Timed(pub u32, pub u32, pub u32);
 #[reactions]
 impl Timed {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(0, 0, 0)
-    }
     #[reaction(startup)]
     #[deadline(limit, policy = Skip)]
     #[effect]

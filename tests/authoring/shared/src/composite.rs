@@ -70,6 +70,7 @@ pub struct Group {
     lanes: [Child<Lane>; 2],
 }
 
+#[derive(Default)]
 pub struct Relay;
 
 impl Reactor for Relay {
@@ -97,12 +98,7 @@ impl Reactor for Relay {
 }
 
 #[reactions]
-impl Relay {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl Relay {}
 
 #[derive(Default, Interface)]
 pub struct SinkPorts {

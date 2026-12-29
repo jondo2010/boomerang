@@ -28,15 +28,11 @@ struct Ports {
     y: Output<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Ports)]
 struct Pass;
 #[reactions]
 impl Pass {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction]
     fn forward(&self, x: &i32, #[write(y)] mut y: Out<i32>) -> ReactionResult {
         y.set(*x)
@@ -49,15 +45,11 @@ struct InputsPair {
     y: Input<i32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = InputsPair)]
 struct Destination(Vec<i32>);
 #[reactions]
 impl Destination {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn receive(&mut self, #[trigger(x)] x: Option<&i32>, #[trigger(y)] y: Option<&i32>) {
         let sum = x.copied().unwrap_or_default() + y.copied().unwrap_or_default();

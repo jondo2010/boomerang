@@ -40,10 +40,6 @@ struct ModalPhysicalAction {
 
 #[reactions]
 impl ModalPhysicalAction {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self::default()
-    }
     #[reaction(startup)]
     fn start(&self, #[schedule(resume)] mut resume: Schedule<()>) -> ReactionResult {
         resume.after(30_000_000, ())?;

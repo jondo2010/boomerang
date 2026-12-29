@@ -6,15 +6,8 @@ use std::{sync::mpsc, time::Duration};
 
 #[derive(Resources)]
 struct Events {
+    #[default(Timer::every(Duration::from_millis(200)))]
     tick: Timer,
-}
-
-impl Default for Events {
-    fn default() -> Self {
-        Self {
-            tick: Timer::periodic(200_000_000),
-        }
-    }
 }
 
 type Requests = mpsc::Sender<u32>;
@@ -49,7 +42,7 @@ struct Replies {
     reply: Physical<u32>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Replies)]
 struct Receiver {
     received: u32,
@@ -57,10 +50,6 @@ struct Receiver {
 
 #[reactions]
 impl Receiver {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self { received: 0 }
-    }
     #[reaction]
     fn callback(&mut self, #[trigger(reply)] value: &u32, tag: Tag, stop: Stop) -> ReactionResult {
         receive(&mut self.received, *value, tag, stop)

@@ -9,7 +9,7 @@ struct Actions {
     a: Logical<()>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(resources = Actions)]
 struct ActionIsPresent {
     success: bool,
@@ -18,13 +18,6 @@ struct ActionIsPresent {
 
 #[reactions]
 impl ActionIsPresent {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            success: false,
-            stopped: false,
-        }
-    }
     #[reaction(startup, a)]
     fn greet(
         &mut self,

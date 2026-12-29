@@ -60,15 +60,11 @@ struct SinkPorts {
     input: Input<Ticket>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SinkPorts)]
 struct Sink(Vec<Tag>);
 #[reactions]
 impl Sink {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self(vec![])
-    }
     #[reaction]
     fn receive(&mut self, input: &Ticket, tag: Tag, stop: Stop) -> ReactionResult {
         assert_eq!(input.0, 1);

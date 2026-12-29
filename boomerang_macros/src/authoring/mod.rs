@@ -38,9 +38,51 @@ fn take(attrs: &mut Vec<Attribute>, key: &str) -> Result<Option<Attribute>> {
     Ok(Some(attr))
 }
 
+/// Generate a constructor only when a field opts into expression defaults.
+fn field_defaults(item: &DeriveInput) -> Result<TokenStream> {
+    let Data::Struct(data) = &item.data else {
+        return Ok(TokenStream::new());
+    };
+    if !data
+        .fields
+        .iter()
+        .any(|f| f.attrs.iter().any(|a| a.path().is_ident("default")))
+    {
+        return Ok(TokenStream::new());
+    }
+    let name = &item.ident;
+    let mut generics = item.generics.clone();
+    let mut initializers = Vec::new();
+    for (member, field) in data.fields.members().zip(&data.fields) {
+        let value = if let Some(attr) = take(&mut field.attrs.clone(), "default")? {
+            let expr = attr.parse_args::<syn::Expr>()?;
+            quote!(#expr)
+        } else {
+            let ty = &field.ty;
+            generics
+                .make_where_clause()
+                .predicates
+                .push(parse_quote!(#ty: ::core::default::Default));
+            quote!(::core::default::Default::default())
+        };
+        initializers.push(quote!(#member: #value));
+    }
+    let (imp, ty, bounds) = generics.split_for_impl();
+    Ok(quote! {
+        impl #imp ::core::default::Default for #name #ty #bounds {
+            fn default() -> Self { Self { #(#initializers,)* } }
+        }
+    })
+}
+
 /// Derive resource traversal and field selection for a named struct.
 pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStream> {
     let api = api()?;
+    let defaults = if interface {
+        TokenStream::new()
+    } else {
+        field_defaults(&item)?
+    };
     let name = item.ident;
     let Data::Struct(data) = item.data else {
         return Err(Error::new_spanned(name, "expected a resource struct"));
@@ -217,6 +259,7 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
         }}
     });
     Ok(quote! {
+        #defaults
         #api::__builder_items!{#projection}
         #handles
         #(#checks)*
@@ -236,6 +279,7 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
 /// Generate the reactor declaration from its interface, resources and configuration.
 pub(super) fn reactor(item: DeriveInput) -> Result<TokenStream> {
     let api = api()?;
+    let defaults = field_defaults(&item)?;
     let name = item.ident;
     let syntax::ReactorOptions {
         interface,
@@ -248,6 +292,7 @@ pub(super) fn reactor(item: DeriveInput) -> Result<TokenStream> {
     let config = config.unwrap_or_else(unit);
     let (imp, ty, bounds) = item.generics.split_for_impl();
     Ok(quote! {
+        #defaults
         impl #imp #api::Reactor for #name #ty #bounds {
             type Interface = #interface;
             type Resources = #resources;

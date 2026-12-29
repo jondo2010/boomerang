@@ -106,10 +106,6 @@ pub struct ObserverPorts {
 pub struct Observer;
 #[reactions]
 impl Observer {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction]
     fn record(
         &self,

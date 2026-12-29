@@ -24,17 +24,8 @@ struct Local {
     modes: Modes<State>,
     pulse: Logical<()>,
     #[mode(State::Active)]
+    #[default(Once(5))]
     tick: Once,
-}
-
-impl Default for Local {
-    fn default() -> Self {
-        Self {
-            modes: Default::default(),
-            pulse: Default::default(),
-            tick: Once(5),
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

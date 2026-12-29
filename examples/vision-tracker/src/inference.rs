@@ -98,7 +98,7 @@ pub struct SimulatedReplies {
     result: Logical<Reply>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = InferencePorts, resources = SimulatedReplies)]
 pub struct SimulatedInference {
     delay: Duration,
@@ -106,13 +106,6 @@ pub struct SimulatedInference {
 
 #[reactions]
 impl SimulatedInference {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            delay: Duration::ZERO,
-        }
-    }
-
     #[reaction]
     fn configure(&mut self, #[trigger(settings)] settings: &Settings) {
         self.delay = settings.delay;

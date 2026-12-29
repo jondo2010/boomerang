@@ -9,6 +9,7 @@ pub struct Children {
     repeat: Logical<()>,
 }
 
+#[derive(Default)]
 pub struct Microsteps;
 impl Reactor for Microsteps {
     type Config = ();
@@ -24,10 +25,6 @@ impl Reactor for Microsteps {
 }
 #[reactions]
 impl Microsteps {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[reaction(start)]
     fn first(&self, #[write(d.x)] mut x: Out<u32>, mut repeat: Schedule<()>) -> ReactionResult {
         x.set(1)?;

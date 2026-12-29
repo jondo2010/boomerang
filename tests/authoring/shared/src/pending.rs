@@ -25,19 +25,9 @@ pub struct Local {
     #[mode(State::Active)]
     work: Logical<u32>,
     #[mode(State::Active)]
+    #[default(rx::Once(5))]
     local_timer: rx::Once,
 }
-impl Default for Local {
-    fn default() -> Self {
-        Self {
-            modes: Default::default(),
-            pulse: Default::default(),
-            work: Default::default(),
-            local_timer: rx::Once(5),
-        }
-    }
-}
-
 #[derive(Default, Reactor)]
 #[reactor(resources=Local, config=bool)]
 pub struct Pending {

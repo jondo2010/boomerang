@@ -154,18 +154,10 @@ mod callbacks {
 
     #[derive(Resources)]
     struct CombinedEvents {
+        #[default(Timer::every(core::time::Duration::from_millis(200)))]
         tick: Timer,
         reply: Physical<u32>,
     }
-    impl Default for CombinedEvents {
-        fn default() -> Self {
-            Self {
-                tick: Timer::periodic(200_000_000),
-                reply: Default::default(),
-            }
-        }
-    }
-
     #[derive(Reactor)]
     #[reactor(resources=CombinedEvents, config=Requests)]
     struct Combined {
@@ -286,6 +278,7 @@ mod owned_inputs {
         sensors: [Child<Device>; 2],
     }
 
+    #[derive(Default)]
     struct Pair;
 
     impl Reactor for Pair {
@@ -301,12 +294,7 @@ mod owned_inputs {
     }
 
     #[reactions]
-    impl Pair {
-        #[init]
-        fn new(_: ()) -> Self {
-            Self
-        }
-    }
+    impl Pair {}
 
     #[test]
     fn each_initializer_targets_its_own_instance() -> anyhow::Result<()> {

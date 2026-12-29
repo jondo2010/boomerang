@@ -2,7 +2,7 @@ use boomerang::prelude::*;
 use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 struct HelloWorld2 {
     success: bool,
     stopped: bool,
@@ -10,13 +10,6 @@ struct HelloWorld2 {
 
 #[reactions]
 impl HelloWorld2 {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self {
-            success: false,
-            stopped: false,
-        }
-    }
     #[reaction(startup)]
     fn start(&mut self, tag: Tag) {
         assert_eq!(tag, Tag::ZERO);
@@ -41,6 +34,7 @@ struct Children {
     _a: Child<HelloWorld2>,
 }
 
+#[derive(Default)]
 struct HelloWorld;
 impl Reactor for HelloWorld {
     type Config = ();
@@ -54,12 +48,7 @@ impl Reactor for HelloWorld {
 }
 
 #[reactions]
-impl HelloWorld {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-}
+impl HelloWorld {}
 
 fn execute(runner: Runner) -> anyhow::Result<Run> {
     let mut app = TopologyBuilder::new("hello_world")?;

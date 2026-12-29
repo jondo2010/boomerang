@@ -295,3 +295,17 @@ mod modes {
         fn wrong_group(&self, #[reset(Foreign::Ready)] _: rx::Transition) {}
     }
 }
+
+// A handwritten initializer can override a unit-configured state's default.
+#[derive(Default, rx::Reactor)]
+struct Manual;
+
+#[rx::reactions]
+#[init(manual)]
+impl Manual {}
+
+impl rx::Initialize for Manual {
+    fn initialize(_: ()) -> Result<Self, rx::Error> {
+        Ok(Self)
+    }
+}

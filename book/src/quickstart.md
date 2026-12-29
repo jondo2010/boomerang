@@ -51,10 +51,10 @@ The timer belongs to the source.
 Put it in the private resources so other components see only the output.
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:11:24}}
+{{#include ../../examples/deployment/src/components.rs:11:17}}
 ```
 
-`Timer::periodic` takes a period in nanoseconds.
+`Timer::every` starts at logical time zero. The duration sets the interval between ticks.
 The default resources give each source instance its own timer.
 
 ## Publish a value
@@ -62,12 +62,12 @@ The default resources give each source instance its own timer.
 The source needs one piece of mutable state, the next integer to send.
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:26:52}}
+{{#include ../../examples/deployment/src/components.rs:19:40}}
 ```
 
 The `#[reactor]` attribute associates the state with its interface and resources.
-The constructor takes `()` because this instance needs no configuration.
-The runtime calls it before the first reaction.
+The field attribute `#[default(1)]` sets the first value to one.
+This instance needs no configuration. The runtime uses `Source::default()` before the first reaction.
 
 The `tick` trigger names the timer.
 The `Out<u32>` parameter gives the reaction permission to write the only output.
@@ -82,7 +82,7 @@ The guard prevents further writes while shutdown proceeds.
 ## Receive the value
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:54:88}}
+{{#include ../../examples/deployment/src/components.rs:42:70}}
 ```
 
 The receiver has only one input. The macro infers the trigger from the borrowed `&u32`.
@@ -130,7 +130,7 @@ cargo run -q -p boomerang --example deployment -- --timeout 500ms
 The timeout includes the tick at 500 ms. Expect three deliveries and a next value of four.
 Restore the original timeout by omitting the flag.
 
-For a second experiment, change the period to `125_000_000` in `Clock::default`.
+For a second experiment, change `from_millis(250)` to `from_millis(125)` on `Clock::tick`.
 Predict the last delivery time before you run the example.
 Four intervals now take 500 ms. The number of values stays the same.
 Restore the period before you follow the [federation chapter](static-federation.md).

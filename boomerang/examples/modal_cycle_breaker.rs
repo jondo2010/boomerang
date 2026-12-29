@@ -31,15 +31,11 @@ struct ModesOnly {
     modes: Modes<State>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = Pair, resources = ModesOnly)]
 struct Breaker;
 #[reactions]
 impl Breaker {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
     #[mode(State::Idle)]
     #[reaction(left_in)]
     fn left(&self, #[write(left_out)] mut out: Out<()>) -> ReactionResult {

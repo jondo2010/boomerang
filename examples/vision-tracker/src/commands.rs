@@ -64,17 +64,12 @@ pub struct Scenario {
     event: Logical<Command>,
 }
 
-#[derive(Reactor)]
+#[derive(Default, Reactor)]
 #[reactor(interface = SourcePorts, resources = Scenario)]
 pub struct Script;
 
 #[reactions]
 impl Script {
-    #[init]
-    fn new(_: ()) -> Self {
-        Self
-    }
-
     #[reaction(startup)]
     fn start(&self, mut event: Schedule<Command>) -> ReactionResult {
         use Command::*;

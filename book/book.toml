@@ -5,6 +5,7 @@ src = "src"
 title = "Boomerang Documentation"
 
 [preprocessor.lini]
+after = ["links"]
 
 [output.html]
 site-url = "/book/"

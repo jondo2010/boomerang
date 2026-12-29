@@ -13,9 +13,14 @@ ROOT = SITE.parent
 def render_homepage(output: Path) -> None:
     diagrams = SITE / "static/diagrams"
     diagrams.mkdir(parents=True, exist_ok=True)
+    style = (ROOT / "boomerang_builder/src/compiler/diagram/orbit.style").read_text(encoding="utf-8")
     for source in sorted((SITE / "diagrams").glob("*.lini")):
         svg = diagrams / source.with_suffix(".svg").name
-        subprocess.run(["lini", "--strict", "--static", source, "-o", svg], check=True)
+        diagram = source.read_text(encoding="utf-8").replace("{{orbit}}", style)
+        subprocess.run(
+            ["lini", "--strict", "--static", "-", "-o", svg],
+            input=diagram, encoding="utf-8", check=True,
+        )
 
     subprocess.run(["zola", "build", "--output-dir", output], cwd=SITE, check=True)
 

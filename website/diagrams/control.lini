@@ -1,25 +1,14 @@
 {
+  {{orbit}}
   fill: none;
-  --ink: #192554;
-  --orbit: #4649d3;
-  --mist: #ebeefe;
-  --mint: #ccf1ed;
-  --pine: #126560;
-  --peach: #ffe7d4;
-  --rust: #a5451a;
-  font-size: 17; color: --ink; gap: 48; align: center;
-  |box| { radius: 18; padding: 13 17; stroke: #a5b2e7; fill: #ffffff; }
-  |-| { stroke: --orbit; }
-  .speed { fill: --mint; stroke: #6fbfb7; color: --pine; }
-  .motor { fill: --orbit; color: #ffffff; stroke: --orbit; }
-
+  font-size: 17; gap: 48; align: center;
 }
 
 |column#events| { gap: 24; } [
   |box#clock| "Timer\nEvery 1 ms" { color: --orbit; width: 154; }
-  |box#wheel| "Wheel sensor\nOn change" .speed { width: 154; }
+  |signal#wheel| "Wheel sensor\nOn change" { width: 154; }
 ]
-|box#motor| "Controller\nSet torque" .motor
+|processor#motor| "Controller\nSet torque"
 
 events.clock -> motor
 events.wheel -> motor

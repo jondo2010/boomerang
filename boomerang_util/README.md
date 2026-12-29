@@ -41,8 +41,10 @@ The CLI uses native pacing by default.
 - `--trace` streams reaction bindings, dispatches, entries and returns. Select scheduler decisions with `--trace=boomerang::runtime=debug`.
 - `--bounded-trace[=RECORDS]` requires the `bounded-tracing` feature. It retains 64 records by default. Select a positive capacity before execution.
 - `--print-debug-info` summarizes the execution policy, timers, reaction ranks and connections. Each section shows up to six entries.
-- `--reaction-graph` writes PlantUML to `target/boomerang/diagrams/<application>.puml` under the current directory.
-  Supply a file with `--reaction-graph model.puml`. The environment setting `BOOM_REACTION_GRAPH=true` selects the default file.
+- `--reaction-graph` writes Lini to `target/boomerang/diagrams/<application>.lini` under the current directory.
+  Supply a file with `--reaction-graph model.lini`. The environment setting `BOOM_REACTION_GRAPH=true` selects the default file.
+- `--reaction-graph-layout` selects `auto`, `expanded`, `panels` or `split` at runtime.
+  See [Inspecting a run](../book/src/diagnostics.md#inspect-the-reactor-graph) for output names and rendering commands.
 
 
 ## Shared diagnostics

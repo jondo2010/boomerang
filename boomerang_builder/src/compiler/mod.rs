@@ -42,6 +42,7 @@ mod debug;
 /// Explicit deployment selections supplied to the compiler.
 mod deployment;
 mod diagram;
+pub use diagram::{LiniDiagram, LiniLayout};
 mod placement_builder;
 pub use placement_builder::{
     DeploymentBuilder, DeploymentPlan, Destination, EnclaveHandle, FederateHandle,

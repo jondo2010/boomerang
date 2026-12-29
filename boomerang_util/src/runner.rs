@@ -6,6 +6,7 @@ mod telemetry;
 use crate::RunnerOptions;
 use anyhow::{Context, Result};
 use boomerang::{
+    builder::compiler::LiniLayout,
     runtime::{Pacing, Run},
     CompiledApplication, ConfiguredGraph, RunOptions,
 };
@@ -19,9 +20,13 @@ pub struct Runner {
     #[command(flatten)]
     diagnostics: RunnerOptions,
 
-    /// Write a PlantUML diagram. Supply a path to override the default output file.
+    /// Write a Lini diagram. Supply a path to override the default output file.
     #[arg(long, num_args = 0..=1, value_name = "FILE")]
     reaction_graph: Option<Option<PathBuf>>,
+
+    /// Choose auto, expanded, panels or split for --reaction-graph.
+    #[arg(long, value_parser = parse_layout, default_value = "auto")]
+    reaction_graph_layout: LiniLayout,
 
     /// Summarize pacing, timers, reaction ranks and connections.
     #[arg(long)]
@@ -78,7 +83,14 @@ impl Runner {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("Cannot create {}", parent.display()))?;
             }
-            std::fs::write(&path, topology.create_plantuml_graph())
+            let diagram = topology.lini_diagram(self.reaction_graph_layout);
+            for (alias, source) in diagram.details {
+                let detail = path.with_extension(format!("{alias}.lini"));
+                std::fs::write(&detail, source)
+                    .with_context(|| format!("Cannot write {}", detail.display()))?;
+                eprintln!("Wrote {}", detail.display());
+            }
+            std::fs::write(&path, diagram.main)
                 .with_context(|| format!("Cannot write {}", path.display()))?;
             eprintln!("Wrote {}", path.display());
         }
@@ -102,6 +114,17 @@ impl Runner {
     }
 }
 
+/// Keep CLI parsing outside the compiler.
+fn parse_layout(value: &str) -> std::result::Result<LiniLayout, String> {
+    match value {
+        "auto" => Ok(LiniLayout::Auto),
+        "expanded" => Ok(LiniLayout::Expanded),
+        "panels" => Ok(LiniLayout::Panels),
+        "split" => Ok(LiniLayout::Split),
+        _ => Err("Select auto, expanded, panels or split.".into()),
+    }
+}
+
 /// Keep the default diagram under the caller's working directory.
 fn diagram_output_path(name: &str) -> PathBuf {
     let stem: String = name
@@ -111,7 +134,7 @@ fn diagram_output_path(name: &str) -> PathBuf {
             _ => '_',
         })
         .collect();
-    PathBuf::from("target/boomerang/diagrams").join(format!("{stem}.puml"))
+    PathBuf::from("target/boomerang/diagrams").join(format!("{stem}.lini"))
 }
 
 /// Run a configured graph with command-line options and native pacing by default.

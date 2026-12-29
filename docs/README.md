@@ -22,9 +22,29 @@ See the [quickstart](../book/src/quickstart.md) for a working example.
 
 ````markdown
 ```lini
+{
+  {{#include ../../boomerang_builder/src/compiler/diagram/orbit.style}}
+  fill: --paper; gap: 96;
+}
+|signal#source| "source"
+|processor#sink| "sink"
 source -> sink "u32"
 ```
 ````
+
+The include path is relative to a chapter in `book/src/`.
+The website and the reactor diagram generator use the same [stylesheet](../boomerang_builder/src/compiler/diagram/orbit.style).
+
+## Generate reactor diagrams
+
+Call `compiled.topology().create_lini_graph()` for a single self-contained source.
+For explicit layout selection, use `compiled.topology().lini_diagram(LiniLayout::Split)`.
+The returned `LiniDiagram` contains the main source and a map of detail sources by alias.
+Both types live in `boomerang::builder::compiler`.
+The generator requires no external process. The Lini CLI renders the result.
+
+See [the runner examples](../book/src/diagnostics.md#inspect-the-reactor-graph) for command-line use.
+Run `bash scripts/check-lini.sh` to check the generated diagrams with Lini 1.2.0.
 
 ## Planned work
 

@@ -482,9 +482,13 @@ fn enclave_accepts_a_disconnected_parentless_reactor() {
             None,
         ))
         .unwrap();
-    let diagram = builder.finish().unwrap().create_plantuml_graph();
-    assert!(diagram.contains("vehicle/root"));
-    assert!(diagram.contains(r#"vehicle/other\"root"#));
+    use crate::compiler::LiniLayout;
+    let topology = builder.finish().unwrap();
+    for layout in [LiniLayout::Auto, LiniLayout::Panels, LiniLayout::Split] {
+        let diagram = topology.lini_diagram(layout).main;
+        assert!(diagram.contains("\"root\""));
+        assert!(diagram.contains(r#"other\"root"#));
+    }
 }
 
 #[test]
@@ -841,13 +845,7 @@ fn reactor_and_port_bank_metadata_round_trip() {
         ports.push(port);
     }
     let topology = builder.finish().unwrap();
-    assert_eq!(
-        topology
-            .create_plantuml_graph()
-            .matches("-[thickness=2]->")
-            .count(),
-        1
-    );
+    assert_eq!(topology.create_lini_graph().matches(" .bus\n").count(), 1);
     for (index, reactor) in reactors.iter().enumerate() {
         let bank = topology.reactor(reactor).unwrap().bank().unwrap();
         assert_eq!((bank.index(), bank.total()), (index as u32, 2));

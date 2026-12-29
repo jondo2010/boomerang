@@ -1,33 +1,21 @@
 {
+  {{orbit}}
   fill: none;
-  --ink: #192554;
-  --orbit: #4649d3;
-  --mist: #ebeefe;
-  --mint: #ccf1ed;
-  --pine: #126560;
-  --peach: #ffe7d4;
-  --rust: #a5451a;
-  font-size: 17; color: --ink; gap: 48; align: center;
-  |box| { radius: 18; padding: 13 17; stroke: #a5b2e7; fill: #ffffff; }
-  |-| { stroke: --orbit; }
-  .speed { fill: --mint; stroke: #6fbfb7; color: --pine; }
-  .motor { fill: --orbit; color: #ffffff; stroke: --orbit; }
-  .drive { fill: --peach; stroke: #efa97d; color: --rust; }
-  .host { fill: --mist; radius: 24; gap: 18; padding: 20; }
+  font-size: 17; gap: 48; align: center;
   gap: 120;
 }
 
-|box#a| "Federate A  /  Sensor host" .host [
+|host#a| "Federate A  /  Sensor host" [
   |box#worker| "Scheduler A" [
-    |box| "Speed" .speed
+    |signal| "Speed"
   ]
 ]
-|box#rti| "Central RTI\nCoordinator" .motor
-|box#b| "Federate B  /  Motor host" .host [
+|processor#rti| "Central RTI\nCoordinator"
+|host#b| "Federate B  /  Motor host" [
   |box#worker| "Scheduler B" [
     |row| { gap: 46; } [
-      |box#m| "Motor" .motor
-      |box#d| "Drive" .drive
+      |processor#m| "Motor"
+      |actuator#d| "Drive"
       m -> d
     ]
   ]

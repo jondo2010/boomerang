@@ -1,0 +1,17 @@
+  --ink: #192554;
+  --orbit: #4649d3;
+  --mist: #ebeefe;
+  --mint: #ccf1ed;
+  --pine: #126560;
+  --peach: #ffe7d4;
+  --rust: #a5451a;
+  --paper: #f8f9ff;
+  --line: #a5b2e7;
+  --card: #ffffff;
+  color: --ink;
+  |box| { radius: 18; padding: 13 17; stroke: --line; fill: --card; }
+  |-| { stroke: --orbit; }
+  |signal::box| { fill: --mint; stroke: #6fbfb7; color: --pine; }
+  |processor::box| { fill: --orbit; color: --card; stroke: --orbit; }
+  |actuator::box| { fill: --peach; stroke: #efa97d; color: --rust; }
+  |host::box| { fill: --mist; radius: 24; gap: 18; padding: 20; }

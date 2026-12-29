@@ -5,9 +5,12 @@ The source owns a counter. The receiver decides when to stop.
 Neither reactor needs a reference to the other.
 
 ```lini
-{ gap: 96 }
-|box#source| "source.output" { fill: --teal-wash; stroke: --teal-deep }
-|box#sink| "sink.input" { fill: --sky-wash; stroke: --sky-deep }
+{
+  {{#include ../../boomerang_builder/src/compiler/diagram/orbit.style}}
+  fill: --paper; gap: 96;
+}
+|signal#source| "source.output"
+|processor#sink| "sink.input"
 source -> sink "u32"
 ```
 

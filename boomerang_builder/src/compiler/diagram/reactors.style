@@ -1,0 +1,33 @@
+  gap: 100; fill: --paper; padding: 24; clearance: 6; font-size: 15;
+  |reactor::group| {
+    stroke-style: solid; stroke: --line; fill: --card; radius: 18; padding: 52 46 30 46; gap: 34;
+  }
+  |name::block| {
+    pin: top; translate: 0 19; font-weight: semibold; color: --ink;
+  }
+  |port::block| { width: 12; height: 14; } [
+    |poly| { pin: center; points: 0 0, 12 7, 0 14; fill: --ink; stroke: none; }
+  ]
+  |tag::block| { font-size: 12; color: --ink; pin: bottom; translate: 0 13; }
+  |-| { stroke-width: 2; }
+  .dep { stroke: --pine; }
+  |multi::block| { width: 12; height: 14; } [
+    |poly| {
+      pin: center; points: 0 0, 12 7, 0 14; fill: --card; stroke: --ink; stroke-width: 2.5;
+    }
+  ]
+  |start::oval| {
+    width: 16; height: 16; padding: 0; fill: --rust; stroke: --rust;
+  }
+  |stop::diamond| {
+    width: 22; height: 22; padding: 0; fill: --peach; stroke: --rust;
+  }
+  |mode::group| {
+    stroke: --line; fill: --mist; radius: 18; padding: 50 28 24 28;
+  }
+  |small::block| { color: --pine; font-size: 13; }
+  |slot::block| {
+    width: 40; height: 28; radius: 6; fill: --mist; color: --orbit;
+  }
+  .self { fill: --orbit; color: --card; }
+  .bus { stroke-width: 3; }

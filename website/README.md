@@ -49,7 +49,8 @@ Use the full site on port 8000 to check book links and redirects.
 - Use the diagram component from `templates/figures.html` to supply an image name and alternative text.
 - Edit `examples/motor.rs` for the Rust listing. Zola loads the file and highlights its Rust syntax.
 - Edit the homepage diagrams under `diagrams/`. The build generates SVGs in `static/diagrams/`.
-- Use `lini --check --strict website/diagrams/timeline.lini` to check a single diagram.
+- Keep `{{orbit}}` inside each diagram stylesheet. The build inserts the [shared Lini rules](../boomerang_builder/src/compiler/diagram/orbit.style) there.
+- Run `python3 website/build.py` to check all diagrams with strict validation.
 - Keep the boomerang logo in `static/boomerang.svg`.
 - The book uses its own Lini fences. Its quickstart illustrates a different application.
 

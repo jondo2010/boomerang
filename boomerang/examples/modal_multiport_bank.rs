@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -109,16 +108,17 @@ impl Parent {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_bank")?;
     app.component::<Parent>("main", ())?;
-    runner
-        .with_timeout(std::time::Duration::from_nanos(1))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(std::time::Duration::from_nanos(1))
+        .dispatch(build()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

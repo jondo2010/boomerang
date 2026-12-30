@@ -9,7 +9,8 @@ include!("../examples/deployment.rs");
 use boomerang::runtime::Terminal;
 #[test]
 fn shared_source_stops_after_five_publications() -> Result<(), Box<dyn std::error::Error>> {
-    let (mut run, source) = execute(Runner::default())?;
+    let (graph, source) = build()?;
+    let mut run = Runner::default().run(graph)?;
     assert_eq!(run.terminal, Terminal::Graceful);
     assert_eq!(
         run.take_state::<components::Source>(&source).unwrap().next,
@@ -171,7 +172,7 @@ mod outcomes {
     fn multiple_effects_and_instances_keep_their_own_order() -> anyhow::Result<()> {
         let left = Calls::default();
         let right = Calls::default();
-        execute(Runner::default(), left.clone(), right.clone())?;
+        Runner::default().run(build(left.clone(), right.clone())?)?;
         assert_eq!(*left.lock().unwrap(), ["apply", "stop"]);
         assert_eq!(*right.lock().unwrap(), ["apply", "stop"]);
         Ok(())

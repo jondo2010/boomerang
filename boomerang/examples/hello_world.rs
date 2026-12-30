@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default, Reactor)]
@@ -50,14 +49,11 @@ impl Reactor for HelloWorld {
 #[reactions]
 impl HelloWorld {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("hello_world")?;
     app.component::<HelloWorld>("main", ())?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

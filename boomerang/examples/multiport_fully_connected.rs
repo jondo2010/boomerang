@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 const WIDTH: usize = 4;
@@ -86,14 +85,11 @@ impl Reactor for Network {
 #[reactions]
 impl Network {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("multiport_fully_connected")?;
     app.component::<Network>("main", ())?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

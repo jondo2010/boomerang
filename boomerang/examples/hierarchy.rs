@@ -96,12 +96,12 @@ fn main() -> anyhow::Result<()> {
     // The root declaration supplies all children and connections.
     let mut app = TopologyBuilder::new("hierarchy")?;
     app.component::<Hierarchy>("main", ())?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Both receivers get the same value at the source's logical tag.
-    for path in ["main/print", "main/print2"] {
-        let receiver = run.state::<Print>(path).expect("missing receiver");
-        assert_eq!(receiver.samples, [(2, Tag::ZERO)]);
-    }
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Both receivers get the same value at the source's logical tag.
+        for path in ["main/print", "main/print2"] {
+            let receiver = run.state::<Print>(path).expect("missing receiver");
+            assert_eq!(receiver.samples, [(2, Tag::ZERO)]);
+        }
+        Ok(())
+    })
 }

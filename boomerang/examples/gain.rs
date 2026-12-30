@@ -86,13 +86,13 @@ fn main() -> anyhow::Result<()> {
             factor: 2,
         },
     )?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Now, introspect the result. Pull the end state out of the `Recorder`.
-    let sink = run
-        .state::<Recorder>("main/sink")
-        .expect("missing recorder");
-    assert_eq!(sink.samples, [(2, Tag::ZERO)]);
-    println!("Scaled values: {:?}", sink.samples);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Now, introspect the result. Pull the end state out of the `Recorder`.
+        let sink = run
+            .state::<Recorder>("main/sink")
+            .expect("missing recorder");
+        assert_eq!(sink.samples, [(2, Tag::ZERO)]);
+        println!("Scaled values: {:?}", sink.samples);
+        Ok(())
+    })
 }

@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -122,22 +121,18 @@ impl Lifecycle {
     }
 }
 
-fn execute(runner: Runner, timeout: bool) -> anyhow::Result<Run> {
+fn build(timeout: bool) -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("lifecycle")?;
     app.component::<Lifecycle>("main", timeout)?;
-    if timeout {
-        runner.with_timeout(std::time::Duration::from_nanos(5))
-    } else {
-        runner
-    }
-    .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), false)?;
-    println!(
-        "Mode entries: {:?}",
-        run.state::<Lifecycle>("main").unwrap().entries
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build(false)?, |run| {
+        println!(
+            "Mode entries: {:?}",
+            run.state::<Lifecycle>("main").unwrap().entries
+        );
+        Ok(())
+    })
 }

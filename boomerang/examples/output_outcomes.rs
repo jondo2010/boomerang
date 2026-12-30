@@ -1,6 +1,5 @@
 // Direct effects report their outcome for each invocation.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::sync::{Arc, Mutex};
 
@@ -28,21 +27,22 @@ impl Driver {
     }
 }
 
-fn execute(runner: Runner, left: Calls, right: Calls) -> anyhow::Result<Run> {
+fn build(left: Calls, right: Calls) -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("pair")?;
     app.component::<Driver>("left", left)?;
     app.component::<Driver>("right", right)?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
     let left = Calls::default();
     let right = Calls::default();
-    execute(Runner::from_cli(), left.clone(), right.clone())?;
-    println!(
-        "Left {:?}, right {:?}",
-        left.lock().unwrap(),
-        right.lock().unwrap()
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build(left.clone(), right.clone())?, |_| {
+        println!(
+            "Left {:?}, right {:?}",
+            left.lock().unwrap(),
+            right.lock().unwrap()
+        );
+        Ok(())
+    })
 }

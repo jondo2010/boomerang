@@ -15,7 +15,7 @@ mod tracker;
 mod worker;
 
 use anyhow::Result;
-use boomerang_util::runner::Runner;
+use boomerang_util::runner::RunnerCli;
 use clap::Parser;
 use display::History;
 use topology::Run;
@@ -34,7 +34,7 @@ struct TrackerOptions {
     #[command(flatten)]
     live: live::LiveOptions,
     #[command(flatten)]
-    runner: Runner,
+    runner: RunnerCli,
 }
 
 fn main() -> Result<()> {
@@ -49,13 +49,14 @@ fn main() -> Result<()> {
         return options.live.run(options.runner, options.delay_ms);
     };
 
-    let result = options.runner.run(topology::build(run)?)?;
-    if options.scripted {
-        for update in &result.state::<History>("history").unwrap().0 {
-            update.print();
+    options.runner.dispatch(topology::build(run)?, |result| {
+        if options.scripted {
+            for update in &result.state::<History>("history").unwrap().0 {
+                update.print();
+            }
         }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 #[cfg(not(feature = "live"))]
@@ -71,7 +72,7 @@ mod live {
     }
 
     impl LiveOptions {
-        pub fn run(self, _: super::Runner, _: Option<u64>) -> anyhow::Result<()> {
+        pub fn run(self, _: super::RunnerCli, _: Option<u64>) -> anyhow::Result<()> {
             anyhow::bail!("This build supports --synthetic and --scripted.\n{HELP}")
         }
     }

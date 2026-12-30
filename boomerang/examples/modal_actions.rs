@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -109,19 +108,20 @@ impl Example {
     }
 }
 
-fn execute(runner: Runner, entry: Entry, timeout: u64) -> anyhow::Result<Run> {
+fn build(entry: Entry) -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_actions")?;
     app.component::<Example>("main", entry)?;
-    runner
-        .with_timeout(Duration::from_nanos(timeout))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), Entry::History, 10)?;
-    println!(
-        "Action deliveries: {:?}",
-        run.state::<Example>("main").unwrap().seen
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_nanos(10))
+        .dispatch(build(Entry::History)?, |run| {
+            println!(
+                "Action deliveries: {:?}",
+                run.state::<Example>("main").unwrap().seen
+            );
+            Ok(())
+        })
 }

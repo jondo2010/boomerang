@@ -1,6 +1,5 @@
 // Delay each doubled value by ten milliseconds of logical time.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -68,7 +67,7 @@ impl Sink {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("after")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
@@ -77,13 +76,14 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&source.ports.out, &doubler.ports.x),
         connect(&doubler.ports.y, &sink.ports.input).after(Duration::from_millis(10)),
     ])?;
-    runner
-        .with_timeout(Duration::from_secs(3))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(3))
+        .dispatch(build()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

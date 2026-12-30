@@ -66,22 +66,20 @@ fn receive(received: &mut u32, value: u32, tag: Tag, stop: Stop) -> ReactionResu
     Ok(())
 }
 
-fn execute(runner: Runner) -> anyhow::Result<(Run, Result<(), u32>)> {
+fn build() -> anyhow::Result<(ConfiguredGraph, mpsc::Receiver<u32>)> {
     let (requests, worker) = mpsc::channel();
     let mut app = TopologyBuilder::new("async_callback")?;
     app.component::<AsyncCallback>("main", requests)?;
     app.component::<Receiver>("receiver", ())?;
-    send_replies(runner, app.finish()?, "receiver", worker)
+    Ok((app.finish()?, worker))
 }
 
 fn send_replies(
     runner: Runner,
-    mut graph: ConfiguredGraph,
-    destination: &str,
+    compiled: boomerang::CompiledApplication,
+    reply: PhysicalSender<u32>,
     worker: mpsc::Receiver<u32>,
 ) -> anyhow::Result<(Run, Result<(), u32>)> {
-    let reply = graph.physical_input::<u32>(destination, "reply")?;
-    let compiled = graph.compile()?;
     let producer = std::thread::spawn(move || {
         for _ in 0..10 {
             let Ok(request) = worker.recv_timeout(Duration::from_secs(3)) else {
@@ -103,10 +101,14 @@ fn send_replies(
 }
 
 fn main() -> anyhow::Result<()> {
-    let (run, _) = execute(Runner::from_cli())?;
-    println!(
-        "Received {} replies",
-        run.state::<Receiver>("receiver").unwrap().received
-    );
-    Ok(())
+    let (mut graph, worker) = build()?;
+    let reply = graph.physical_input("receiver", "reply")?;
+    Runner::from_cli().dispatch_compiled(graph.compile()?, |runner, compiled| {
+        let (run, _) = send_replies(runner, compiled, reply, worker)?;
+        println!(
+            "Received {} replies",
+            run.state::<Receiver>("receiver").unwrap().received
+        );
+        Ok(())
+    })
 }

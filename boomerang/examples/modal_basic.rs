@@ -1,6 +1,5 @@
 // Two pulses activate different modes at successive logical times.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -68,17 +67,18 @@ impl ModalBasic {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_basic")?;
     app.component::<ModalBasic>("main", ())?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Mode changes: {:?}",
-        run.state::<ModalBasic>("main").unwrap().trace
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!(
+            "Mode changes: {:?}",
+            run.state::<ModalBasic>("main").unwrap().trace
+        );
+        Ok(())
+    })
 }

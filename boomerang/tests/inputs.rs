@@ -13,7 +13,13 @@ mod initialization {
     {
         let count = Arc::new(AtomicUsize::new(0));
         for supplied in [false, true] {
-            let run = execute(Runner::default(), supplied, count.clone())?;
+            let run = Runner::default()
+                .with_timeout(if supplied {
+                    Duration::from_millis(2)
+                } else {
+                    Duration::from_secs(1)
+                })
+                .run(build(supplied, count.clone())?)?;
             let state = run.state::<InputState>("main").unwrap();
             assert!(state.started);
             assert_eq!(state.received, if supplied { [7] } else { [42] });
@@ -189,7 +195,14 @@ mod callbacks {
 
     #[test]
     fn late_reply_returns_its_payload_after_timeout() -> anyhow::Result<()> {
-        let (run, sent) = execute(Runner::default().with_timeout(Duration::from_millis(20)))?;
+        let (mut graph, worker) = build()?;
+        let reply = graph.physical_input("receiver", "reply")?;
+        let (run, sent) = send_replies(
+            Runner::default().with_timeout(Duration::from_millis(20)),
+            graph.compile()?,
+            reply,
+            worker,
+        )?;
         assert_eq!(run.state::<AsyncCallback>("main").unwrap().requested, 1);
         assert_eq!(run.state::<Receiver>("receiver").unwrap().received, 0);
         assert_eq!(sent, Err(0));
@@ -201,7 +214,9 @@ mod callbacks {
         let (requests, worker) = mpsc::channel();
         let mut app = TopologyBuilder::new("async_callback")?;
         app.component::<Combined>("main", requests)?;
-        let (run, sent) = send_replies(Runner::default(), app.finish()?, "main", worker)?;
+        let mut graph = app.finish()?;
+        let reply = graph.physical_input("main", "reply")?;
+        let (run, sent) = send_replies(Runner::default(), graph.compile()?, reply, worker)?;
         let state = run.state::<Combined>("main").unwrap();
         assert_eq!((state.sender.requested, state.received), (10, 20));
         assert_eq!(sent, Ok(()));
@@ -214,7 +229,9 @@ mod clock {
 
     #[test]
     fn physical_rescheduling_respects_minimum_delay() -> anyhow::Result<()> {
-        let run = execute(Runner::default())?;
+        let run = Runner::default()
+            .with_timeout(Duration::from_millis(1500))
+            .run(build()?)?;
         assert!(run.state::<SlowingClock>("main").unwrap().expected >= 500_000_000);
         Ok(())
     }
@@ -225,7 +242,9 @@ mod inactive_mode {
 
     #[test]
     fn modal_physical_action_is_dropped_when_inactive_at_event_tag() -> anyhow::Result<()> {
-        let run = execute(Runner::default())?;
+        let run = Runner::default()
+            .with_timeout(Duration::from_millis(70))
+            .run(build()?)?;
         let state = run.state::<ModalPhysicalAction>("main").unwrap();
         assert!(state.left && state.resumed && !state.fired);
         Ok(())

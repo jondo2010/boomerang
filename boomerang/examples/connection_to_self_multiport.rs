@@ -75,14 +75,14 @@ fn main() -> anyhow::Result<()> {
     // The parent creates the entire bank when the application adds it.
     let mut app = TopologyBuilder::new("connection_to_self_multiport")?;
     app.component::<Loopback>("main", ())?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Use the bank index in the path to inspect each node separately.
-    for i in 0..NODES {
-        let node = run
-            .state::<Node>(&format!("main/nodes[{i}]"))
-            .expect("missing node");
-        assert!(node.received);
-    }
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Use the bank index in the path to inspect each node separately.
+        for i in 0..NODES {
+            let node = run
+                .state::<Node>(&format!("main/nodes[{i}]"))
+                .expect("missing node");
+            assert!(node.received);
+        }
+        Ok(())
+    })
 }

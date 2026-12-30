@@ -4,7 +4,6 @@
 //
 // Ported from https://github.com/lf-lang/lingua-franca/blob/master/test/C/src/SlowingClock.lf
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -45,16 +44,17 @@ impl SlowingClock {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("slowing_clock")?;
     app.component::<SlowingClock>("main", ())?;
-    runner
-        .with_timeout(Duration::from_secs(1))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(1))
+        .dispatch(build()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

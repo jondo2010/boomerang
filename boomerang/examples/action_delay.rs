@@ -1,6 +1,5 @@
 // Deliver a logical action after a delay.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -71,7 +70,7 @@ impl Sink {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("action_delay")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
@@ -80,11 +79,8 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&source.ports.out, &delay.ports.input),
         connect(&delay.ports.out, &sink.ports.input),
     ])?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

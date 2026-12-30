@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -52,18 +51,19 @@ impl Breaker {
     }
 }
 
-fn local_cycle(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("breaker")?;
     let node = app.component::<Breaker>("main", ())?;
     app.connections([
         connect(&node.ports.left_out, &node.ports.right_in),
         connect(&node.ports.right_out, &node.ports.left_in),
     ])?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = local_cycle(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

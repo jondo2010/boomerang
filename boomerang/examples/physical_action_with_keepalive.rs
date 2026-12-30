@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 use std::{sync::mpsc, time::Duration};
@@ -41,7 +40,7 @@ impl Main {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<(Run, Result<(), u32>)> {
+fn main() -> anyhow::Result<()> {
     let (ready, start) = mpsc::channel();
     let mut app = TopologyBuilder::new("physical_action_with_keepalive")?;
     app.component::<Main>("main", ())?;
@@ -49,26 +48,23 @@ fn execute(runner: Runner) -> anyhow::Result<(Run, Result<(), u32>)> {
     let mut graph = app.finish()?;
     let tx = graph.physical_input::<u32>("main", "act")?;
     // Finish compilation before the sender starts its startup watchdog.
-    let compiled = graph.compile()?;
-    let worker = std::thread::spawn(move || {
-        let watchdog = if cfg!(miri) { 60 } else { 2 };
-        if start.recv_timeout(Duration::from_secs(watchdog)).is_err() {
-            return Err(434);
-        }
-        std::thread::sleep(Duration::from_millis(20));
-        tx.send(434)
-    });
+    Runner::from_cli().dispatch_compiled(graph.compile()?, |runner, compiled| {
+        let worker = std::thread::spawn(move || {
+            let watchdog = if cfg!(miri) { 60 } else { 2 };
+            if start.recv_timeout(Duration::from_secs(watchdog)).is_err() {
+                return Err(434);
+            }
+            std::thread::sleep(Duration::from_millis(20));
+            tx.send(434)
+        });
 
-    let result = runner.run_compiled(compiled);
-    let sent = worker.join().expect("input thread panicked");
-    Ok((result?, sent))
-}
-
-fn main() -> anyhow::Result<()> {
-    let (run, _) = execute(Runner::from_cli())?;
-    println!(
-        "Received input: {}",
-        run.state::<Main>("main").unwrap().success
-    );
-    Ok(())
+        let result = runner.run_compiled(compiled);
+        let _ = worker.join().expect("input thread panicked");
+        let run = result?;
+        println!(
+            "Received input: {}",
+            run.state::<Main>("main").unwrap().success
+        );
+        Ok(())
+    })
 }

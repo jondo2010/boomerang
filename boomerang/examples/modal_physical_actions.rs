@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 use std::time::Duration;
@@ -79,18 +78,20 @@ impl ModalPhysicalAction {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_physical_actions")?;
     app.component::<ModalPhysicalAction>("main", ())?;
-    let graph = app.finish()?;
-    runner.with_timeout(Duration::from_millis(70)).run(graph)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Inactive action fired: {:?}",
-        run.state::<ModalPhysicalAction>("main").unwrap().fired
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_millis(70))
+        .dispatch(build()?, |run| {
+            println!(
+                "Inactive action fired: {:?}",
+                run.state::<ModalPhysicalAction>("main").unwrap().fired
+            );
+            Ok(())
+        })
 }

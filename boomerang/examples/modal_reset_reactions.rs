@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -78,16 +77,17 @@ impl Reset {
     }
 }
 
-fn execute(runner: Runner, enter: bool) -> anyhow::Result<Run> {
+fn build(enter: bool) -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("reset")?;
     app.component::<Reset>("main", enter)?;
-    runner
-        .with_timeout(std::time::Duration::from_nanos(10))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), true)?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(std::time::Duration::from_nanos(10))
+        .dispatch(build(true)?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

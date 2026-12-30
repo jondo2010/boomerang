@@ -1,6 +1,5 @@
 // Observe the order of mode-specific and shared reactions.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -72,19 +71,20 @@ impl MixedReactions {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("mixed_reactions")?;
     app.component::<MixedReactions>("main", ())?;
-    runner
-        .with_timeout(core::time::Duration::from_millis(250))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Reaction order: {:?}",
-        run.state::<MixedReactions>("main").unwrap().x
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(core::time::Duration::from_millis(250))
+        .dispatch(build()?, |run| {
+            println!(
+                "Reaction order: {:?}",
+                run.state::<MixedReactions>("main").unwrap().x
+            );
+            Ok(())
+        })
 }

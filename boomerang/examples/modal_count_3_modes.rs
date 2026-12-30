@@ -1,6 +1,5 @@
 // Each pulse selects one mode. The advance action starts the next cycle step.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -108,17 +107,18 @@ impl ModalCount3Modes {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_count_3_modes")?;
     app.component::<ModalCount3Modes>("main", ())?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Modes: {:?}",
-        run.state::<ModalCount3Modes>("main").unwrap().sequence
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!(
+            "Modes: {:?}",
+            run.state::<ModalCount3Modes>("main").unwrap().sequence
+        );
+        Ok(())
+    })
 }

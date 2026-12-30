@@ -1,6 +1,5 @@
 // Check action presence at startup and after a one-nanosecond delay.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use core::time::Duration;
 
@@ -42,17 +41,18 @@ impl ActionIsPresent {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("action_is_present")?;
     app.component::<ActionIsPresent>("main", ())?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Action observed: {:?}",
-        run.state::<ActionIsPresent>("main").unwrap().success
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!(
+            "Action observed: {:?}",
+            run.state::<ActionIsPresent>("main").unwrap().success
+        );
+        Ok(())
+    })
 }

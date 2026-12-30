@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Interface, Default)]
@@ -36,7 +35,7 @@ impl B {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("cycle")?;
     let a = app.component::<A>("a", ())?;
     let b = app.component::<B>("b", ())?;
@@ -44,11 +43,8 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&a.ports.y, &b.ports.x),
         connect(&b.ports.y, &a.ports.x),
     ])?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Feedback received: {:?}", run.state::<B>("b").unwrap().0);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Feedback received: {:?}", run.state::<B>("b").unwrap().0);
+        Ok(())
+    })
 }

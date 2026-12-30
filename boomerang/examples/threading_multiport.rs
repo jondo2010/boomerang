@@ -90,13 +90,13 @@ fn main() -> anyhow::Result<()> {
     // The pipeline owns the source, the worker bank and the destination.
     let mut app = TopologyBuilder::new("threading_multiport")?;
     app.component::<Pipeline>("main", ())?;
-    let run = Runner::from_cli()
+    Runner::from_cli()
         .with_timeout(Duration::from_secs(2))
-        .run(app.finish()?)?;
-
-    let destination = run
-        .state::<Destination>("main/destination")
-        .expect("missing destination");
-    println!("Worker results received: {}", destination.received);
-    Ok(())
+        .dispatch(app.finish()?, |run| {
+            let destination = run
+                .state::<Destination>("main/destination")
+                .expect("missing destination");
+            println!("Worker results received: {}", destination.received);
+            Ok(())
+        })
 }

@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -93,19 +92,16 @@ impl Example {
     }
 }
 
-fn execute(runner: Runner, entry: Entry, timeout: u64) -> anyhow::Result<Run> {
-    let mut app = TopologyBuilder::new("modal_timers")?;
-    app.component::<Example>("main", entry)?;
-    runner
-        .with_timeout(Duration::from_nanos(timeout))
-        .run(app.finish()?)
-}
-
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), Entry::History, 10)?;
-    println!(
-        "Timer tags: {:?}",
-        run.state::<Example>("main").unwrap().seen
-    );
-    Ok(())
+    let mut app = TopologyBuilder::new("modal_timers")?;
+    app.component::<Example>("main", Entry::History)?;
+    Runner::from_cli()
+        .with_timeout(Duration::from_nanos(10))
+        .dispatch(app.finish()?, |run| {
+            println!(
+                "Timer tags: {:?}",
+                run.state::<Example>("main").unwrap().seen
+            );
+            Ok(())
+        })
 }

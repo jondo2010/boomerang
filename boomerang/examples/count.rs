@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use core::time::Duration;
 
@@ -52,19 +51,20 @@ impl<T: CountData> Count<T> {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("count")?;
     app.component::<Count<i32>>("main", ())?;
-    runner
-        .with_timeout(Duration::from_secs(3))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Final count: {}",
-        run.state::<Count<i32>>("main").unwrap().count
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(3))
+        .dispatch(build()?, |run| {
+            println!(
+                "Final count: {}",
+                run.state::<Count<i32>>("main").unwrap().count
+            );
+            Ok(())
+        })
 }

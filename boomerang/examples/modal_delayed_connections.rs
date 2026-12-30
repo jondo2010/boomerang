@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -188,19 +187,20 @@ impl Parent {
     }
 }
 
-fn execute(runner: Runner, history: bool) -> anyhow::Result<Run> {
+fn build(history: bool) -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_delay")?;
     app.component::<Parent>("main", history)?;
-    runner
-        .with_timeout(Duration::from_nanos(15))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), true)?;
-    println!(
-        "Delivery tags: {:?}",
-        run.state::<Sink>("main/sink").unwrap().0
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_nanos(15))
+        .dispatch(build(true)?, |run| {
+            println!(
+                "Delivery tags: {:?}",
+                run.state::<Sink>("main/sink").unwrap().0
+            );
+            Ok(())
+        })
 }

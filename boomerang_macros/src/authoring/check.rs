@@ -1,7 +1,7 @@
 //! Emit type obligations at the user-written parameter or selector.
 use super::{
     path,
-    syntax::{Binding, Reaction},
+    syntax::{Binding, Parameter, Reaction},
 };
 use proc_macro2::TokenStream;
 use quote::{quote, quote_spanned};
@@ -46,7 +46,7 @@ pub fn field(
         g.params
             .push(syn::GenericParam::Type(syn::TypeParam::from(Ident::new(
                 name,
-                id.span(),
+                proc_macro2::Span::call_site(),
             ))));
     }
     g.params.push(syn::parse_quote!(__Tail));
@@ -76,8 +76,13 @@ fn parameter_span(ty: &Type) -> proc_macro2::Span {
 /// Emit compile-time checks for reaction triggers, modes and parameter bindings.
 pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
     let mut checks = Vec::new();
-    let check_mode =
-        |m: &syn::Path| quote_spanned!(m.span()=>#api::check::mode::<Self::Declaration,_,_>(#m););
+    // Keep the diagnostic on the selected resource. Do not assign its span to
+    // the check module or function names, which editors also use for hover.
+    let resource = quote!(#api::check::resource);
+    let trigger = quote!(#api::check::Trigger);
+    let limit = quote!(#api::check::Limit);
+    let bind = quote!(#api::check::bind);
+    let check_mode = |m: &syn::Path| quote!(#api::check::mode::<Self::Declaration,_,_>(#m););
     if let Some(m) = &r.mode {
         checks.push(check_mode(m));
     }
@@ -86,18 +91,19 @@ pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
         && !r
             .params
             .iter()
-            .any(|(_, b, _)| matches!(b, Binding::Trigger(_)))
+            .any(|p| matches!(p.binding, Binding::Trigger(_)))
     {
-        let mut sources =
-            quote_spanned!(r.id.span()=> (#api::check::Missing, #api::check::Missing));
-        for (ty, binding, _) in &r.params {
+        let missing = quote!(#api::check::Missing);
+        let mut sources = quote_spanned!(r.id.span()=> (#missing, #missing));
+        for Parameter { ty, binding, .. } in &r.params {
             let source = match binding {
                 Binding::Read(_) => quote!(#api::check::One<#api::check::Read>),
                 _ => quote!(<<#ty as #api::Param>::Access as #api::check::Activation>::Source),
             };
             sources = quote_spanned!(r.id.span()=>(#sources,#source));
         }
-        checks.push(quote_spanned!(r.id.span()=>#api::check::activation::<#sources>();));
+        let activation = quote!(#api::check::activation);
+        checks.push(quote_spanned!(r.id.span()=>#activation::<#sources>();));
     }
     for path in &r.triggers {
         if matches!(path.to_string().as_str(), "startup" | "shutdown")
@@ -106,19 +112,20 @@ pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
             continue;
         }
         let key = path.selector(api);
-        checks.push(quote_spanned!(path.span()=>#api::check::resource::<Self::Declaration,#api::check::Trigger,#key,_,_>();));
+        checks
+            .push(quote_spanned!(path.span()=>#resource::<Self::Declaration,#trigger,#key,_,_>();));
     }
     if let Some(deadline) = &r.deadline {
         let key = deadline.limit.selector(api);
-        checks.push(quote_spanned!(deadline.limit.span()=>#api::check::resource::<Self::Declaration,#api::check::Limit,#key,_,_>();));
+        checks.push(quote_spanned!(deadline.limit.span()=>#resource::<Self::Declaration,#limit,#key,_,_>();));
     }
-    for (ty, b, _) in &r.params {
+    for Parameter { ty, binding, .. } in &r.params {
         let access = quote!(<#ty as #api::Param>::Access);
-        let (path, kind) = match b {
+        let (path, kind) = match binding {
             Binding::Infer => {
-                checks.push(
-                    quote_spanned!(parameter_span(ty)=>#api::check::infer::<Self::Declaration,#ty,_,_>();),
-                );
+                let infer = quote!(#api::check::infer);
+                let owner = quote!(Self::Declaration);
+                checks.push(quote_spanned!(parameter_span(ty)=>#infer::<#owner,#ty,_,_>();));
                 continue;
             }
             Binding::Trigger(p) | Binding::Read(p) => (p, quote!(check_read)),
@@ -126,14 +133,14 @@ pub fn reaction(api: &TokenStream, r: &Reaction) -> TokenStream {
             Binding::Schedule(p) => (p, quote!(check_schedule)),
             Binding::Reset(m) | Binding::History(m) => {
                 checks.push(check_mode(m));
-                checks.push(
-                    quote_spanned!(parameter_span(ty)=>#api::check::check_transition::<#access>();),
-                );
+                let transition = quote!(#api::check::check_transition);
+                checks.push(quote_spanned!(parameter_span(ty)=>#transition::<#access>();));
                 continue;
             }
         };
         let key = path.selector(api);
-        checks.push(quote_spanned!(path.span()=>#api::check::#kind::<#access>(); #api::check::bind::<Self::Declaration,#ty,#key,_,_>();));
+        let check = quote!(#api::check::#kind);
+        checks.push(quote_spanned!(path.span()=>#check::<#access>(); #bind::<Self::Declaration,#ty,#key,_,_>();));
     }
     quote!(#(#checks)*)
 }

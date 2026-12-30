@@ -197,7 +197,7 @@ The target reconstructs child configurations from parent resources before initia
 The hosted examples run without generated scheduler tables.
 
 Compare the examples with `boomerang/tests/<target>.rs` at integration commit `4e488f5d`.
-The examples retain their original names. Each regression suite selects representative examples.
+The wiring suite defines its own reactors. The other suites reuse selected examples.
 
 ```sh
 cargo test -p boomerang --test timing --test wiring
@@ -206,7 +206,7 @@ cargo test -p boomerang --test timing --test wiring
 | Example | Hosted execution and final state |
 | --- | --- |
 | `action_is_present` | Startup sees absence. The same method receives one unit action at (1 ns, 0). Shutdown observes success. |
-| `gain` | The parent writes 1 to `g.x`. The connection from `g.y` to `t.x` delivers 2 once at (0, 0). |
+| `gain` | The parent writes 1 to `scale.input`. The connection from `scale.output` to `sink.input` delivers 2 once at (0, 0). |
 | `hello_world` | A child preserves state between startup and idle shutdown. The final state records shutdown. |
 | `hello` | Three instances each receive five actions. Every delivery occurs 200 ms after its timer. One instance belongs to a nested composite. |
 | `count` | The generic reactor publishes i32 at 0, 1, 2 and 3 seconds. The shutdown snapshot includes the final tick. |

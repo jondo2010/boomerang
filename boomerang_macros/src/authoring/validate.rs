@@ -50,6 +50,12 @@ pub fn analyze(item: &mut ItemImpl) -> Result<Model> {
         let ImplItem::Fn(method) = entry else {
             continue;
         };
+        // Preserve the source locations before removing the helper attributes.
+        let annotations = method
+            .attrs
+            .iter()
+            .filter_map(|attr| attr.path().get_ident().cloned())
+            .collect();
         let deadline = take(&mut method.attrs, "deadline")
             .and_then(|a| a.map(|a| a.parse_args::<Deadline>()).transpose());
         let deadline = match deadline {
@@ -74,15 +80,15 @@ pub fn analyze(item: &mut ItemImpl) -> Result<Model> {
                 ));
             }
         }
-        methods.push((method, deadline));
+        methods.push((method, deadline, annotations));
     }
     let mut model = Model {
         init: None,
         reactions: Vec::new(),
     };
-    for (method, deadline) in methods {
+    for (method, deadline, annotations) in methods {
         let handler = handlers.remove(&method.sig.ident.to_string()).is_some();
-        match parse_method(method, handler, deadline) {
+        match parse_method(method, handler, deadline, annotations) {
             Ok(Some(Method::Init(i))) if model.init.is_some() => report(Error::new_spanned(
                 i.id,
                 "expected a single dedicated initializer",

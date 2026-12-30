@@ -33,6 +33,19 @@ where
     {
         Self::with_implementation::<R>(config)
     }
+    /// Construct a fixed child bank in order. Drop earlier children on the first error.
+    #[doc(hidden)]
+    pub fn __bank<const N: usize>(configs: [R::Config; N]) -> Result<[Self; N], Error>
+    where
+        R: Describe<Declaration = R>,
+    {
+        let mut members = [const { None }; N];
+        for (slot, config) in members.iter_mut().zip(configs) {
+            *slot = Some(Self::new(config)?);
+        }
+        // Both arrays have length N. Every slot now contains one configured child.
+        Ok(members.map(Option::unwrap))
+    }
     /// Choose a separate implementation for a declaration without a default state.
     pub fn with_implementation<I: Describe<Declaration = R>>(
         config: R::Config,

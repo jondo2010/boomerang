@@ -1,55 +1,42 @@
-//! Shared declarations for the compiler and generated fanout callbacks.
+//! The source sends three samples through four independent workers.
+//! Each worker retains its own checksum across samples.
+//! The destination combines all four checksums at the original sample tag.
+
 use boomerang::prelude::*;
 
 /// Number of values in the finite input sequence.
 const SAMPLE_COUNT: u32 = 3;
 
-/// Publish one sample to all workers.
-#[derive(Default, Interface)]
-pub struct Samples {
-    /// Shared source port.
-    pub sample: Output<u32>,
-}
-
-/// Timer for the source.
-#[derive(Resources)]
-pub struct Clock {
-    /// One release per millisecond, starting at zero.
-    #[default(Timer::every(core::time::Duration::from_millis(1)))]
-    tick: Timer,
-}
-
-/// Next sample number.
+/// The periodic timer fires at time zero and then once per millisecond.
 #[derive(Reactor)]
-#[reactor(interface = Samples, resources = Clock)]
-pub struct Source(#[default(1)] u32);
+#[interface(sample: Output<u32>)]
+#[resources(tick: Timer = Timer::every(core::time::Duration::from_millis(1)))]
+pub struct Source {
+    /// The first sample has value 1.
+    #[default(1)]
+    next: u32,
+}
 
 #[reactions]
 impl Source {
     /// Send one sample per release.
     #[reaction(tick)]
     fn send(&mut self, mut sample: Out<u32>) -> ReactionResult {
-        if self.0 <= SAMPLE_COUNT {
-            sample.set(self.0)?;
-            self.0 += 1;
+        if self.next <= SAMPLE_COUNT {
+            sample.set(self.next)?;
+            self.next += 1;
         }
         Ok(())
     }
 }
 
-/// Each worker has its own input and checksum output.
-#[derive(Default, Interface)]
-pub struct WorkerPorts {
-    /// Current sample.
-    pub input: Input<u32>,
-    /// Updated checksum.
-    pub output: Output<u32>,
-}
-
-/// Accumulated checksum for one independent lane.
+/// Each worker has one input and one output. The reaction can infer both ports.
 #[derive(Default, Reactor)]
-#[reactor(interface = WorkerPorts)]
-pub struct Computation(u32);
+#[interface(input: Input<u32>, output: Output<u32>)]
+pub struct Computation {
+    /// Checksum after the previous sample.
+    checksum: u32,
+}
 
 #[reactions]
 impl Computation {
@@ -58,13 +45,13 @@ impl Computation {
     fn compute(&mut self, sample: &u32, mut output: Out<u32>) -> ReactionResult {
         #[cfg(test)]
         crate::tests::rendezvous(*sample);
-        let mut checksum = self.0 ^ sample;
+        let mut checksum = self.checksum ^ sample;
         for _ in 0..4096 {
             checksum ^= checksum << 13;
             checksum ^= checksum >> 17;
             checksum ^= checksum << 5;
         }
-        self.0 = checksum;
+        self.checksum = checksum;
         output.set(checksum)
     }
 }
@@ -72,78 +59,37 @@ impl Computation {
 /// Each worker processes the same sample independently.
 const WIDTH: usize = 4;
 
-/// A single input fans out to one result per worker.
-#[derive(Default, Interface)]
-pub struct FanoutPorts {
-    /// Sample for every lane.
-    pub sample: Input<u32>,
-    /// Checksums in worker order.
-    pub results: [Output<u32>; WIDTH],
-}
-
-/// Independent state for each lane.
-#[derive(Resources)]
-pub struct Workers {
-    /// Computation bank.
-    lanes: [Child<Computation>; WIDTH],
-}
-
-/// Broadcast samples and expose the resulting checksums.
-#[derive(Default)]
+/// Broadcast the same input to every worker.
+/// The second connection preserves worker order in the output bank.
+#[derive(Default, Reactor)]
+#[interface(sample: Input<u32>, results: [Output<u32>; WIDTH])]
+#[children(lanes: [Computation; WIDTH])]
+#[connections(
+    broadcast(&ports.sample, &children.lanes.input),
+    connect(&children.lanes.output, &ports.results),
+)]
 pub struct Fanout;
-
-impl Reactor for Fanout {
-    type Config = ();
-    type Interface = FanoutPorts;
-    type Resources = Workers;
-
-    fn configure(_: &()) -> Result<Workers, Error> {
-        Ok(Workers {
-            lanes: [
-                Child::new(())?,
-                Child::new(())?,
-                Child::new(())?,
-                Child::new(())?,
-            ],
-        })
-    }
-
-    #[builder_only]
-    fn connections(
-        ports: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            broadcast(&ports.sample, &children.lanes.input),
-            connect(&children.lanes.output, &ports.results),
-        ]
-    }
-}
 
 #[reactions]
 impl Fanout {}
 
-/// Results for one sample.
-#[derive(Default, Interface)]
-pub struct Results {
-    /// First lane.
-    pub first: Input<u32>,
-    /// Second lane.
-    pub second: Input<u32>,
-    /// Third lane.
-    pub third: Input<u32>,
-    /// Fourth lane.
-    pub fourth: Input<u32>,
-}
-
-/// Count the samples that reached all four lanes.
+/// Each input receives the checksum from one worker.
 #[derive(Default, Reactor)]
-#[reactor(interface = Results)]
-pub struct Destination(u32);
+#[interface(
+    first: Input<u32>,
+    second: Input<u32>,
+    third: Input<u32>,
+    fourth: Input<u32>,
+)]
+pub struct Destination {
+    /// Number of samples for which all workers returned a checksum.
+    received: u32,
+}
 
 #[reactions]
 impl Destination {
-    /// Print the sum at the original sample tag.
+    /// Each trigger selects one of four inputs with the same payload type.
+    /// The effect prints the sum after all four results arrive.
     #[reaction]
     #[effect]
     fn collect(
@@ -164,8 +110,9 @@ impl Destination {
             tag.offset().as_millis(),
             tag.microstep()
         );
-        self.0 += 1;
-        if self.0 == SAMPLE_COUNT {
+        self.received += 1;
+        // Stop the periodic source after the last complete sample.
+        if self.received == SAMPLE_COUNT {
             stop.request().unwrap();
         }
         DirectOutcome::Committed

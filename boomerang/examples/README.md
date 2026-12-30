@@ -49,7 +49,7 @@ Keep native pacing for physical inputs and external effects. Use `--fast-forward
 ## Regression suites
 
 Run `cargo test -p boomerang --tests` for all five suites.
-Each suite reuses selected examples and supplies explicit execution settings.
+The wiring suite defines its own reactors. The other suites reuse selected examples.
 
 | Suite | Behaviour |
 | --- | --- |

@@ -1,5 +1,5 @@
 //! Logical time shared by reactor declarations and scheduler invocations.
-use core::time::Duration;
+use core::{fmt::Display, time::Duration};
 use thiserror::Error;
 
 /// An unrepresentable logical-time operation.
@@ -91,5 +91,11 @@ impl Tag {
         } else {
             self.checked_delay(Duration::ZERO)
         }
+    }
+}
+
+impl Display for Tag {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "{:?}+{}", self.offset, self.microstep)
     }
 }

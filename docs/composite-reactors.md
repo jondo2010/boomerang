@@ -20,6 +20,28 @@ The iterator can borrow the views during installation.
 A `Connection` MUST own its pending links or its construction error independently of those views.
 The declaration MUST NOT require access to a mutable topology builder.
 
+## Derived declarations
+
+`#[interface(...)]` MUST expose the same typed ports and reaction selectors as an equivalent `#[derive(Interface)]` struct.
+Each port MUST inherit the reactor's visibility.
+The derive MUST initialize each port and each fixed bank member with its default value.
+It MUST reject duplicate port names, inline port initializers and combinations with `#[reactor(interface = ...)]`.
+
+`#[derive(Reactor)]` MUST combine inline `#[children]` and `#[resources]` into one private resource group.
+The group MUST preserve field names and the selection rules of `#[derive(Resources)]`.
+The derive MUST reject duplicate names and combinations of inline fields with an explicit resource type.
+The reactor struct retains only application state.
+
+The generated `configure` MUST borrow the parent configuration as `config`.
+It MUST construct children in list order, then initialize other resources in list order.
+Each child defaults to unit configuration. Other resources default to `Default::default()`.
+A fixed child bank MUST consume one configuration per member in index order.
+The first construction error MUST stop configuration and propagate to the caller.
+
+`#[connections]` MUST emit a builder-only `Reactor::connections` method with the existing typed views.
+The method MUST evaluate the connection expressions in list order.
+An explicit resource group can also use this attribute.
+
 ## Endpoint identity and direction
 
 The interface and resource projections MUST derive endpoint identities from the configured tree.

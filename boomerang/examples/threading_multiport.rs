@@ -1,53 +1,44 @@
-// Check multiport capabilities on Outputs.
-//
-// Ported from LF https://github.com/lf-lang/lingua-franca/blob/master/test/C/src/concurrent/ThreadedMultiport.lf
-use boomerang::prelude::*;
-use boomerang::runtime::Run;
-use boomerang_util::runner::Runner;
+//! A source sends one sample to four independent workers.
+//! The destination checks all four results at the same logical tag.
+//!
+//! Adapted from [ThreadedMultiport.lf](https://github.com/lf-lang/lingua-franca/blob/master/test/C/src/concurrent/ThreadedMultiport.lf).
 
 use std::time::Duration;
 
+use boomerang::prelude::*;
+use boomerang_util::runner::Runner;
+
 const WIDTH: usize = 4;
 const ITERS: usize = 100_000;
-#[derive(Interface, Default)]
-struct SourcePorts {
-    out: [Output<i32>; WIDTH],
-}
 
-#[derive(Resources)]
-struct Start {
-    #[default(Once(200_000_000))]
-    tick: Once,
-}
-
+/// The one-shot timer fires 200 milliseconds after startup.
 #[derive(Default, Reactor)]
-#[reactor(interface = SourcePorts, resources = Start)]
-struct Source(i32);
+#[interface(out: [Output<i32>; WIDTH])]
+#[resources(tick: Once = Once(200_000_000))]
+struct Source;
+
 #[reactions]
 impl Source {
+    /// Each output connects to a different worker. All workers get the same value.
     #[reaction(tick)]
-    fn send(&mut self, #[write(out)] mut out: Outputs<i32>) -> ReactionResult {
+    fn send(&self, #[write(out)] mut out: Outputs<i32>) -> ReactionResult {
         for i in 0..WIDTH {
-            out.set(i, self.0)?;
+            out.set(i, 0)?;
         }
-        self.0 += 1;
         Ok(())
     }
 }
 
-#[derive(Interface, Default)]
-struct Ports {
-    input: Input<i32>,
-    out: Output<i32>,
-}
-
+/// Each worker reads one input and writes one result.
 #[derive(Default, Reactor)]
-#[reactor(interface = Ports)]
+#[interface(input: Input<i32>, out: Output<i32>)]
 struct Computation;
+
 #[reactions]
 impl Computation {
     #[reaction]
     fn compute(&self, input: &i32, mut out: Out<i32>) -> ReactionResult {
+        // Keep the loop in optimized builds to give each worker some work.
         let mut offset = 0;
         for _ in 0..ITERS {
             offset = std::hint::black_box(offset + 1);
@@ -56,80 +47,56 @@ impl Computation {
     }
 }
 
-#[derive(Interface, Default)]
-struct SinkPorts {
-    input: [Input<i32>; WIDTH],
+/// The destination receives one result per worker in bank order.
+#[derive(Default, Reactor)]
+#[interface(input: [Input<i32>; WIDTH])]
+struct Destination {
+    /// Total number of results across all input ports.
+    received: usize,
 }
 
-#[derive(Default, Reactor)]
-#[reactor(interface = SinkPorts)]
-struct Destination(i32);
 #[reactions]
 impl Destination {
+    /// The runtime collects the workers' outputs before this reaction runs.
     #[reaction]
     fn receive(&mut self, #[trigger(input)] input: Inputs<i32>) {
-        let sum = input.enumerate_present().map(|(_, x)| *x).sum::<i32>();
-        assert_eq!(sum, (ITERS * WIDTH) as i32 + self.0);
-        self.0 += WIDTH as i32;
-    }
-    #[reaction(shutdown)]
-    fn report(&self) {
-        println!("Accumulated value: {}", self.0);
+        let mut sum = 0;
+        for (_, value) in input.enumerate_present() {
+            sum += *value;
+            self.received += 1;
+        }
+        assert_eq!(sum, (ITERS * WIDTH) as i32);
     }
 }
 
-#[derive(Resources)]
-struct Children {
-    source: Child<Source>,
-    workers: [Child<Computation>; WIDTH],
-    destination: Child<Destination>,
-}
-
-#[derive(Default)]
+/// Each connection pairs ports by index. Worker `i` connects source output `i`
+/// to destination input `i` through its own computation.
+#[derive(Default, Reactor)]
+#[children(
+    source: Source,
+    workers: [Computation; WIDTH],
+    destination: Destination,
+)]
+#[connections(
+    connect(&children.source.out, &children.workers.input),
+    connect(&children.workers.out, &children.destination.input),
+)]
 struct Pipeline;
-
-impl Reactor for Pipeline {
-    type Config = ();
-    type Interface = ();
-    type Resources = Children;
-
-    fn configure(_: &()) -> Result<Children, Error> {
-        Ok(Children {
-            source: Child::new(())?,
-            workers: [
-                Child::new(())?,
-                Child::new(())?,
-                Child::new(())?,
-                Child::new(())?,
-            ],
-            destination: Child::new(())?,
-        })
-    }
-
-    fn connections(
-        _: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            connect(&children.source.out, &children.workers.input),
-            connect(&children.workers.out, &children.destination.input),
-        ]
-    }
-}
 
 #[reactions]
 impl Pipeline {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
+    // The pipeline owns the source, the worker bank and the destination.
     let mut app = TopologyBuilder::new("threading_multiport")?;
     app.component::<Pipeline>("main", ())?;
-    runner
+    let run = Runner::from_cli()
         .with_timeout(Duration::from_secs(2))
-        .run(app.finish()?)
-}
+        .run(app.finish()?)?;
 
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
+    let destination = run
+        .state::<Destination>("main/destination")
+        .expect("missing destination");
+    println!("Worker results received: {}", destination.received);
     Ok(())
 }

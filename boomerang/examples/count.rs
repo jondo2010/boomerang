@@ -1,9 +1,21 @@
+//! # Maintaining state
+//!
+//! Keep a counter across periodic timer ticks.
+//!
+//! ## How it works
+//!
+//! A timer fires at time zero and once per second. The reactor increments its counter on each
+//! tick.
+//!
+//! ## What to expect
+//!
+//! The tick at 3 s counts toward the result. The program prints `Final count: 4`.
+
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use core::time::Duration;
 
-trait CountData:
+pub(crate) trait CountData:
     PortPayload
     + Send
     + Sync
@@ -18,21 +30,21 @@ trait CountData:
 
 impl CountData for i32 {}
 #[derive(Interface, Default)]
-struct CountPorts<T: CountData> {
+pub(crate) struct CountPorts<T: CountData> {
     c: Output<T>,
 }
 
 #[derive(Resources)]
-struct Clock {
+pub(crate) struct Clock {
     #[default(Timer::every(Duration::from_secs(1)))]
     t: Timer,
 }
 
 #[derive(Default, Reactor)]
 #[reactor(interface = CountPorts<T>, resources = Clock)]
-struct Count<T: CountData> {
-    count: T,
-    at_shutdown: Option<(Duration, T)>,
+pub(crate) struct Count<T: CountData> {
+    pub(crate) count: T,
+    pub(crate) at_shutdown: Option<(Duration, T)>,
 }
 
 #[reactions]
@@ -52,19 +64,20 @@ impl<T: CountData> Count<T> {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("count")?;
     app.component::<Count<i32>>("main", ())?;
-    runner
-        .with_timeout(Duration::from_secs(3))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Final count: {}",
-        run.state::<Count<i32>>("main").unwrap().count
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(3))
+        .dispatch(build()?, |run| {
+            println!(
+                "Final count: {}",
+                run.state::<Count<i32>>("main").unwrap().count
+            );
+            Ok(())
+        })
 }

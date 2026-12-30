@@ -1,3 +1,17 @@
+//! # Asynchronous callbacks
+//!
+//! Receive worker replies through a physical action.
+//!
+//! ## How it works
+//!
+//! A timer sends requests to a worker thread. Each request produces two replies. A physical
+//! action delivers them to the receiver.
+//!
+//! ## What to expect
+//!
+//! The receiver requests shutdown after ten pairs of replies. The program prints `Received 20
+//! replies`.
+
 // Each timer request delivers two values through a physical action.
 use boomerang::prelude::*;
 use boomerang::runtime::Run;
@@ -5,17 +19,17 @@ use boomerang_util::runner::Runner;
 use std::{sync::mpsc, time::Duration};
 
 #[derive(Resources)]
-struct Events {
+pub(crate) struct Events {
     #[default(Timer::every(Duration::from_millis(200)))]
     tick: Timer,
 }
 
-type Requests = mpsc::Sender<u32>;
+pub(crate) type Requests = mpsc::Sender<u32>;
 #[derive(Reactor)]
 #[reactor(resources = Events, config = Requests)]
-struct AsyncCallback {
-    requests: Requests,
-    requested: u32,
+pub(crate) struct AsyncCallback {
+    pub(crate) requests: Requests,
+    pub(crate) requested: u32,
 }
 
 #[reactions]
@@ -29,7 +43,7 @@ impl AsyncCallback {
     }
 
     #[reaction(tick)]
-    fn request(&mut self) {
+    pub(crate) fn request(&mut self) {
         if self.requested < 10 {
             self.requests.send(self.requested).unwrap();
             self.requested += 1;
@@ -38,14 +52,14 @@ impl AsyncCallback {
 }
 
 #[derive(Resources, Default)]
-struct Replies {
+pub(crate) struct Replies {
     reply: Physical<u32>,
 }
 
 #[derive(Default, Reactor)]
 #[reactor(resources = Replies)]
-struct Receiver {
-    received: u32,
+pub(crate) struct Receiver {
+    pub(crate) received: u32,
 }
 
 #[reactions]
@@ -56,7 +70,7 @@ impl Receiver {
     }
 }
 
-fn receive(received: &mut u32, value: u32, tag: Tag, stop: Stop) -> ReactionResult {
+pub(crate) fn receive(received: &mut u32, value: u32, tag: Tag, stop: Stop) -> ReactionResult {
     assert!(tag.offset() > Duration::from_millis(100 + 200 * (u64::from(*received) / 2)));
     assert_eq!(value, *received);
     *received += 1;
@@ -66,22 +80,20 @@ fn receive(received: &mut u32, value: u32, tag: Tag, stop: Stop) -> ReactionResu
     Ok(())
 }
 
-fn execute(runner: Runner) -> anyhow::Result<(Run, Result<(), u32>)> {
+pub(crate) fn build() -> anyhow::Result<(ConfiguredGraph, mpsc::Receiver<u32>)> {
     let (requests, worker) = mpsc::channel();
     let mut app = TopologyBuilder::new("async_callback")?;
     app.component::<AsyncCallback>("main", requests)?;
     app.component::<Receiver>("receiver", ())?;
-    send_replies(runner, app.finish()?, "receiver", worker)
+    Ok((app.finish()?, worker))
 }
 
-fn send_replies(
+pub(crate) fn send_replies(
     runner: Runner,
-    mut graph: ConfiguredGraph,
-    destination: &str,
+    compiled: boomerang::CompiledApplication,
+    reply: PhysicalSender<u32>,
     worker: mpsc::Receiver<u32>,
 ) -> anyhow::Result<(Run, Result<(), u32>)> {
-    let reply = graph.physical_input::<u32>(destination, "reply")?;
-    let compiled = graph.compile()?;
     let producer = std::thread::spawn(move || {
         for _ in 0..10 {
             let Ok(request) = worker.recv_timeout(Duration::from_secs(3)) else {
@@ -103,10 +115,14 @@ fn send_replies(
 }
 
 fn main() -> anyhow::Result<()> {
-    let (run, _) = execute(Runner::from_cli())?;
-    println!(
-        "Received {} replies",
-        run.state::<Receiver>("receiver").unwrap().received
-    );
-    Ok(())
+    let (mut graph, worker) = build()?;
+    let reply = graph.physical_input("receiver", "reply")?;
+    Runner::from_cli().dispatch_compiled(graph.compile()?, |runner, compiled| {
+        let (run, _) = send_replies(runner, compiled, reply, worker)?;
+        println!(
+            "Received {} replies",
+            run.state::<Receiver>("receiver").unwrap().received
+        );
+        Ok(())
+    })
 }

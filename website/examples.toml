@@ -1,0 +1,70 @@
+[concepts]
+children = "Children"
+configuration = "Configuration"
+connections = "Connections"
+delays = "Delays"
+determinism = "Determinism"
+external-inputs = "External inputs"
+fan-out = "Fan-out"
+logical-actions = "Logical actions"
+logical-time = "Logical time"
+microsteps = "Microsteps"
+mode-transitions = "Mode transitions"
+modes = "Modes"
+physical-actions = "Physical actions"
+port-banks = "Port banks"
+ports = "Ports"
+reaction-ordering = "Reaction ordering"
+shutdown = "Shutdown"
+startup = "Startup"
+state = "State"
+timers = "Timers"
+
+[[example]]
+name = "hello_world"
+concepts = ["startup", "shutdown"]
+
+[[example]]
+name = "hello"
+concepts = ["timers", "logical-actions"]
+
+[[example]]
+name = "gain"
+concepts = ["ports", "connections", "configuration"]
+
+[[example]]
+name = "hierarchy"
+concepts = ["children", "ports", "connections", "fan-out"]
+
+[[example]]
+name = "count"
+concepts = ["state", "timers"]
+
+[[example]]
+name = "microsteps"
+concepts = ["logical-time", "microsteps"]
+
+[[example]]
+name = "action_delay"
+concepts = ["logical-actions", "delays"]
+
+[[example]]
+name = "determinism"
+concepts = ["reaction-ordering", "determinism"]
+layout = "panels"
+
+[[example]]
+name = "port_bank_reaction"
+concepts = ["port-banks", "ports"]
+
+[[example]]
+name = "modal_basic"
+concepts = ["modes", "mode-transitions"]
+
+[[example]]
+name = "modal_timers"
+concepts = ["modes", "timers"]
+
+[[example]]
+name = "async_callback"
+concepts = ["physical-actions", "external-inputs"]

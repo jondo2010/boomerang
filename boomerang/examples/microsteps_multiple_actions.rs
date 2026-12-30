@@ -61,10 +61,10 @@ impl Destination {
 fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("microsteps_multiple_actions")?;
     app.component::<MicrostepsMultipleActions>("main", ())?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Inspect the child's final state to see microsteps 0, 1 and 2.
-    let child = run.state::<Destination>("main/d").expect("missing child");
-    println!("Action deliveries: {:?}", child.deliveries);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Inspect the child's final state to see microsteps 0, 1 and 2.
+        let child = run.state::<Destination>("main/d").expect("missing child");
+        println!("Action deliveries: {:?}", child.deliveries);
+        Ok(())
+    })
 }

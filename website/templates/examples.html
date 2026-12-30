@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Examples · Boomerang{% endblock title %}
+{% block content %}
+{% set manifest = load_data(path="examples.toml") %}
+<div class="examples-index">
+  <h1>{{ section.title }}</h1>
+  {{ section.content | safe }}
+  <div class="filters" hidden>
+    <a href="/examples/" data-concept="">All</a>
+    {% for tag in ["timers", "ports", "logical-actions", "modes"] %}
+      {% if tag in manifest.concepts %}
+        <a href="?concept={{ tag }}" data-concept="{{ tag }}">{{ manifest.concepts[tag] }}</a>
+      {% endif %}
+    {% endfor %}
+    <select aria-label="Filter by concept">
+      <option value="">All concepts</option>
+      {% for tag, label in manifest.concepts %}
+        <option value="{{ tag }}">{{ label }}</option>
+      {% endfor %}
+    </select>
+    <output aria-live="polite"></output>
+  </div>
+  <ul class="example-list">
+    {% for item in section.pages %}
+      <li>
+        <div>
+          <h2><a href="{{ item.path }}">{{ item.title }}</a></h2>
+          {{ item.description | markdown | safe }}
+        </div>
+        {{ <concepts tags={item.extra.concepts} labels={manifest.concepts} /> }}
+      </li>
+    {% endfor %}
+  </ul>
+</div>
+<script src="/examples.js" defer></script>
+{% endblock content %}

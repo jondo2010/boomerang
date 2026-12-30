@@ -19,16 +19,23 @@ The [examples](../boomerang/examples) use this dependency only for development.
 
 ```rust,no_run
 use boomerang::ConfiguredGraph;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
-fn execute(graph: ConfiguredGraph) -> anyhow::Result<Run> {
+fn execute(graph: ConfiguredGraph) -> anyhow::Result<()> {
     Runner::from_cli()
         .with_timeout(Duration::from_secs(10))
-        .run(graph)
+        .dispatch(graph, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }
 ```
+
+`Runner::from_cli()` now returns `RunnerCli`. Use this type for flattened Clap options.
+Replace CLI calls to `run` with `dispatch`. Only execution calls the completion callback.
+Start external producers inside `dispatch_compiled` to skip them during export.
+The `runner::run` CLI helper returns `Result<()>`. Programmatic `Runner::run` still returns `Result<Run>`.
 
 Use `Runner::default()` for native tests and `Runner::logical()` for logical tests.
 Neither constructor reads process arguments or environment variables.
@@ -41,8 +48,9 @@ The CLI uses native pacing by default.
 - `--trace` streams reaction bindings, dispatches, entries and returns. Select scheduler decisions with `--trace=boomerang::runtime=debug`.
 - `--bounded-trace[=RECORDS]` requires the `bounded-tracing` feature. It retains 64 records by default. Select a positive capacity before execution.
 - `--print-debug-info` summarizes the execution policy, timers, reaction ranks and connections. Each section shows up to six entries.
-- `--reaction-graph` writes Lini to `target/boomerang/diagrams/<application>.lini` under the current directory.
-  Supply a file with `--reaction-graph model.lini`. The environment setting `BOOM_REACTION_GRAPH=true` selects the default file.
+- `--reaction-graph` skips execution and writes Lini to `target/boomerang/diagrams/<application>.lini` under the current directory.
+  Supply a file with `--reaction-graph model.lini`. Set `BOOM_REACTION_GRAPH=true` or `1` to export to the default path.
+  An explicit path takes precedence. Export ignores execution options.
 - `--reaction-graph-layout` selects `auto`, `expanded`, `panels` or `split` at runtime.
   See [Inspecting a run](../book/src/diagnostics.md#inspect-the-reactor-graph) for output names and rendering commands.
 

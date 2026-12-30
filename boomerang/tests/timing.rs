@@ -4,12 +4,19 @@
     reason = "Included examples expose CLI entry points that tests bypass."
 )]
 
+#[path = "../examples/count.rs"]
+mod count;
+
 mod timeout {
-    include!("../examples/count.rs");
+    use super::count::*;
+    use boomerang_util::runner::Runner;
+    use core::time::Duration;
 
     #[test]
     fn timeout_tick_is_visible_at_shutdown() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(Duration::from_secs(3))
+            .run(build()?)?;
         let state = run.state::<Count<i32>>("main").unwrap();
         assert!(!run.overwrote_present_output);
         assert_eq!(state.count, 4);
@@ -23,7 +30,9 @@ mod presence {
 
     #[test]
     fn only_the_timer_due_at_shutdown_is_present() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(Duration::from_secs(1))
+            .run(build()?)?;
         let state = run.state::<Main>("main").unwrap();
         assert!(state.started);
         assert_eq!(state.ticks, [21, 30]);
@@ -37,20 +46,25 @@ mod actions {
 
     #[test]
     fn startup_sees_absence_before_the_first_delivery() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         let state = run.state::<ActionIsPresent>("main").unwrap();
         assert!(state.success && state.stopped);
         Ok(())
     }
 }
 
+#[path = "../examples/microsteps.rs"]
+mod microsteps;
+
 mod tags {
+    use super::microsteps::*;
+    use boomerang::prelude::Tag;
+    use boomerang_util::runner::Runner;
     use core::time::Duration;
-    include!("../examples/microsteps.rs");
 
     #[test]
     fn an_immediate_action_clears_the_previous_input() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         let destination = run.state::<Destination>("main/d").unwrap();
         assert_eq!(
             destination.0,
@@ -68,7 +82,7 @@ mod delays {
 
     #[test]
     fn action_and_connection_delays_accumulate() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         assert_eq!(run.state::<Sink>("sink").unwrap().0.len(), 1);
         Ok(())
     }
@@ -79,7 +93,9 @@ mod periodic_delivery {
 
     #[test]
     fn delayed_connection_preserves_periodic_deliveries() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(Duration::from_secs(3))
+            .run(build()?)?;
         assert_eq!(run.state::<Sink>("sink").unwrap().0.len(), 3);
         Ok(())
     }
@@ -90,7 +106,9 @@ mod clock {
 
     #[test]
     fn minimum_delay_applies_to_every_reschedule() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(Duration::from_secs(1))
+            .run(build()?)?;
         assert_eq!(
             run.state::<SlowingClock>("main").unwrap().expected,
             1_500_000_000
@@ -104,7 +122,7 @@ mod shutdown {
 
     #[test]
     fn shutdown_runs_at_the_next_microstep_without_restarting() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         let state = run.state::<Main>("main").unwrap();
         assert_eq!(state.0, 2);
         assert_eq!(state.1, Some(Tag::new(Duration::from_secs(1), 1)));

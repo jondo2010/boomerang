@@ -1,20 +1,12 @@
+//! Run the homepage controller without a sensor or actuator.
+
+// ANCHOR: controller
 use boomerang::prelude::*;
 use core::time::Duration;
 
-#[derive(Interface, Default)]
-struct Ports {
-    speed: Input<f32>,
-    torque: Output<f32>,
-}
-
-#[derive(Resources)]
-struct Clock {
-    #[default(Timer::every(Duration::from_millis(1)))]
-    tick: Timer,
-}
-
 #[derive(Reactor)]
-#[reactor(interface = Ports, resources = Clock)]
+#[interface(speed: Input<f32>, torque: Output<f32>)]
+#[resources(tick: Timer = Timer::every(Duration::from_millis(1)))]
 struct Motor {
     #[default(10.0)]
     speed: f32,
@@ -37,4 +29,15 @@ impl Motor {
         }
         Ok(())
     }
+}
+// ANCHOR_END: controller
+
+fn main() -> anyhow::Result<()> {
+    use boomerang_util::runner::Runner;
+
+    let mut app = TopologyBuilder::new("motor")?;
+    app.component::<Motor>("controller", ())?;
+    Runner::from_cli()
+        .with_timeout(Duration::from_millis(3))
+        .dispatch(app.finish()?, |_| Ok(()))
 }

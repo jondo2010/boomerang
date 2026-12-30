@@ -171,9 +171,9 @@ A Rust panic aborts the process under both the `examples` and `release` profiles
 
 The live and synthetic runs use monotonic elapsed time. The script uses logical tag offsets.
 Use `--help` for standard runner options. Scheduler telemetry excludes camera data and detections.
-Run the tests or generate a reaction graph without hardware.
+Graph export skips execution, camera access and model loading.
 
 ```sh
 cargo test -p vision-tracker
-cargo run -p vision-tracker -- --scripted --fast-forward --reaction-graph
+cargo run -p vision-tracker -- --scripted --reaction-graph
 ```

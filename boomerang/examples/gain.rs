@@ -1,6 +1,15 @@
-//! Gain sends one sample to Scale. Recorder receives the product at the same logical tag.
+//! # Passing data between reactors
 //!
-//! The `Gain` reactor acts as a container for `Scale` and `Recorder`.
+//! Send a value through a child reactor with a configurable gain.
+//!
+//! ## How it works
+//!
+//! The `Gain` reactor contains `Scale` and `Recorder`. The parent sends 1 to `Scale`, which
+//! multiplies the sample by the configured factor of 2.
+//!
+//! ## What to expect
+//!
+//! `Recorder` records the product `2` at the same logical tag as the original sample.
 
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
@@ -86,13 +95,13 @@ fn main() -> anyhow::Result<()> {
             factor: 2,
         },
     )?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Now, introspect the result. Pull the end state out of the `Recorder`.
-    let sink = run
-        .state::<Recorder>("main/sink")
-        .expect("missing recorder");
-    assert_eq!(sink.samples, [(2, Tag::ZERO)]);
-    println!("Scaled values: {:?}", sink.samples);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Now, introspect the result. Pull the end state out of the `Recorder`.
+        let sink = run
+            .state::<Recorder>("main/sink")
+            .expect("missing recorder");
+        assert_eq!(sink.samples, [(2, Tag::ZERO)]);
+        println!("Scaled values: {:?}", sink.samples);
+        Ok(())
+    })
 }

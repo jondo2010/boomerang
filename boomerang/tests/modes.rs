@@ -4,13 +4,18 @@
     reason = "Included examples expose CLI entry points that tests bypass."
 )]
 
+#[path = "../examples/modal_basic.rs"]
+mod modal_basic;
+
 mod activation {
+    use super::modal_basic::*;
+    use boomerang::prelude::Tag;
+    use boomerang_util::runner::Runner;
     use core::time::Duration;
-    include!("../examples/modal_basic.rs");
 
     #[test]
     fn transitions_select_one_mode_per_tag() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         let state = run.state::<ModalBasic>("main").unwrap();
         assert!(state.stopped);
         assert_eq!(
@@ -29,7 +34,7 @@ mod cycle {
 
     #[test]
     fn modal_count_3_modes_cycles_active_mode_only() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         let state = run
             .state::<ModalCount3Modes>("main")
             .expect("top-level state");
@@ -44,7 +49,9 @@ mod precedence {
 
     #[test]
     fn shared_and_scoped_reactions_keep_declaration_order() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(core::time::Duration::from_millis(250))
+            .run(build()?)?;
         assert_eq!(run.state::<MixedReactions>("main").unwrap().x, 12341245);
         Ok(())
     }
@@ -55,7 +62,7 @@ mod dependencies {
 
     #[test]
     fn modal_cycle_breaker_allows_mutually_exclusive_dependencies() -> anyhow::Result<()> {
-        local_cycle(Runner::logical())?;
+        Runner::logical().run(build()?)?;
         Ok(())
     }
 
@@ -125,7 +132,9 @@ mod banks {
 
     #[test]
     fn modal_multiport_bank_routes_inside_active_mode() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical()
+            .with_timeout(std::time::Duration::from_nanos(1))
+            .run(build()?)?;
         for i in 0..WIDTH {
             assert!(
                 run.state::<Node>(&format!("main/nodes[{i}]"))
@@ -142,7 +151,7 @@ mod children {
 
     #[test]
     fn inactive_child_has_state_but_no_startup_callback() -> anyhow::Result<()> {
-        let run = execute(Runner::logical())?;
+        let run = Runner::logical().run(build()?)?;
         assert!(run.state::<Parent>("main").unwrap().0);
         assert!(run.state::<InactiveChild>("main/inactive_child").is_some());
         Ok(())
@@ -154,7 +163,9 @@ mod history {
 
     #[test]
     fn history_preserves_order_within_one_logical_instant() -> anyhow::Result<()> {
-        let run = execute(Runner::logical(), Entry::Immediate, 1)?;
+        let run = Runner::logical()
+            .with_timeout(Duration::from_nanos(1))
+            .run(build(Entry::Immediate)?)?;
         let state = run.state::<Example>("main").unwrap();
         assert!(state.left && state.returned);
         let seen = &state.seen;
@@ -171,7 +182,9 @@ mod delays {
     #[test]
     fn only_history_preserves_scoped_connections_and_actions() -> anyhow::Result<()> {
         for history in [false, true] {
-            let run = execute(Runner::logical(), history)?;
+            let run = Runner::logical()
+                .with_timeout(Duration::from_nanos(15))
+                .run(build(history)?)?;
             let state = run.state::<Parent>("main").unwrap();
             assert!(state.entered && state.resumed && state.queued);
             let expected = history.then(|| Tag::new(Duration::from_nanos(13), 0));
@@ -194,7 +207,9 @@ mod reset {
     #[test]
     fn only_explicit_reset_entry_runs_the_reset_callback() -> anyhow::Result<()> {
         for enter in [false, true] {
-            let run = execute(Runner::logical(), enter)?;
+            let run = Runner::logical()
+                .with_timeout(std::time::Duration::from_nanos(10))
+                .run(build(enter)?)?;
             let state = run.state::<Reset>("main").unwrap();
             assert!(state.checked);
             assert_eq!(state.count, u32::from(enter));
@@ -234,7 +249,12 @@ mod lifecycle {
     #[test]
     fn startup_and_shutdown_run_once_even_after_reentry() -> anyhow::Result<()> {
         for (timeout, entries) in [(false, 2), (true, 1)] {
-            let run = execute(Runner::logical(), timeout)?;
+            let run = if timeout {
+                Runner::logical().with_timeout(std::time::Duration::from_nanos(5))
+            } else {
+                Runner::logical()
+            }
+            .run(build(timeout)?)?;
             let state = run.state::<Lifecycle>("main").unwrap();
             assert_eq!(
                 (state.starts, state.stops, state.entries),

@@ -1,10 +1,22 @@
+//! # Modal reactors
+//!
+//! Switch the active mode with two successive pulses.
+//!
+//! ## How it works
+//!
+//! Mode A handles the first pulse and requests a transition to B. Mode B handles the second
+//! pulse and requests shutdown.
+//!
+//! ## What to expect
+//!
+//! The trace records mode A at 1 ns and mode B at 2 ns.
+
 // Two pulses activate different modes at successive logical times.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-enum State {
+pub(crate) enum State {
     #[default]
     A,
     B,
@@ -20,16 +32,16 @@ impl Mode for State {
 }
 
 #[derive(Default, Resources)]
-struct Local {
+pub(crate) struct Local {
     modes: Modes<State>,
     pulse: Logical<()>,
 }
 
 #[derive(Default, Reactor)]
 #[reactor(resources = Local)]
-struct ModalBasic {
-    trace: Vec<(State, Tag)>,
-    stopped: bool,
+pub(crate) struct ModalBasic {
+    pub(crate) trace: Vec<(State, Tag)>,
+    pub(crate) stopped: bool,
 }
 
 #[reactions]
@@ -68,17 +80,18 @@ impl ModalBasic {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_basic")?;
     app.component::<ModalBasic>("main", ())?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Mode changes: {:?}",
-        run.state::<ModalBasic>("main").unwrap().trace
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!(
+            "Mode changes: {:?}",
+            run.state::<ModalBasic>("main").unwrap().trace
+        );
+        Ok(())
+    })
 }

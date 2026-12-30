@@ -1,6 +1,5 @@
 // This tests generic port data as well as a delayed connection
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -70,7 +69,7 @@ impl Sink {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("generic_after")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
@@ -79,11 +78,12 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&source.ports.out, &delay.ports.input),
         connect(&delay.ports.out, &sink.ports.input).after(Duration::from_millis(50)),
     ])?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

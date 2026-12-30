@@ -1,5 +1,18 @@
+//! # Hello world
+//!
+//! Print a message at startup and another at shutdown.
+//!
+//! ## How it works
+//!
+//! The startup reaction runs at logical time zero. The shutdown reaction checks that startup
+//! ran exactly once.
+//!
+//! ## What to expect
+//!
+//! `Hello World.` appears first. The shutdown reaction prints `Shutdown invoked.` before the
+//! application reports its final state.
+
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default, Reactor)]
@@ -50,14 +63,11 @@ impl Reactor for HelloWorld {
 #[reactions]
 impl HelloWorld {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("hello_world")?;
     app.component::<HelloWorld>("main", ())?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

@@ -1,6 +1,19 @@
+//! # Reading a bank of input ports
+//!
+//! Read three active lanes in a single reaction.
+//!
+//! ## How it works
+//!
+//! One source writes to lanes 0, 2 and 10 of a twelve-port bank. The receiver enumerates only
+//! the present inputs. Their values sum to 3.
+//!
+//! ## What to expect
+//!
+//! The receiver checks all three lane indices and their sum. It prints `Received input: true`
+//! at shutdown.
+
 // Aggregate activation must see all lanes from one startup.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default, Interface)]
@@ -69,17 +82,14 @@ impl Sink {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("port_bank_reaction")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", 12)?;
     let inputs = [0, 2, 10].map(|i| &sink.ports.input[i]);
     app.connections([connect(&source.ports.out, &inputs)])?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

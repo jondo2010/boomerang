@@ -1,6 +1,5 @@
 // Ported from <https://github.com/lf-lang/lingua-franca/blob/master/test/Cpp/src/TimerIsPresent.lf>
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use core::time::Duration;
 
@@ -49,19 +48,20 @@ impl Main {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("timer_is_present")?;
     app.component::<Main>("main", ())?;
-    runner
-        .with_timeout(Duration::from_secs(1))
-        .run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Timer counts: {:?}",
-        run.state::<Main>("main").unwrap().ticks
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(1))
+        .dispatch(build()?, |run| {
+            println!(
+                "Timer counts: {:?}",
+                run.state::<Main>("main").unwrap().ticks
+            );
+            Ok(())
+        })
 }

@@ -1,6 +1,5 @@
 // Deliver a logical action after a delay.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 use std::time::Duration;
@@ -62,16 +61,13 @@ impl Listener {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("action_values")?;
     let source = app.component::<ActionValues>("main", ())?;
     let listener = app.component::<Listener>("child", ())?;
     app.connect(&source.ports.out, &listener.ports.input)?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!("Application stopped with {:?}", run.terminal);
+        Ok(())
+    })
 }

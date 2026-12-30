@@ -4,7 +4,6 @@
 // Adapted from the Lingua Franca C example.
 // Original author: Maiko Brants, TU Dresden.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 use std::time::Duration;
@@ -48,15 +47,17 @@ impl SlowingClock {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("slowing_clock_physical")?;
     app.component::<SlowingClock>("main", ())?;
-    let graph = app.finish()?;
-    runner.with_timeout(Duration::from_millis(1500)).run(graph)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_millis(1500))
+        .dispatch(build()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

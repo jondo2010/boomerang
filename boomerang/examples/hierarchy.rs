@@ -1,5 +1,15 @@
-//! A source sends 1 through a gain to two receivers.
-//! Both receivers get 2 at the same logical tag as the original sample.
+//! # Hierarchical reactors
+//!
+//! Route one result through a container to two receivers.
+//!
+//! ## How it works
+//!
+//! The source sends 1 to `GainContainer`. Its `Gain` child doubles the value. Two output ports
+//! expose the same result.
+//!
+//! ## What to expect
+//!
+//! Both receivers print `2` at the same logical tag as the original sample.
 
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
@@ -96,12 +106,12 @@ fn main() -> anyhow::Result<()> {
     // The root declaration supplies all children and connections.
     let mut app = TopologyBuilder::new("hierarchy")?;
     app.component::<Hierarchy>("main", ())?;
-    let run = Runner::from_cli().run(app.finish()?)?;
-
-    // Both receivers get the same value at the source's logical tag.
-    for path in ["main/print", "main/print2"] {
-        let receiver = run.state::<Print>(path).expect("missing receiver");
-        assert_eq!(receiver.samples, [(2, Tag::ZERO)]);
-    }
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        // Both receivers get the same value at the source's logical tag.
+        for path in ["main/print", "main/print2"] {
+            let receiver = run.state::<Print>(path).expect("missing receiver");
+            assert_eq!(receiver.samples, [(2, Tag::ZERO)]);
+        }
+        Ok(())
+    })
 }

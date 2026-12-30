@@ -1,5 +1,4 @@
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default)]
@@ -58,17 +57,18 @@ impl Parent {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("modal_nested_reactions")?;
     app.component::<Parent>("main", ())?;
-    runner.run(app.finish()?)
+    app.finish()
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Parent activated: {:?}",
-        run.state::<Parent>("main").unwrap().0
-    );
-    Ok(())
+    Runner::from_cli().dispatch(build()?, |run| {
+        println!(
+            "Parent activated: {:?}",
+            run.state::<Parent>("main").unwrap().0
+        );
+        Ok(())
+    })
 }

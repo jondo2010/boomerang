@@ -1,6 +1,19 @@
+//! # Timers and actions
+//!
+//! Schedule a logical action 200 ms after each timer tick.
+//!
+//! ## How it works
+//!
+//! Each of the three timers first fires at 1 s and repeats every 2 s.
+//! The corresponding actions arrive at 1.2 s, 3.2 s and subsequent 2 s intervals.
+//!
+//! ## What to expect
+//!
+//! Each instance prints its timer tag at 1, 3, 5, 7 and 9 seconds. The order within a tag can
+//! vary.
+
 // Check logical action delay in three instances, including one nested child.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
@@ -108,16 +121,13 @@ impl Reactor for Main {
 #[reactions]
 impl Main {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("hello")?;
     app.component::<Main>("main", ())?;
-    runner
+    Runner::from_cli()
         .with_timeout(Duration::from_secs(10))
-        .run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+        .dispatch(app.finish()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

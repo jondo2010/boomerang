@@ -1,6 +1,5 @@
 // Live runners initialize ordinary input before logical startup.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 use std::{
     sync::{
@@ -58,7 +57,7 @@ impl InputState {
     }
 }
 
-fn execute(runner: Runner, supplied: bool, count: Arc<AtomicUsize>) -> anyhow::Result<Run> {
+fn build(supplied: bool, count: Arc<AtomicUsize>) -> anyhow::Result<ConfiguredGraph> {
     let (sample, initial) = mpsc::sync_channel(1);
     let setup = if supplied {
         Setup::Supplied(InputState {
@@ -75,19 +74,17 @@ fn execute(runner: Runner, supplied: bool, count: Arc<AtomicUsize>) -> anyhow::R
         graph.initial_input("main", "sample", initial)?;
     }
 
-    let timeout = if supplied {
-        Duration::from_millis(2)
-    } else {
-        Duration::from_secs(1)
-    };
-    runner.with_timeout(timeout).run(graph)
+    Ok(graph)
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli(), false, Arc::new(AtomicUsize::new(0)))?;
-    println!(
-        "Initial samples: {:?}",
-        run.state::<InputState>("main").unwrap().received
-    );
-    Ok(())
+    Runner::from_cli()
+        .with_timeout(Duration::from_secs(1))
+        .dispatch(build(false, Arc::new(AtomicUsize::new(0)))?, |run| {
+            println!(
+                "Initial samples: {:?}",
+                run.state::<InputState>("main").unwrap().received
+            );
+            Ok(())
+        })
 }

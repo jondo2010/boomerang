@@ -20,14 +20,6 @@ pub struct Runner {
     #[command(flatten)]
     diagnostics: RunnerOptions,
 
-    /// Write a Lini diagram. Supply a path to override the default output file.
-    #[arg(long, num_args = 0..=1, value_name = "FILE")]
-    reaction_graph: Option<Option<PathBuf>>,
-
-    /// Choose auto, expanded, panels or split for --reaction-graph.
-    #[arg(long, value_parser = parse_layout, default_value = "auto")]
-    reaction_graph_layout: LiniLayout,
-
     /// Summarize pacing, timers, reaction ranks and connections.
     #[arg(long)]
     print_debug_info: bool,
@@ -41,17 +33,83 @@ pub struct Runner {
     timeout: Option<Duration>,
 }
 
-impl Runner {
-    /// Parse command-line options before constructing the application.
-    pub fn from_cli() -> Self {
-        let mut runner = Self::parse();
-        if runner.reaction_graph.is_none()
-            && std::env::var("BOOM_REACTION_GRAPH")
+/// Command-line selection between diagram export and execution.
+#[derive(Parser)]
+pub struct RunnerCli {
+    #[command(flatten)]
+    runner: Runner,
+
+    /// Write a Lini diagram and exit without running the application. Supply a path to override the default output file.
+    #[arg(long, num_args = 0..=1, value_name = "FILE")]
+    reaction_graph: Option<Option<PathBuf>>,
+
+    /// Choose auto, expanded, panels or split for --reaction-graph.
+    #[arg(long, value_parser = parse_layout, default_value = "auto")]
+    reaction_graph_layout: LiniLayout,
+}
+
+impl RunnerCli {
+    /// Check before loading resources that only execution needs.
+    pub fn graph_only(&self) -> bool {
+        self.reaction_graph.is_some()
+            || std::env::var("BOOM_REACTION_GRAPH")
                 .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        {
-            runner.reaction_graph = Some(None);
+    }
+
+    /// Supply a default timeout unless the command line overrides it.
+    pub fn with_timeout(mut self, timeout: Duration) -> Self {
+        self.runner = self.runner.with_timeout(timeout);
+        self
+    }
+
+    /// Export the topology or run the graph and pass its final state to the caller.
+    pub fn dispatch(
+        self,
+        graph: ConfiguredGraph,
+        complete: impl FnOnce(Run) -> Result<()>,
+    ) -> Result<()> {
+        self.dispatch_compiled(graph.compile()?, |runner, compiled| {
+            complete(runner.run_compiled(compiled)?)
+        })
+    }
+
+    /// Start external producers inside the callback so export never starts them.
+    pub fn dispatch_compiled(
+        self,
+        compiled: CompiledApplication,
+        execute: impl FnOnce(Runner, CompiledApplication) -> Result<()>,
+    ) -> Result<()> {
+        if self.graph_only() {
+            let topology = compiled.topology();
+            let path = self
+                .reaction_graph
+                .flatten()
+                .unwrap_or_else(|| diagram_output_path(topology.application_id().as_str()));
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent)
+                    .with_context(|| format!("Cannot create {}", parent.display()))?;
+            }
+            let diagram = topology.lini_diagram(self.reaction_graph_layout);
+            for (alias, source) in diagram.details {
+                let detail = path.with_extension(format!("{alias}.lini"));
+                std::fs::write(&detail, source)
+                    .with_context(|| format!("Cannot write {}", detail.display()))?;
+                eprintln!("Wrote {}", detail.display());
+            }
+            std::fs::write(&path, diagram.main)
+                .with_context(|| format!("Cannot write {}", path.display()))?;
+            eprintln!("Wrote {}", path.display());
+            Ok(())
+        } else {
+            execute(self.runner, compiled)
         }
-        runner
+    }
+}
+
+impl Runner {
+    /// Parse the command line before constructing the application.
+    pub fn from_cli() -> RunnerCli {
+        RunnerCli::parse()
     }
 
     /// Use logical time without parsing command-line arguments or environment variables.
@@ -75,25 +133,6 @@ impl Runner {
 
     /// Run an application that compiled before its external producers started.
     pub fn run_compiled(self, compiled: CompiledApplication) -> Result<Run> {
-        let topology = compiled.topology();
-        if let Some(file) = self.reaction_graph {
-            let path =
-                file.unwrap_or_else(|| diagram_output_path(topology.application_id().as_str()));
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)
-                    .with_context(|| format!("Cannot create {}", parent.display()))?;
-            }
-            let diagram = topology.lini_diagram(self.reaction_graph_layout);
-            for (alias, source) in diagram.details {
-                let detail = path.with_extension(format!("{alias}.lini"));
-                std::fs::write(&detail, source)
-                    .with_context(|| format!("Cannot write {}", detail.display()))?;
-                eprintln!("Wrote {}", detail.display());
-            }
-            std::fs::write(&path, diagram.main)
-                .with_context(|| format!("Cannot write {}", path.display()))?;
-            eprintln!("Wrote {}", path.display());
-        }
         let options = RunOptions {
             pacing: if self.fast_forward {
                 Pacing::Logical
@@ -137,7 +176,7 @@ fn diagram_output_path(name: &str) -> PathBuf {
     PathBuf::from("target/boomerang/diagrams").join(format!("{stem}.lini"))
 }
 
-/// Run a configured graph with command-line options and native pacing by default.
-pub fn run(graph: ConfiguredGraph) -> Result<Run> {
-    Runner::from_cli().run(graph)
+/// Export or run a configured graph according to the command line.
+pub fn run(graph: ConfiguredGraph) -> Result<()> {
+    Runner::from_cli().dispatch(graph, |_| Ok(()))
 }

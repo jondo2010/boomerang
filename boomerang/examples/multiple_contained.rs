@@ -1,6 +1,5 @@
 // Test that a reaction can react to and send to multiple ports of a contained reactor.
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Default, Interface)]
@@ -59,17 +58,14 @@ impl MultipleContained {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut graph = TopologyBuilder::new("multiple_contained")?;
     graph.component::<MultipleContained>("main", ())?;
-    runner.run(graph.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Received values: {:?}",
-        run.state::<Contained>("main/c").unwrap().0
-    );
-    Ok(())
+    Runner::from_cli().dispatch(graph.finish()?, |run| {
+        println!(
+            "Received values: {:?}",
+            run.state::<Contained>("main/c").unwrap().0
+        );
+        Ok(())
+    })
 }

@@ -5,12 +5,13 @@ How can you tell whether the scheduler ran it twice or both inputs arrived toget
 
 ## Inspect the reactor graph
 
-The runner writes a self-contained [Lini](https://lini.rs/) file before it starts the application.
+The runner writes a self-contained [Lini](https://lini.rs/) file without starting the scheduler.
+Omit `--reaction-graph` to execute the application.
 Install the Lini CLI to render the file as an SVG.
 
 ```sh
 cargo install lini --version 1.2.0 --locked
-cargo run -p boomerang --example hierarchy -- --fast-forward --reaction-graph hierarchy.lini
+cargo run -p boomerang --example hierarchy -- --reaction-graph hierarchy.lini
 lini --strict --static hierarchy.lini -o hierarchy.svg
 ```
 
@@ -31,7 +32,7 @@ Choose a layout with `--reaction-graph-layout`.
 For example, inspect the vision tracker's feedback paths without opening a camera.
 
 ```sh
-cargo run -p vision-tracker -- --synthetic --timeout 200ms \
+cargo run -p vision-tracker -- --synthetic \
     --reaction-graph vision.lini --reaction-graph-layout split
 lini --strict --static vision.lini -o vision.svg
 ```

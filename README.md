@@ -18,7 +18,8 @@ Run these commands from the workspace root.
 
 ```sh
 cargo run -p boomerang --example hello_world
-cargo run -p boomerang --example hello -- --fast-forward --trace --reaction-graph
+cargo run -p boomerang --example hello -- --fast-forward --trace
+cargo run -p boomerang --example hello -- --reaction-graph
 ```
 
 The [example guide](boomerang/examples/README.md) lists the applications and their CLI options.

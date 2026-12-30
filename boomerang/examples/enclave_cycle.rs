@@ -2,7 +2,6 @@
 //
 // Ported from LF https://github.com/lf-lang/lingua-franca/blob/master/test/Cpp/src/enclave/EnclaveCycle.lf
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 use std::time::Duration;
@@ -72,7 +71,7 @@ impl Pong {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("enclave_cycle")?;
     let ping = app.component::<Ping>("ping", ())?;
     let pong = app.component::<Pong>("pong", ())?;
@@ -80,13 +79,10 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&ping.ports.output, &pong.ports.input),
         connect(&pong.ports.output, &ping.ports.input).after(Duration::from_millis(50)),
     ])?;
-    runner
+    Runner::from_cli()
         .with_timeout(Duration::from_secs(1))
-        .run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
-    Ok(())
+        .dispatch(app.finish()?, |run| {
+            println!("Application stopped with {:?}", run.terminal);
+            Ok(())
+        })
 }

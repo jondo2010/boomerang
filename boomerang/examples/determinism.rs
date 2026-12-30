@@ -1,5 +1,17 @@
+//! # Deterministic execution
+//!
+//! Combine values that travel along two different paths.
+//!
+//! ## How it works
+//!
+//! One path reaches the destination directly. The other passes through two reactors. The
+//! destination sees both inputs together and records their sum.
+//!
+//! ## What to expect
+//!
+//! The program prints `Observed values: [2]`. The destination runs once for both inputs.
+
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
 #[derive(Interface, Default)]
@@ -58,7 +70,7 @@ impl Destination {
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
     let mut app = TopologyBuilder::new("determinism")?;
     let s = app.component::<Source>("s", 1)?;
     let p1 = app.component::<Pass>("p1", ())?;
@@ -70,14 +82,11 @@ fn execute(runner: Runner) -> anyhow::Result<Run> {
         connect(&p1.ports.y, &p2.ports.x),
         connect(&p2.ports.y, &d.ports.x),
     ])?;
-    runner.run(app.finish()?)
-}
-
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Observed values: {:?}",
-        run.state::<Destination>("d").unwrap().0
-    );
-    Ok(())
+    Runner::from_cli().dispatch(app.finish()?, |run| {
+        println!(
+            "Observed values: {:?}",
+            run.state::<Destination>("d").unwrap().0
+        );
+        Ok(())
+    })
 }

@@ -24,14 +24,9 @@ impl Source {
     }
 }
 
-#[derive(Default, Interface)]
-pub struct LanePorts {
-    input: [Input<u32>; 3],
-    output: [Output<u32>; 3],
-}
-
 #[derive(Reactor)]
-#[reactor(interface = LanePorts, config = u32)]
+#[reactor(config = u32)]
+#[interface(input: [Input<u32>; 3], output: [Output<u32>; 3])]
 pub struct Lane(u32);
 
 #[reactions]
@@ -54,48 +49,21 @@ impl Lane {
     }
 }
 
-#[derive(Default, Interface)]
-pub struct Ports {
-    pub input: Input<u32>,
-    pub output: [Output<u32>; 6],
-}
-
-#[derive(Resources)]
-pub struct Children {
-    group: Group,
-}
-
 #[derive(Resources)]
 pub struct Group {
     lanes: [Child<Lane>; 2],
 }
 
-#[derive(Default)]
+#[derive(Default, Reactor)]
+#[interface(input: Input<u32>, output: [Output<u32>; 6])]
+#[resources(group: Group = Group {
+    lanes: [Child::new(0)?, Child::new(3)?],
+})]
+#[connections(
+    broadcast(&ports.input, &children.group.lanes.input).after(Duration::from_nanos(2)),
+    connect(children.group.lanes.output.flatten(), &ports.output).after(Duration::from_nanos(3)),
+)]
 pub struct Relay;
-
-impl Reactor for Relay {
-    type Interface = Ports;
-    type Resources = Children;
-    type Config = ();
-    fn configure(_: &()) -> Result<Children, Error> {
-        Ok(Children {
-            group: Group {
-                lanes: [Child::new(0)?, Child::new(3)?],
-            },
-        })
-    }
-    #[builder_only]
-    fn connections(
-        ports: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            broadcast(&ports.input, &children.group.lanes.input).after(Duration::from_nanos(2)),
-            connect(children.group.lanes.output.flatten(), &ports.output)
-                .after(Duration::from_nanos(3)),
-        ]
-    }
-}
 
 #[reactions]
 impl Relay {}

@@ -58,6 +58,12 @@ fn authoring_preserves_aliases_and_rejects_invalid_signatures() {
         ("fn payload(", "incompatible payload"),
         ("fn inactive(", "select an activation source"),
         ("#[reaction(unknown)]", "no resource matches"),
+        (
+            "#[reactor(interface = ())]",
+            "omit interface = ... when declaring inline ports",
+        ),
+        ("#[children(scale: Gain)]", "expected `u32`"),
+        ("#[resources(start: rx::Once)]", "Default"),
     ] {
         assert!(
             bindings

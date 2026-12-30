@@ -1,13 +1,14 @@
 //! Independent derives and one shared expansion for both reaction attributes.
 
 mod check;
+mod composite;
 mod methods;
 mod path;
 mod syntax;
 mod validate;
 use attribute_derive::FromAttr;
 
-use proc_macro2::{Span, TokenStream};
+use proc_macro2::{Span, TokenStream, TokenTree};
 use proc_macro_crate::{crate_name, FoundCrate};
 use quote::{format_ident, quote};
 use syn::{parse_quote, Attribute, Data, DeriveInput, Error, Fields, Path, Result};
@@ -75,8 +76,34 @@ fn field_defaults(item: &DeriveInput) -> Result<TokenStream> {
     })
 }
 
+/// A const projection cannot reference a generic parameter on stable Rust.
+/// Check each field separately, including array lengths and nested type arguments.
+fn mentions_parameter(tokens: TokenStream, generics: &syn::Generics) -> bool {
+    tokens.into_iter().any(|token| match token {
+        TokenTree::Group(group) => mentions_parameter(group.stream(), generics),
+        TokenTree::Ident(id) => {
+            id == "Self"
+                || generics.params.iter().any(|param| match param {
+                    syn::GenericParam::Type(p) => id == p.ident,
+                    syn::GenericParam::Const(p) => id == p.ident,
+                    syn::GenericParam::Lifetime(p) => id == p.lifetime.ident,
+                })
+        }
+        _ => false,
+    })
+}
+
 /// Derive resource traversal and field selection for a named struct.
 pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStream> {
+    resource_impl(item, interface, None)
+}
+
+/// Inline resources can inherit generic parameters used only by the parent.
+fn resource_impl(
+    item: DeriveInput,
+    interface: bool,
+    marker: Option<&composite::Marker>,
+) -> Result<TokenStream> {
     let api = api()?;
     let defaults = if interface {
         TokenStream::new()
@@ -93,6 +120,7 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
     let mut visits = Vec::new();
     let mut ids = Vec::new();
     let mut visibility = Vec::new();
+    let mut docs = Vec::new();
     let mut types = Vec::new();
     let mut checks = vec![check::candidates(&api, &name, &item.generics, &fields)];
     for mut field in fields.named {
@@ -115,6 +143,9 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
                 }
             });
         }
+        // Preserve field documentation on the handles that authors use in connections.
+        let comments = field.attrs.iter().filter(|a| a.path().is_ident("doc"));
+        docs.push(quote!(#(#comments)*));
         types.push(ty.clone());
         ids.push(id.clone());
         visibility.push(field.vis);
@@ -139,9 +170,9 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
     let clause = &item.generics.where_clause;
     let topology = quote!(#api::topology);
     let error = quote!(#api::builder::compiler::DeclarationError);
-    let parent = format_ident!("{}ParentPorts", name);
-    let children = format_ident!("{}Children", name);
-    let columns = format_ident!("{}Columns", name);
+    let parent = format_ident!("{}ParentPorts", name, span = Span::call_site());
+    let children = format_ident!("{}Children", name, span = Span::call_site());
+    let columns = format_ident!("{}Columns", name, span = Span::call_site());
     let mut column_generics = item.generics.clone();
     column_generics
         .params
@@ -165,16 +196,20 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
             }
         }
     };
+    let marker_field = marker.map(|m| &m.field);
+    let marker_value = marker.map(|m| &m.value);
     let projection = if interface {
         quote! {
             #[doc(hidden)]
             #vis struct #parent #imp #clause {
-                #(#visibility #ids: <#types as #topology::ParentField>::Handle,)*
+                #marker_field
+                #(#docs #visibility #ids: <#types as #topology::ParentField>::Handle,)*
             }
             impl #imp #topology::ParentField for #name #ty #bounds {
                 type Handle=#parent #ty;
                 fn parent(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#error>{
                     Ok(#parent {
+                        #marker_value
                         #(#ids: <#types as #topology::ParentField>::parent(
                             ports, &#topology::field(prefix, stringify!(#ids))
                         )?,)*
@@ -183,13 +218,15 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
             }
             #[doc(hidden)]
             #vis struct #columns #col_imp #col_bounds {
-                #(#visibility #ids: <__Width as #topology::Width>::Column<<#types as #topology::PortField>::Handle>,)*
+                #marker_field
+                #(#docs #visibility #ids: <__Width as #topology::Width>::Column<<#types as #topology::PortField>::Handle>,)*
                 __width: ::core::marker::PhantomData<__Width>,
             }
             impl #imp #topology::Columns for #name #ty #bounds {
                 type Fields<__W:#topology::Width>=#columns #col_args;
                 fn columns<__W:#topology::Width>(members:&[&#api::builder::compiler::ComponentPorts])->::core::result::Result<Self::Fields<__W>,#error>{
                     Ok(#columns {
+                        #marker_value
                         #(#ids: __W::column(
                             members.iter()
                                 .map(|ports| <#types as #topology::PortField>::bind(ports, stringify!(#ids)))
@@ -201,12 +238,13 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
             }
         }
     } else {
-        // A concrete field can select an opaque fallback. Stable Rust does not
-        // permit a generic type parameter in this const expression.
+        // Concrete fields can select the opaque fallback even in a generic group.
         let views: Vec<_> = types
             .iter()
             .map(|field| {
-                if item.generics.params.is_empty() {
+                if item.generics.params.is_empty()
+                    || !mentions_parameter(quote!(#field), &item.generics)
+                {
                     quote! {
                         #topology::Projection<#field, {
                             use #topology::Opaque as _;
@@ -221,12 +259,14 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
         quote! {
             #[doc(hidden)]
             #vis struct #children #imp #clause {
-                #(#visibility #ids:<#views as #topology::ChildField>::View,)*
+                #marker_field
+                #(#docs #visibility #ids:<#views as #topology::ChildField>::View,)*
             }
             impl #imp #topology::ChildField for #name #ty #bounds {
                 type View=#children #ty;
                 fn children(tree:&#topology::Directory,path:&str,prefix:&str)->::core::result::Result<Self::View,#error>{
                     Ok(#children {
+                        #marker_value
                         #(#ids: <#views as #topology::ChildField>::children(
                             tree, path, &#topology::field(prefix, stringify!(#ids))
                         )?,)*
@@ -237,12 +277,13 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
     };
     let handles=interface.then(||{
         let vis=item.vis;
-        let bundle=format_ident!("{}Handles",name);
+        let bundle=format_ident!("{}Handles",name, span = Span::call_site());
         let clause=&item.generics.where_clause;
         quote!{#api::__builder_items!{
             #[doc(hidden)]
             #vis struct #bundle #imp #clause{
-                #(#visibility #ids:<#types as #api::topology::PortField>::Handle,)*
+                #marker_field
+                #(#docs #visibility #ids:<#types as #api::topology::PortField>::Handle,)*
             }
             impl #imp #api::topology::InterfacePorts for #name #ty #bounds{
                 type Ports=#bundle #ty;
@@ -253,7 +294,10 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
             impl #imp #api::topology::PortField for #name #ty #bounds{
                 type Handle=#bundle #ty;
                 fn bind(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#api::builder::compiler::DeclarationError>{
-                    Ok(#bundle{#(#ids:<#types as #api::topology::PortField>::bind_field(ports,prefix,stringify!(#ids))?,)*})
+                    Ok(#bundle{
+                        #marker_value
+                        #(#ids:<#types as #api::topology::PortField>::bind_field(ports,prefix,stringify!(#ids))?,)*
+                    })
                 }
             }
         }}
@@ -277,30 +321,42 @@ pub(super) fn resources(item: DeriveInput, interface: bool) -> Result<TokenStrea
 }
 
 /// Generate the reactor declaration from its interface, resources and configuration.
-pub(super) fn reactor(item: DeriveInput) -> Result<TokenStream> {
+pub(super) fn reactor(mut item: DeriveInput) -> Result<TokenStream> {
     let api = api()?;
     let defaults = field_defaults(&item)?;
-    let name = item.ident;
     let syntax::ReactorOptions {
         interface,
         resources,
         config,
     } = syntax::ReactorOptions::from_attributes(&item.attrs)?;
     let unit = || parse_quote!(());
-    let interface = interface.unwrap_or_else(unit);
-    let resources = resources.unwrap_or_else(unit);
+    let (interface, ports) = composite::interface(&mut item, interface)?;
+    let composite::Group {
+        declaration,
+        resource_type,
+        initializer,
+        parameter,
+    } = composite::group(&api, &mut item, resources)?;
+    let connections = composite::connections(&api, &mut item.attrs, &interface, &resource_type)?;
+    let name = &item.ident;
     let config = config.unwrap_or_else(unit);
     let (imp, ty, bounds) = item.generics.split_for_impl();
-    Ok(quote! {
-        #defaults
+    let implementation = quote! {
         impl #imp #api::Reactor for #name #ty #bounds {
             type Interface = #interface;
-            type Resources = #resources;
+            type Resources = #resource_type;
             type Config = #config;
 
-            fn configure(_: &Self::Config) -> ::core::result::Result<Self::Resources, #api::Error> {
-                ::core::result::Result::Ok(::core::default::Default::default())
+            fn configure(#parameter: &Self::Config) -> ::core::result::Result<Self::Resources, #api::Error> {
+                ::core::result::Result::Ok(#initializer)
             }
+
+            #connections
         }
-    })
+    };
+    if ports.is_empty() && declaration.is_empty() {
+        return Ok(quote! { #defaults #implementation });
+    }
+    // Keep generated resource and projection names local to this declaration.
+    Ok(quote! { #defaults const _: () = { #ports #declaration #implementation }; })
 }

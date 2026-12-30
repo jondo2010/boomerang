@@ -47,6 +47,9 @@ pub trait Reactor {
     }
 }
 /// Construct instance state after the compiler validates the complete graph.
+///
+/// Mark a constructor that takes the configuration and returns `Self` with `#[init]`.
+/// Use `#[init(fallible)]` if the constructor returns `Result<Self, Error>`.
 pub trait Initialize: ReactorImplementation {
     /// Declare optional host services for validation before component installation.
     #[cfg(feature = "hosted")]
@@ -213,20 +216,26 @@ pub struct Arg {
 /// Description of a reaction before the builder resolves its resource paths.
 #[derive(Clone)]
 pub struct Signature<'a> {
-    /// Declared priority for ordering reactions.
+    /// Use `#[priority(1)]` to assign an explicit reaction priority. The default is zero.
     pub priority: i32,
-    /// External operation contract, or None for an ordinary reaction.
+    /// Use `#[effect]` for an external operation.
+    /// Return `()` for an unsupervised effect or a driver outcome for a supervised effect.
     pub effect: Option<EffectContract>,
-    /// Named deadline resource and the selected response to a late start.
+    /// Use `#[deadline(limit, handler)]` to run a handler when the reaction starts late.
+    /// Use `#[deadline(limit, policy = Skip)]` to skip the reaction on a miss.
     pub deadline: Option<(&'static str, DeadlineMiss<&'static str>)>,
-    /// Name of the mode that enables this reaction, or an empty string if unrestricted.
+    /// Use `#[mode(State::Active)]` to enable the reaction only in that mode.
+    /// An empty name means that the reaction runs in all modes.
     pub mode: &'static str,
     /// Whether the method takes a mutable reference to reactor state.
     pub mutable: bool,
 
     /// Identifier used to dispatch this method within its implementation.
     pub id: &'static str,
-    /// Explicit triggers, including lifecycle events and named resources.
+    /// Explicit triggers from `#[reaction(...)]`.
+    ///
+    /// Use `#[reaction(startup)]`, `#[reaction(shutdown)]` or a resource such as `#[reaction(tick)]`.
+    /// For `#[reaction]`, mark a parameter with `#[trigger(path)]` or supply one unambiguous trigger.
     pub triggers: &'a [&'static str],
     /// Parameter descriptions in method signature order.
     pub args: &'a [Arg],
@@ -454,17 +463,17 @@ impl ReactionReturn for ReactionResult {
 pub enum Binding {
     /// Infer access from the Rust type and declared resources.
     Infer,
-    /// Select a read or presence check as a trigger.
+    /// Use `#[trigger(input)]` to activate the reaction when `input` is present. The parameter reads its value or presence.
     Trigger,
-    /// Read a value without making it an inferred trigger.
+    /// Use `#[read(input)]` to read `input` without adding a trigger. Another source must activate the reaction.
     Read,
-    /// Bind the argument to a writable port.
+    /// Use `#[write(output)]` to publish to a local output. Use `#[write(child.input)]` to publish to a direct child input.
     Write,
-    /// Bind the argument to an action that accepts scheduling requests.
+    /// Use `#[schedule(retry)]` to bind a scheduling parameter to the action named `retry`.
     Schedule,
-    /// Bind a transition that resets the target mode.
+    /// Use `#[reset(Mode::Active)]` to request a transition that resets the target mode.
     Reset,
-    /// Bind a transition that resumes the target mode's history.
+    /// Use `#[history(Mode::Active)]` to resume the target mode from its previous state.
     History,
 }
 impl Arg {

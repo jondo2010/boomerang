@@ -1,12 +1,12 @@
 //! Emit the two consumers from a single validated syntax model.
 use super::{
     api,
-    syntax::{Binding, Effect, OnMiss, Reaction},
+    syntax::{Binding, Effect, OnMiss, Parameter, Reaction},
     validate,
 };
-use proc_macro2::TokenStream;
-use quote::quote;
-use syn::{ItemImpl, Result, Type};
+use proc_macro2::{Span, TokenStream};
+use quote::{quote, quote_spanned};
+use syn::{Ident, ItemImpl, Result, Type};
 /// Select the consumer of the validated reaction methods.
 pub(crate) enum Output {
     /// Emit callbacks for the target state type.
@@ -64,12 +64,14 @@ pub(crate) fn expand(
         let result = if init.fallible { call } else { quote!(::core::result::Result::Ok(#call)) };
         let config = quote!(<Self::Declaration as #api::Reactor>::Config);
         if paths.is_empty() {
-            quote! {impl #imp #api::Initialize for #state #bounds{
+            let initialize = quote_spanned!(init.span=>Initialize);
+            quote! {impl #imp #api::#initialize for #state #bounds{
                 fn initialize(config:#config)->::core::result::Result<Self,#api::Error>{#result}
             }}
         } else {
+            let initialize = quote_spanned!(init.span=>InitializeWithSenders);
             quote! {
-                impl #imp #api::InitializeWithSenders for #state #bounds {
+                impl #imp #api::#initialize for #state #bounds {
                     type Senders = (#(#sender_types,)*);
                     fn initialize_with_senders(config: #config, (#(#args,)*): Self::Senders)
                         -> ::core::result::Result<Self,#api::Error> { #result }
@@ -149,10 +151,19 @@ pub(crate) fn expand(
     let mut adapters = Vec::new();
     let mut methods = Vec::new();
     let mut indices = Vec::new();
+    // Generated names must not share a source location with the authored method.
     for (index, reaction) in model.reactions.iter().enumerate() {
         let name = &reaction.id;
-        adapters.push(quote::format_ident!("__boomerang_invoke_{}", name));
-        methods.push(quote::format_ident!("__METHOD_{}", name));
+        adapters.push(quote::format_ident!(
+            "__boomerang_invoke_{}",
+            name,
+            span = Span::call_site()
+        ));
+        methods.push(quote::format_ident!(
+            "__METHOD_{}",
+            name,
+            span = Span::call_site()
+        ));
         indices.push(
             u32::try_from(index)
                 .map_err(|_| syn::Error::new_spanned(name, "too many reactions"))?,
@@ -215,22 +226,30 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
     let mut args = Vec::new();
     let mut invoke = Vec::new();
     let mut constants = Vec::new();
-    for (index, (ty, binding, label)) in params.iter().enumerate() {
+    for (index, param) in params.iter().enumerate() {
+        let Parameter {
+            ty,
+            binding,
+            label,
+            span,
+        } = param;
         let (annotation, path) = match binding {
             Binding::Infer => (quote!(Infer), quote!("")),
-            Binding::Reset(m) => (quote!(Reset), quote!(#api::Mode::name(#m))),
-            Binding::History(m) => (quote!(History), quote!(#api::Mode::name(#m))),
-            Binding::Trigger(p) => (quote!(Trigger), literal(p)),
-            Binding::Read(p) => (quote!(Read), literal(p)),
-            Binding::Write(p) => (quote!(Write), literal(p)),
-            Binding::Schedule(p) => (quote!(Schedule), literal(p)),
+            Binding::Reset(m) => (quote_spanned!(*span=>Reset), quote!(#api::Mode::name(#m))),
+            Binding::History(m) => (quote_spanned!(*span=>History), quote!(#api::Mode::name(#m))),
+            Binding::Trigger(p) => (quote_spanned!(*span=>Trigger), literal(p)),
+            Binding::Read(p) => (quote_spanned!(*span=>Read), literal(p)),
+            Binding::Write(p) => (quote_spanned!(*span=>Write), literal(p)),
+            Binding::Schedule(p) => (quote_spanned!(*span=>Schedule), literal(p)),
         };
         let trigger = matches!(binding, Binding::Trigger(_));
         args.push(
             quote!(<#ty as #api::Param>::arg(#path,#trigger).bind(#api::Binding::#annotation)),
         );
         let key = match label {
-            Some(name) => quote::format_ident!("__ARG_{}_{}", index, name),
+            Some(name) => {
+                quote::format_ident!("__ARG_{}_{}", index, name, span = Span::call_site())
+            }
             None => quote::format_ident!("__ARG_{}", index),
         };
         let index = u32::try_from(index).expect("argument count fits in u32");
@@ -249,9 +268,29 @@ fn callback(api: &TokenStream, row: &Reaction) -> (TokenStream, TokenStream) {
         }
         None => quote!(::core::option::Option::None),
     };
-    let signature = quote!(#api::Signature{
-        id:stringify!(#id),effect:#contract,priority:#priority,mode:#mode,mutable:#mutable,
-        deadline:#deadline,triggers:&[#(#triggers),*],args:&[#(#args),*],
+    // Associate consumed annotations with their documented Signature fields.
+    let field = |attr: &str, name: &str| {
+        let span = row
+            .annotations
+            .iter()
+            .find(|id| *id == attr)
+            .map_or_else(Span::call_site, Ident::span);
+        Ident::new(name, span)
+    };
+    let triggers_field = field("reaction", "triggers");
+    let effect_field = field("effect", "effect");
+    let priority_field = field("priority", "priority");
+    let mode_field = field("mode", "mode");
+    let deadline_field = field("deadline", "deadline");
+    let signature = quote!(#api::Signature {
+        id: stringify!(#id),
+        #effect_field: #contract,
+        #priority_field: #priority,
+        #mode_field: #mode,
+        mutable: #mutable,
+        #deadline_field: #deadline,
+        #triggers_field: &[#(#triggers),*],
+        args: &[#(#args),*],
     });
     let call = quote!(self.#id(#(#invoke),*));
     let result = match effect {

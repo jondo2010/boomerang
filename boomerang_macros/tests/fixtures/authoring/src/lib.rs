@@ -309,3 +309,22 @@ impl rx::Initialize for Manual {
         Ok(Self)
     }
 }
+
+#[cfg(feature = "static-errors")]
+mod inline_defaults {
+    #[derive(rx::Reactor)]
+    #[reactor(config = u32)]
+    struct Gain;
+    #[rx::reactions]
+    impl Gain {}
+
+    #[derive(rx::Reactor)]
+    #[children(scale: Gain)]
+    #[resources(start: rx::Once)]
+    struct MissingInitializers;
+
+    #[derive(rx::Reactor)]
+    #[reactor(interface = ())]
+    #[interface(input: rx::Input<u32>)]
+    struct ConflictingInterface;
+}

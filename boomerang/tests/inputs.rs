@@ -51,17 +51,10 @@ mod initialization {
     trait Data: PortPayload + Send + Sync + Default + 'static {}
     impl Data for u32 {}
     impl Data for u64 {}
-    #[derive(Interface, Default)]
-    struct Ports<T: Data, U: Data> {
-        input: Input<T>,
-        other: Input<U>,
-    }
-    #[derive(Resources, Default)]
-    struct Samples<T: Data, const N: usize> {
-        sample: Physical<[T; N]>,
-    }
     #[derive(Reactor)]
-    #[reactor(interface=Ports<T,U>,resources=Samples<T,N>,config=mpsc::SyncSender<[T;N]>)]
+    #[interface(input: Input<T>, other: Input<U>)]
+    #[reactor(config = mpsc::SyncSender<[T; N]>)]
+    #[resources(sample: Physical<[T; N]>)]
     struct Generic<T: Data + Copy, U: Data, const N: usize> {
         received: Option<[T; N]>,
         other: std::marker::PhantomData<U>,

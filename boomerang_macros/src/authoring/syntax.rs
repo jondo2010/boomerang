@@ -1,8 +1,10 @@
 //! Syntax shared by metadata and executable expansion.
 use super::{path::ResourcePath, take};
+use proc_macro2::Span;
 use syn::{
     parse::{Parse, ParseStream},
     punctuated::Punctuated,
+    spanned::Spanned,
     Attribute, Error, FnArg, Ident, ImplItemFn, LitInt, Meta, Path, Result, Token, Type,
 };
 
@@ -75,7 +77,7 @@ pub enum Binding {
 }
 impl Binding {
     /// Extract one binding attribute and preserve unrelated attributes.
-    fn extract(attrs: &mut Vec<Attribute>) -> Result<Self> {
+    fn extract(attrs: &mut Vec<Attribute>) -> Result<(Self, Span)> {
         let mut binding = None;
         let mut rest = Vec::new();
         for attr in attrs.drain(..) {
@@ -96,13 +98,24 @@ impl Binding {
                 rest.push(attr);
                 continue;
             };
-            if binding.replace(parsed).is_some() {
+            if binding.replace((parsed, path.span())).is_some() {
                 return Err(Error::new_spanned(attr, "conflicting bindings"));
             }
         }
         *attrs = rest;
-        Ok(binding.unwrap_or(Self::Infer))
+        Ok(binding.unwrap_or_else(|| (Self::Infer, Span::call_site())))
     }
+}
+/// One argument with the source location of its binding attribute.
+pub struct Parameter {
+    /// Authored parameter type.
+    pub ty: Type,
+    /// Access selection for this parameter.
+    pub binding: Binding,
+    /// The annotation name identifies the corresponding binding in the generated signature.
+    pub span: Span,
+    /// Source name for the generated argument index.
+    pub label: Option<Ident>,
 }
 /// The return type determines whether an effect reports a driver outcome.
 pub enum Effect {
@@ -119,6 +132,8 @@ pub struct Reaction {
     pub id: Ident,
     /// Whether the receiver requires exclusive access.
     pub mutable: bool,
+    /// Attribute names that identify the corresponding fields in the generated signature.
+    pub annotations: Vec<Ident>,
     /// Explicit activation paths from the reaction attribute.
     pub triggers: Vec<ResourcePath>,
     /// Ordering key for callbacks in the same reactor.
@@ -130,10 +145,12 @@ pub struct Reaction {
     /// Optional mode that enables the callback.
     pub mode: Option<Path>,
     /// Parameter types, binding rules and optional display names in signature order.
-    pub params: Vec<(Type, Binding, Option<Ident>)>,
+    pub params: Vec<Parameter>,
 }
 /// Method that constructs the target state from configuration.
 pub struct Initializer {
+    /// Location of the constructor annotation.
+    pub span: Span,
     /// Name of the constructor method.
     pub id: Ident,
     /// Whether the constructor returns a result.
@@ -153,6 +170,7 @@ pub fn parse_method(
     method: &mut ImplItemFn,
     handler: bool,
     deadline: Option<Deadline>,
+    annotations: Vec<Ident>,
 ) -> Result<Option<Method>> {
     let id = method.sig.ident.clone();
     let reaction = take(&mut method.attrs, "reaction")?;
@@ -200,6 +218,7 @@ pub fn parse_method(
             senders.push((attr.parse_args()?, (*arg.ty).clone()));
         }
         return Ok(Some(Method::Init(Initializer {
+            span: attr.path().span(),
             id,
             fallible,
             senders,
@@ -251,17 +270,20 @@ pub fn parse_method(
                 syn::Pat::Ident(pat) => Some(pat.ident.clone()),
                 _ => None,
             };
-            params.push((
-                (*param.ty).clone(),
-                Binding::extract(&mut param.attrs)?,
+            let (binding, span) = Binding::extract(&mut param.attrs)?;
+            params.push(Parameter {
+                ty: (*param.ty).clone(),
+                binding,
+                span,
                 label,
-            ));
+            });
         }
     }
     Ok(Some(Method::Callback(Box::new(Reaction {
         handler,
         id,
         mutable,
+        annotations,
         triggers,
         priority,
         deadline,

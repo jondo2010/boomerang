@@ -4,9 +4,14 @@
     reason = "Included examples expose CLI entry points that tests bypass."
 )]
 
+#[path = "../examples/modal_basic.rs"]
+mod modal_basic;
+
 mod activation {
+    use super::modal_basic::*;
+    use boomerang::prelude::Tag;
+    use boomerang_util::runner::Runner;
     use core::time::Duration;
-    include!("../examples/modal_basic.rs");
 
     #[test]
     fn transitions_select_one_mode_per_tag() -> anyhow::Result<()> {

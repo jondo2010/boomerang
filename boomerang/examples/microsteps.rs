@@ -1,3 +1,16 @@
+//! # Understanding microsteps
+//!
+//! Trigger a second reaction without advancing logical time.
+//!
+//! ## How it works
+//!
+//! An immediate action schedules work at the next microstep. Both arrivals have a logical
+//! offset of zero. Their microstep numbers distinguish them.
+//!
+//! ## What to expect
+//!
+//! Only `X` is present at microstep 0. Only `Y` is present at microstep 1.
+
 // Ported from <https://github.com/lf-lang/lingua-franca/blob/master/test/Cpp/src/Microsteps.lf>.
 // An immediate action advances the microstep without advancing logical time.
 use boomerang::prelude::*;
@@ -40,20 +53,20 @@ impl Microsteps {
 }
 
 #[derive(Interface, Default)]
-struct Inputs {
+pub(crate) struct Inputs {
     x: Input<u32>,
     y: Input<u32>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum InputName {
+pub(crate) enum InputName {
     X,
     Y,
 }
 
 #[derive(Default, Reactor)]
 #[reactor(interface = Inputs)]
-struct Destination(Vec<(Tag, InputName)>);
+pub(crate) struct Destination(pub(crate) Vec<(Tag, InputName)>);
 
 #[reactions]
 impl Destination {
@@ -71,7 +84,7 @@ impl Destination {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
+pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
     let mut app = TopologyBuilder::new("microsteps")?;
     app.component::<Microsteps>("main", ())?;
     app.finish()

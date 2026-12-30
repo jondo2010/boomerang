@@ -1,3 +1,16 @@
+//! # Deterministic execution
+//!
+//! Combine values that travel along two different paths.
+//!
+//! ## How it works
+//!
+//! One path reaches the destination directly. The other passes through two reactors. The
+//! destination sees both inputs together and records their sum.
+//!
+//! ## What to expect
+//!
+//! The program prints `Observed values: [2]`. The destination runs once for both inputs.
+
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
 

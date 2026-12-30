@@ -1,0 +1,123 @@
+.examples-index, .example-page {
+  margin: 36px 0 55px;
+  h1 { font-size: clamp(2.6rem, 6vw, 4.5rem); margin: 14px 0; }
+  h2 { font-size: 1.65rem; letter-spacing: -.035em; margin: 0 0 10px; }
+  > p { font-size: 1.1rem; margin: 16px 0 24px; }
+  [hidden] { display: none !important; }
+  button, select { color: var(--orbit); font: inherit; cursor: pointer; }
+  button { background: none; border: 0; font-weight: 600; padding: 6px; }
+  button:hover { text-decoration: underline; }
+  button:disabled { opacity: .4; cursor: default; }
+}
+
+.concepts, .filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: .85rem;
+  a, select { border-radius: 24px; padding: 4px 12px; color: var(--orbit); background: var(--wash); }
+}
+.filters {
+  margin: 24px 0;
+  a, select { padding: 8px 14px; color: var(--muted); border: 1px solid var(--rule); background: white; }
+  [aria-current] { background: var(--orbit); border-color: var(--orbit); color: white; font-weight: 600; }
+  output { margin-left: auto; color: var(--muted); }
+}
+.example-list {
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+  li {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 35%;
+    align-items: center;
+    gap: 12px 24px;
+    border-bottom: 1px solid var(--rule);
+    padding: 18px 0;
+  }
+  h2 { margin: 0 0 5px; font-size: 1.5rem; }
+  p { font-size: .95rem; }
+  .concepts { justify-content: flex-end; }
+}
+.example-page {
+  .back, .graph a, .listing a { color: var(--orbit); }
+  .listing > div, .graph-header, .zoom, .run > div {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    font-size: .9rem;
+  }
+  .listing button, .graph-header b + a { margin-left: auto; }
+  .listing > div { overflow-wrap: anywhere; }
+  #source { padding: 0; }
+  .explanation h2:not(:first-child) { margin-top: 22px; }
+  .explanation pre { background: var(--wash); border-radius: 14px; }
+  .run > div { padding: 10px 16px; border-radius: 14px; background: var(--ink); color: white; }
+  .run code { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .run button { color: #c5cdf7; }
+}
+.example-flow {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 24px 4%;
+  margin: 24px 0 36px;
+  align-items: start;
+  .graph { grid-column: 1 / -1; }
+  &.compact:not(.expanded) {
+    grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+    grid-template-rows: auto 1fr;
+    .graph { grid-column: 1; grid-row: 1 / 3; }
+  }
+}
+.graph {
+  margin: 0;
+  background: white;
+  border: 1px solid var(--rule);
+  border-radius: 20px;
+  overflow: hidden;
+  .graph-header { padding: 13px 18px; background: var(--wash); }
+  .viewport {
+    width: 100%;
+    position: relative;
+    aspect-ratio: var(--ratio);
+    min-height: 145px;
+    max-height: 520px;
+    overflow: auto;
+    background: var(--paper);
+    outline-offset: -4px;
+    &.pan { cursor: grab; }
+    &.pan:active { cursor: grabbing; }
+  }
+  .viewport img { position: absolute; top: 0; left: 0; width: 100%; height: 100%; object-fit: contain; user-select: none; }
+  .zoom {
+    border-top: 1px solid var(--rule);
+    padding: 8px 12px;
+    gap: 6px;
+    input { accent-color: var(--orbit); flex: 1; width: 70px; min-width: 60px; }
+    output { color: var(--muted); min-width: 44px; text-align: center; font-variant-numeric: tabular-nums; }
+    button { min-width: 28px; }
+    [data-step]:not([data-step="0"]), .fullscreen { font-size: 1.2rem; }
+  }
+  &:fullscreen {
+    display: flex;
+    flex-direction: column;
+    border: 0;
+    border-radius: 0;
+    .viewport { flex: 1; min-height: 0; max-height: none; }
+    .expand { display: none; }
+  }
+}
+.expanded .graph:not(:fullscreen) .viewport { min-height: 360px; max-height: 80vh; }
+@media (max-width: 760px) {
+  .example-list li, .example-flow, .example-flow.compact:not(.expanded) { grid-template-columns: minmax(0, 1fr); }
+  .example-flow.compact:not(.expanded) .graph { grid-row: auto; }
+  .example-list .concepts { justify-content: flex-start; }
+  .graph .expand { display: none; }
+  .filters a:not(:first-child) { display: none; }
+  .filters select { max-width: 100%; }
+}
+@media (pointer: coarse) {
+  .example-page button, .filters a, .concepts a { min-height: 44px; min-width: 44px; align-content: center; }
+}

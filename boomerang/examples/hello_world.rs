@@ -1,3 +1,17 @@
+//! # Hello world
+//!
+//! Print a message at startup and another at shutdown.
+//!
+//! ## How it works
+//!
+//! The startup reaction runs at logical time zero. The shutdown reaction checks that startup
+//! ran exactly once.
+//!
+//! ## What to expect
+//!
+//! `Hello World.` appears first. The shutdown reaction prints `Shutdown invoked.` before the
+//! application reports its final state.
+
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
 

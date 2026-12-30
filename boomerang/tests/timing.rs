@@ -4,8 +4,13 @@
     reason = "Included examples expose CLI entry points that tests bypass."
 )]
 
+#[path = "../examples/count.rs"]
+mod count;
+
 mod timeout {
-    include!("../examples/count.rs");
+    use super::count::*;
+    use boomerang_util::runner::Runner;
+    use core::time::Duration;
 
     #[test]
     fn timeout_tick_is_visible_at_shutdown() -> anyhow::Result<()> {
@@ -48,9 +53,14 @@ mod actions {
     }
 }
 
+#[path = "../examples/microsteps.rs"]
+mod microsteps;
+
 mod tags {
+    use super::microsteps::*;
+    use boomerang::prelude::Tag;
+    use boomerang_util::runner::Runner;
     use core::time::Duration;
-    include!("../examples/microsteps.rs");
 
     #[test]
     fn an_immediate_action_clears_the_previous_input() -> anyhow::Result<()> {

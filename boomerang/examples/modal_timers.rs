@@ -1,3 +1,16 @@
+//! # Timers in modes
+//!
+//! Resume a local timer when a reactor returns to a mode.
+//!
+//! ## How it works
+//!
+//! The Active mode owns a one-shot timer. The reactor leaves Active before the timer fires.
+//! History entry resumes the timer with its remaining delay.
+//!
+//! ## What to expect
+//!
+//! The timer fires at 6 ns. It spends 1 ns outside the active mode.
+
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
 use std::time::Duration;

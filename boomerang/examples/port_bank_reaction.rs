@@ -1,3 +1,17 @@
+//! # Reading a bank of input ports
+//!
+//! Read three active lanes in a single reaction.
+//!
+//! ## How it works
+//!
+//! One source writes to lanes 0, 2 and 10 of a twelve-port bank. The receiver enumerates only
+//! the present inputs. Their values sum to 3.
+//!
+//! ## What to expect
+//!
+//! The receiver checks all three lane indices and their sum. It prints `Received input: true`
+//! at shutdown.
+
 // Aggregate activation must see all lanes from one startup.
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;

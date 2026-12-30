@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}{{ page.title }} · Boomerang{% endblock title %}
+{% block description %}{{ page.description }}{% endblock description %}
+{% block content %}
+{% set manifest = load_data(path="examples.toml") %}
+{% set name = page.extra.name %}
+{% set source = load_data(path="generated/" ~ name ~ ".rs", format="plain") %}
+<article class="example-page">
+  <a class="back" href="/examples/">← All examples</a>
+  <h1>{{ page.title }}</h1>
+  {{ <concepts tags={page.extra.concepts} labels={manifest.concepts} /> }}
+  {{ page.description | markdown | safe }}
+  <div class="example-flow{% if page.extra.ratio < 1.65 %} compact{% endif %}">
+    <figure class="graph" style="--ratio: {{ page.extra.ratio }}">
+      <div class="graph-header">
+        <b>Reactor diagram</b>
+        <a href="/examples/{{ name }}.svg" download>SVG ↓</a>
+        <a href="/examples/{{ name }}.lini" download>Lini ↓</a>
+      </div>
+      <div class="viewport" role="region" aria-label="Scrollable reactor diagram" tabindex="0">
+        <img draggable="false" src="/examples/{{ name }}.svg" alt="{{ page.title }} reactor topology">
+      </div>
+      <div class="zoom" hidden>
+        <button data-step="-25" aria-label="Zoom out" disabled>−</button>
+        <input type="range" min="100" max="600" step="5" value="100" aria-label="Diagram zoom">
+        <button data-step="25" aria-label="Zoom in">+</button>
+        <output>100%</output>
+        <button data-step="0">Fit</button>
+        {% if page.extra.ratio < 1.65 %}
+          <button class="expand" aria-expanded="false">Expand</button>
+        {% endif %}
+        <button class="fullscreen" aria-label="Fullscreen diagram" hidden>⛶</button>
+      </div>
+    </figure>
+    <div class="explanation">{{ page.content | safe }}</div>
+    <div class="run">
+      <h2>Run locally</h2>
+      <div><code id="command">cargo run -p boomerang --example {{ name }}</code><button data-copy="#command" hidden>Copy</button></div>
+    </div>
+  </div>
+  <h2>Rust source</h2>
+  <div class="listing">
+    <div>{{ name }}.rs
+      <button data-copy="#source code" hidden>Copy source</button>
+      <a href="https://github.com/jondo2010/boomerang/blob/{{ page.extra.revision }}/boomerang/examples/{{ name }}.rs">GitHub ↗</a>
+    </div>
+    <section id="source" aria-label="Rust listing">
+      {% set listing = "~~~~rust\n" ~ source ~ "\n~~~~" %}
+      {{ listing | markdown
+         | replace(from="<pre ", to='<pre tabindex="0" aria-label="Rust source code" ')
+         | safe }}
+    </section>
+  </div>
+</article>
+<script src="/examples.js" defer></script>
+{% endblock content %}

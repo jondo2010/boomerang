@@ -31,19 +31,21 @@
     The direct connection lets the controller use the new reading.</figcaption>
 </figure>
 
-<section class="build">
+<section class="build" id="motor">
   <div>
     <small>Rust / Motor controller</small>
     <h2>Build with <em>reactors.</em></h2>
     <p>A reactor owns its state. You define which events trigger its Rust methods, called reactions.</p>
-    {{ <diagram name="reactor" alt="The Motor reactor has one reaction, update. It stores the latest speed and sends torque commands." /> }}
+    <a href="/diagrams/reactor.svg" aria-label="Open the full-size motor reactor diagram">
+      {{ <diagram name="reactor" alt="The speed input and the 1 ms timer trigger update. Its output is torque." /> }}
+    </a>
     <p>A <code class="speed">speed</code> update or a timer <code class="tick">tick</code> triggers <code>update</code>.
       If both coincide, the reaction runs once.</p>
     <p>The reaction saves the new speed first. Only a tick produces a <code class="torque">torque</code> command.</p>
   </div>
   <div class="listing">
     <div>motor.rs</div>
-    {% set motor = load_data(path="examples/motor.rs", format="plain") %}
+    {% set motor = load_data(path="generated/motor.rs", format="plain") %}
     {% set listing = "```rust\n" ~ motor ~ "```" %}
     {{ listing | markdown
        | replace(from="<pre ", to='<pre tabindex="0" aria-label="Rust motor controller" ')

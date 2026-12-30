@@ -3,16 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{{ config.title }}</title>
-  <meta name="description" content="{{ config.description }}">
+  <title>{% block title %}{{ config.title }}{% endblock title %}</title>
+  <meta name="description" content="{% block description %}{{ config.description }}{% endblock description %}">
   <link rel="icon" href="/boomerang.svg">
   <link rel="stylesheet" href="/orbit.css">
 </head>
 <body>
   <header>
-    <div class="brand"><img src="/boomerang.svg" width="44" height="38" alt="">Boomerang</div>
+    <a class="brand" href="/"><img src="/boomerang.svg" width="44" height="38" alt="">Boomerang</a>
     <nav aria-label="Resources">
       <a href="/book/">Book</a>
+      <a href="/examples/">Examples</a>
       <a href="https://docs.rs/boomerang">API reference</a>
       <a href="https://github.com/jondo2010/boomerang">GitHub ↗</a>
     </nav>
@@ -24,7 +25,7 @@
     Boomerang · MIT or Apache 2.0
     <nav aria-label="More resources">
       <a href="/book/">Book</a>
-      <a href="https://github.com/jondo2010/boomerang/tree/main/boomerang/examples">Examples</a>
+      <a href="/examples/">Examples</a>
       <a href="https://github.com/jondo2010/boomerang">GitHub ↗</a>
     </nav>
   </footer>

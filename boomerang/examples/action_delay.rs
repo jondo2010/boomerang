@@ -1,3 +1,16 @@
+//! # Delayed actions
+//!
+//! Deliver a value after 100 ms of logical time.
+//!
+//! ## How it works
+//!
+//! The source publishes 1 at startup. A logical action delays delivery. The sink verifies the
+//! value and its arrival time.
+//!
+//! ## What to expect
+//!
+//! The sink reports one delivery at 100 ms with microstep 0.
+
 // Deliver a logical action after a delay.
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;

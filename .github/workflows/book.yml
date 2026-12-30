@@ -1,4 +1,4 @@
-name: Build and deploy homepage and book
+name: Build and deploy website and book
 
 on:
   push:
@@ -37,7 +37,8 @@ jobs:
           echo "$RUNNER_TEMP/zola-bin" >> "$GITHUB_PATH"
       - run: mdbook build book
       - run: mdbook test book
-      - run: python3 website/build.py
+      - name: Build the website and export example diagrams
+        run: python3 website/build.py
       - uses: actions/configure-pages@v6
       - uses: actions/upload-pages-artifact@v5
         with:

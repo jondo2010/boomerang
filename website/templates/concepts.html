@@ -1,0 +1,7 @@
+{% component concepts(tags, labels) -%}
+<div class="concepts">
+  {% for tag in tags %}
+    <a href="/examples/?concept={{ tag }}" data-concept="{{ tag }}">{{ labels[tag] }}</a>
+  {% endfor %}
+</div>
+{%- endcomponent concepts %}

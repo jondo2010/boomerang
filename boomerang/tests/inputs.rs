@@ -148,8 +148,14 @@ mod initialization {
     }
 }
 
+#[path = "../examples/async_callback.rs"]
+mod async_callback;
+
 mod callbacks {
-    include!("../examples/async_callback.rs");
+    use super::async_callback::*;
+    use boomerang::prelude::*;
+    use boomerang_util::runner::Runner;
+    use std::{sync::mpsc, time::Duration};
 
     #[derive(Resources)]
     struct CombinedEvents {

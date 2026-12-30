@@ -1,156 +1,107 @@
-// Test data transport across hierarchy. Forward one gain output to two receivers.
+//! A source sends 1 through a gain to two receivers.
+//! Both receivers get 2 at the same logical tag as the original sample.
+
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
-#[derive(Interface, Default)]
-struct SourcePorts {
-    out: Output<u32>,
-}
-
-#[derive(Resources)]
-struct Start {
-    #[default(Once(0))]
-    t: Once,
-}
-
+/// The source publishes one sample at logical time zero.
 #[derive(Default, Reactor)]
-#[reactor(interface = SourcePorts, resources = Start)]
+#[interface(out: Output<u32>)]
+#[resources(start: Once = Once(0))]
 struct Source;
+
 #[reactions]
 impl Source {
-    #[reaction(t)]
+    /// The one-shot timer triggers this reaction. The only output supplies `out`.
+    #[reaction(start)]
     fn publish(&self, mut out: Out<u32>) -> ReactionResult {
         out.set(1)
     }
 }
 
-#[derive(Interface, Default)]
-struct GainPorts {
-    inp: Input<u32>,
-    out: Output<u32>,
+/// Each gain stores the factor that its parent supplies.
+#[derive(Reactor)]
+#[reactor(config = u32)]
+#[interface(inp: Input<u32>, out: Output<u32>)]
+struct Gain {
+    factor: u32,
 }
 
-#[derive(Reactor)]
-#[reactor(interface = GainPorts, config = u32)]
-struct Gain(u32);
 #[reactions]
 impl Gain {
     #[init]
     fn new(factor: u32) -> Self {
-        Self(factor)
+        Self { factor }
     }
+
+    /// A value on `inp` triggers this reaction. The product keeps the input tag.
     #[reaction]
     fn scale(&self, inp: &u32, mut out: Out<u32>) -> ReactionResult {
-        out.set(inp * self.0)
+        out.set(inp * self.factor)
     }
 }
 
-#[derive(Interface, Default)]
-struct ContainerPorts {
-    inp: Input<u32>,
-    out: Output<u32>,
-    out2: Output<u32>,
-}
-
-#[derive(Resources)]
-struct Inner {
-    gain: Child<Gain>,
-}
-
-#[derive(Default)]
+/// The container forwards its input to the child and exposes the product twice.
+/// The connections do all the work, so the container needs no reaction methods.
+#[derive(Default, Reactor)]
+#[interface(inp: Input<u32>, out: Output<u32>, out2: Output<u32>)]
+#[children(gain: Gain = 2)]
+#[connections(
+    connect(&ports.inp, &children.gain.inp),
+    connect(&children.gain.out, &ports.out),
+    connect(&children.gain.out, &ports.out2),
+)]
 struct GainContainer;
-impl Reactor for GainContainer {
-    type Interface = ContainerPorts;
-    type Resources = Inner;
-    type Config = ();
-
-    fn configure(_: &()) -> Result<Inner, Error> {
-        Ok(Inner {
-            gain: Child::new(2)?,
-        })
-    }
-
-    fn connections(
-        ports: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            connect(&ports.inp, &children.gain.inp),
-            connect(&children.gain.out, &ports.out),
-            connect(&children.gain.out, &ports.out2),
-        ]
-    }
-}
 
 #[reactions]
 impl GainContainer {}
 
-#[derive(Interface, Default)]
-struct PrintPorts {
-    inp: Input<u32>,
+/// Each receiver keeps its own record of the values and their logical tags.
+#[derive(Default, Reactor)]
+#[interface(inp: Input<u32>)]
+struct Print {
+    samples: Vec<(u32, Tag)>,
 }
 
-#[derive(Default, Reactor)]
-#[reactor(interface = PrintPorts)]
-struct Print(Vec<(u32, Tag)>);
 #[reactions]
 impl Print {
     #[reaction]
     fn receive(&mut self, inp: &u32, tag: Tag) {
         assert_eq!(*inp, 2);
-        println!("Received {inp}");
-        self.0.push((*inp, tag));
+        println!("Received {inp} at {tag}");
+        self.samples.push((*inp, tag));
     }
 }
 
-#[derive(Resources)]
-struct Children {
-    source: Child<Source>,
-    container: Child<GainContainer>,
-    print: Child<Print>,
-    print2: Child<Print>,
-}
-
-#[derive(Default)]
+/// The parent connects only to the container's public ports.
+/// It needs no knowledge of the gain inside the container.
+#[derive(Default, Reactor)]
+#[children(
+    source: Source,
+    container: GainContainer,
+    print: Print,
+    print2: Print,
+)]
+#[connections(
+    connect(&children.source.out, &children.container.inp),
+    connect(&children.container.out, &children.print.inp),
+    connect(&children.container.out2, &children.print2.inp),
+)]
 struct Hierarchy;
-impl Reactor for Hierarchy {
-    type Interface = ();
-    type Resources = Children;
-    type Config = ();
-
-    fn configure(_: &()) -> Result<Children, Error> {
-        Ok(Children {
-            source: Child::new(())?,
-            container: Child::new(())?,
-            print: Child::new(())?,
-            print2: Child::new(())?,
-        })
-    }
-
-    fn connections(
-        _: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [
-            connect(&children.source.out, &children.container.inp),
-            connect(&children.container.out, &children.print.inp),
-            connect(&children.container.out2, &children.print2.inp),
-        ]
-    }
-}
 
 #[reactions]
 impl Hierarchy {}
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
+fn main() -> anyhow::Result<()> {
+    // The root declaration supplies all children and connections.
     let mut app = TopologyBuilder::new("hierarchy")?;
     app.component::<Hierarchy>("main", ())?;
-    runner.run(app.finish()?)
-}
+    let run = Runner::from_cli().run(app.finish()?)?;
 
-fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!("Application stopped with {:?}", run.terminal);
+    // Both receivers get the same value at the source's logical tag.
+    for path in ["main/print", "main/print2"] {
+        let receiver = run.state::<Print>(path).expect("missing receiver");
+        assert_eq!(receiver.samples, [(2, Tag::ZERO)]);
+    }
     Ok(())
 }

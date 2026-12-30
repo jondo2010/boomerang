@@ -1,97 +1,98 @@
-// Example in the Wiki. A parent writes directly to a child input.
+//! Gain sends one sample to Scale. Recorder receives the product at the same logical tag.
+//!
+//! The `Gain` reactor acts as a container for `Scale` and `Recorder`.
+
 use boomerang::prelude::*;
-use boomerang::runtime::Run;
 use boomerang_util::runner::Runner;
 
-#[derive(Interface, Default)]
-struct ScalePorts {
-    x: Input<u32>,
-    y: Output<u32>,
+/// Configuration for the `Gain` reactor
+struct Settings {
+    sample: u32,
+    factor: u32,
 }
 
 #[derive(Reactor)]
-#[reactor(interface = ScalePorts, config = u32)]
-struct Scale(u32);
-#[reactions]
-impl Scale {
-    #[init]
-    fn new(scale: u32) -> Self {
-        Self(scale)
-    }
-    #[reaction]
-    fn scale(&self, x: &u32, #[write(y)] mut y: Out<u32>) -> ReactionResult {
-        y.set(self.0 * x)
-    }
-}
-
-#[derive(Interface, Default)]
-struct TestPorts {
-    x: Input<u32>,
-}
-
-#[derive(Default, Reactor)]
-#[reactor(interface = TestPorts)]
-struct Test(Vec<(u32, Tag)>);
-#[reactions]
-impl Test {
-    #[reaction]
-    fn receive(&mut self, x: &u32, tag: Tag) {
-        assert_eq!(*x, 2);
-        self.0.push((*x, tag));
-    }
-}
-
-#[derive(Resources)]
-struct Children {
-    g: Child<Scale>,
-    t: Child<Test>,
-    tim: Once,
-}
-
-struct Gain;
-impl Reactor for Gain {
-    type Config = u32;
-    type Resources = Children;
-    type Interface = ();
-    fn configure(scale: &u32) -> Result<Children, Error> {
-        Ok(Children {
-            g: Child::new(*scale)?,
-            t: Child::new(())?,
-            tim: Once(0),
-        })
-    }
-
-    fn connections(
-        _: &ReactorPorts<Self>,
-        children: &ReactorChildren<Self>,
-    ) -> impl IntoIterator<Item = Connection> {
-        [connect(&children.g.y, &children.t.x)]
-    }
+#[reactor(config = Settings)]
+#[children(scale: Scale = config.factor, sink: Recorder)]
+#[resources(start: Once = Once(0))]
+#[connections(connect(&children.scale.output, &children.sink.input))]
+struct Gain {
+    /// Our internal state value
+    sample: u32,
 }
 
 #[reactions]
 impl Gain {
     #[init]
-    fn new(_: u32) -> Self {
-        Self
+    fn new(config: Settings) -> Self {
+        Self {
+            sample: config.sample,
+        }
     }
-    #[reaction(tim)]
-    fn publish(&self, #[write(g.x)] mut input: Out<u32>) -> ReactionResult {
-        input.set(1)
+
+    /// This reaction is triggered by the `start` oneshot timer.
+    /// This could also be done using the `startup` inherent trigger.
+    #[reaction(start)]
+    fn publish(&self, #[write(scale.input)] mut input: Out<u32>) -> ReactionResult {
+        // Here we directly set the value of the child input port
+        input.set(self.sample)
     }
 }
 
-fn execute(runner: Runner) -> anyhow::Result<Run> {
-    let mut app = TopologyBuilder::new("gain")?;
-    app.component::<Gain>("main", 2)?;
-    runner.run(app.finish()?)
+/// The `Scale` reactor has an input and output port, and `factor` state.
+#[derive(Reactor)]
+#[reactor(config = u32)]
+#[interface(input: Input<u32>, output: Output<u32>)]
+struct Scale {
+    factor: u32,
+}
+
+#[reactions]
+impl Scale {
+    #[init]
+    fn new(factor: u32) -> Self {
+        Self { factor }
+    }
+
+    /// This reaction is triggered by the `input` port.
+    /// It sets the output port value scaled by the factor.
+    #[reaction]
+    fn multiply(&self, input: &u32, mut output: Out<u32>) -> ReactionResult {
+        output.set(self.factor * input)
+    }
+}
+
+#[derive(Default, Reactor)]
+#[interface(input: Input<u32>)]
+struct Recorder {
+    samples: Vec<(u32, Tag)>,
+}
+
+#[reactions]
+impl Recorder {
+    #[reaction]
+    fn record(&mut self, input: &u32, tag: Tag) {
+        self.samples.push((*input, tag));
+    }
 }
 
 fn main() -> anyhow::Result<()> {
-    let run = execute(Runner::from_cli())?;
-    println!(
-        "Scaled values: {:?}",
-        run.state::<Test>("main/t").unwrap().0
-    );
+    // Build the topology, and execute it until finish.
+    let mut app = TopologyBuilder::new("gain")?;
+    let _gain = app.component::<Gain>(
+        "main",
+        Settings {
+            sample: 1,
+            factor: 2,
+        },
+    )?;
+    let run = Runner::from_cli().run(app.finish()?)?;
+
+    // Now, introspect the result. Pull the end state out of the `Recorder`.
+    let sink = run
+        .state::<Recorder>("main/sink")
+        .expect("missing recorder");
+    assert_eq!(sink.samples, [(2, Tag::ZERO)]);
+    println!("Scaled values: {:?}", sink.samples);
     Ok(())
 }

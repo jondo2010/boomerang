@@ -167,6 +167,16 @@ where
                 S::Value::take(value)
             })
     }
+    #[cfg(feature = "replay")]
+    fn wake_at(&self, target: Destination<'_>, tag: Tag) -> ReactionResult {
+        let action = self
+            .parameters
+            .get(target.argument)
+            .filter(|p| p.role == Role::Schedule)
+            .and_then(|p| p.timer)
+            .ok_or("unknown action")?;
+        self.writer.wake_at(action, tag)
+    }
     fn command(&self, role: Role, _: &str, delay: u64, _: &mut dyn Any) -> ReactionResult {
         match role {
             Role::Reset => self.writer.transition(TransitionKind::Reset),

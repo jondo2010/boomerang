@@ -47,11 +47,12 @@ mod placement_builder;
 pub use placement_builder::{
     DeploymentBuilder, DeploymentPlan, Destination, EnclaveHandle, FederateHandle,
 };
+pub mod deferred;
 /// Backend-neutral federation graph analysis.
 pub mod federation;
+use boomerang_identity as identity;
 /// Signed duration used by compiler timing declarations.
 pub use time::Duration as SignedDuration;
-mod identity;
 /// Scheduling policies, resource limits, and activation tables for one Enclave.
 pub mod local;
 mod lower;
@@ -83,9 +84,10 @@ pub use deployment::{
 };
 pub use identity::{
     ActionId, ApplicationId, BindingSlotId, BoundaryId, CodecCapabilityId, ComponentInstanceId,
-    ContractId, FederateId, FlowId, ImplementationId, InvalidStableId, ModeId, PhysicalBoundaryId,
-    PlacementGroupId, PortId, ReactionId, ReactorId, RuntimeBackendId, StableEnclaveId, StablePath,
-    StablePathSegment, StableText, TargetTriple, TransportCapabilityId,
+    ContractId, FederateId, FlowId, ImplementationId, InvalidStableId, ModeId, ObservationPoint,
+    PhysicalBoundaryId, PlacementGroupId, PortId, ReactionId, ReactorId, RuntimeBackendId,
+    StableEnclaveId, StablePath, StablePathSegment, StableText, TargetTriple,
+    TransportCapabilityId,
 };
 pub use lower::{CompileError, LocalProgram, PrecedenceCause, ReactionPrecedence};
 pub(crate) use model::ApplicationTopologyBuilder;

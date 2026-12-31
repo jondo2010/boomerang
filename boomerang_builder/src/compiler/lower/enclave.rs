@@ -1078,6 +1078,7 @@ pub(super) fn lower_enclave(
     enclave_id: &compiler::StableEnclaveId,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+    captured: Option<&mut super::LocalPorts>,
 ) -> Result<OwnedEnclaveImage, CompileError> {
     let topology = deployment.topology();
     let selection = CanonicalEnclaveSelection::select(topology, enclave_id, analysis);
@@ -1134,6 +1135,9 @@ pub(super) fn lower_enclave(
         &relationship_inputs,
     )?;
     let route_images = lower_routes(topology, enclave_id, &port_indices)?;
+    if let Some(ports) = captured {
+        *ports = port_indices;
+    }
     let storage_bounds = storage_bounds(
         deployment,
         enclave_id,

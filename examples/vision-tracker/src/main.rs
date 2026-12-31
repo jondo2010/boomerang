@@ -1,8 +1,8 @@
-mod camera;
-mod commands;
-mod controls;
-mod display;
-mod inference;
+mod application;
+mod components;
+mod deployments;
+mod execution;
+mod interfaces;
 #[cfg(feature = "live")]
 mod live;
 mod messages;
@@ -10,15 +10,12 @@ mod policy;
 mod synthetic;
 #[cfg(test)]
 mod tests;
-mod topology;
-mod tracker;
+mod verification;
 mod worker;
 
 use anyhow::Result;
 use boomerang_util::runner::RunnerCli;
 use clap::Parser;
-use display::History;
-use topology::Run;
 
 #[derive(Parser)]
 struct TrackerOptions {
@@ -31,6 +28,9 @@ struct TrackerOptions {
     /// Replace the keyboard and worker with a finite logical scenario.
     #[arg(long)]
     scripted: bool,
+    /// Verify a fresh execution against the scripted logical trace.
+    #[arg(long, requires_all = ["scripted", "fast_forward"], conflicts_with_all = ["timeout", "reaction_graph"])]
+    check_replay: bool,
     #[command(flatten)]
     live: live::LiveOptions,
     #[command(flatten)]
@@ -39,24 +39,21 @@ struct TrackerOptions {
 
 fn main() -> Result<()> {
     let options = TrackerOptions::parse();
-    let run = if options.scripted {
-        Run::Scripted
+    let app = application::declare()?;
+    let deployment = if options.scripted {
+        deployments::scripted::select(&app)?
     } else if options.synthetic {
-        Run::Synthetic {
-            delay_ms: options.delay_ms,
-        }
+        deployments::synthetic::select(&app, options.delay_ms)?
     } else {
-        return options.live.run(options.runner, options.delay_ms);
+        let Some(devices) = options
+            .live
+            .prepare(options.runner.graph_only(), options.delay_ms)?
+        else {
+            return Ok(());
+        };
+        deployments::live::select(&app, devices)?
     };
-
-    options.runner.dispatch(topology::build(run)?, |result| {
-        if options.scripted {
-            for update in &result.state::<History>("history").unwrap().0 {
-                update.print();
-            }
-        }
-        Ok(())
-    })
+    execution::run(options.runner, &app, deployment, options.check_replay)
 }
 
 #[cfg(not(feature = "live"))]
@@ -72,7 +69,11 @@ mod live {
     }
 
     impl LiveOptions {
-        pub fn run(self, _: super::RunnerCli, _: Option<u64>) -> anyhow::Result<()> {
+        pub fn prepare(
+            self,
+            _: bool,
+            _: Option<u64>,
+        ) -> anyhow::Result<Option<crate::deployments::live::Devices>> {
             anyhow::bail!("This build supports --synthetic and --scripted.\n{HELP}")
         }
     }

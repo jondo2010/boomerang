@@ -301,6 +301,21 @@ pub struct BatchCallbackOutcome {
 /// It retains commands that completion rejects until the driver releases their payloads.
 /// Rejection does not reverse any reported physical commitment.
 pub trait Bindings<P> {
+    /// Enable accepted occurrence reporting for a closed logical run.
+    const CAPTURE: bool = false;
+    /// Exclusive verification boundary. An application stop at or before this tag takes precedence.
+    fn guard(&self) -> Option<Tag> {
+        None
+    }
+    /// Consume one accepted occurrence outside the admission gate.
+    fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+        &mut self,
+        _: Accepted,
+        _: &Machine<'_, S, E>,
+    ) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+
     /// Selects the optional platform dispatcher for independent logical callbacks.
     fn supports_parallel_batch(&self) -> bool {
         false
@@ -503,6 +518,18 @@ fn release_binding_commands<P>(bindings: &mut impl Bindings<P>) {
 }
 
 impl<P, B: Bindings<P>, F: FailureSignal> RetainedResults<P> for (&mut B, &F) {
+    const CAPTURE: bool = B::CAPTURE;
+    fn guard(&self) -> Option<Tag> {
+        self.0.guard()
+    }
+    fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+        &mut self,
+        event: Accepted,
+        machine: &Machine<'_, S, E>,
+    ) -> Result<(), ExecutionError> {
+        self.0.accepted(event, machine)
+    }
+
     fn release_current(
         &mut self,
         value: PayloadHandle,
@@ -681,10 +708,10 @@ fn submit_result<'i, P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
 
 /// Runs a freshly issued logical body directly from its canonical machine row.
 #[inline(always)]
-fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>, B: Bindings<P>>(
     machine: &mut Machine<'_, S, E>,
     signal: &impl FailureSignal,
-    bindings: &mut impl Bindings<P>,
+    bindings: &mut B,
     slot: BatchSlot,
     mut permits: P,
     remaining: u32,
@@ -705,7 +732,8 @@ fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
             signal,
             reaction,
             slot,
-            remaining,
+            // A recording binding retains the leading output until the driver can observe it.
+            remaining: if B::CAPTURE { 0 } else { remaining },
             permits: &mut permits,
             accepted: &mut accepted,
         };

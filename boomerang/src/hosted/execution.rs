@@ -6,7 +6,15 @@
 
 use super::*;
 use crate::binding::{BoundCommands, FrameStorage, Parameter};
-use boomerang_hosted::{CommandRows, LocalStorage, PayloadRows, PreparedLocal, RunOutcome};
+#[cfg(feature = "replay")]
+use anyhow::Context;
+use boomerang_hosted::{
+    CaptureBinding, CommandRows, LocalStorage, PayloadRows, PreparedLocal, RunOutcome,
+};
+#[cfg(feature = "replay")]
+use boomerang_replay::Recorder;
+#[cfg(feature = "replay")]
+use boomerang_runtime::error::ExecutionError;
 use boomerang_runtime::execution::context::materialize_commands;
 use boomerang_runtime::{
     execution::{
@@ -42,7 +50,9 @@ struct Call<'a> {
 }
 
 /// Owns the hosted bindings and reusable storage for one run.
-struct Execution<'a, V> {
+struct Execution<'a, V, C> {
+    /// Zero-sized for runs without active streams.
+    capture: C,
     /// Returns the original reaction error to the runner.
     callback_error: &'a mut Option<Error>,
     /// Records any publication to an output already present at its tag.
@@ -64,7 +74,7 @@ struct Execution<'a, V> {
     /// Maximum number of commands a callback can submit.
     limit: usize,
 }
-impl<V> boomerang_runtime::execution::input::LiveInputBinding for Execution<'_, V> {
+impl<V, C> boomerang_runtime::execution::input::LiveInputBinding for Execution<'_, V, C> {
     type Value = V;
     type Rows = PayloadRows<V>;
     fn input_pool(&mut self) -> &mut PayloadPool<V, Self::Rows> {
@@ -197,7 +207,28 @@ impl<V: PayloadSet> Lane<V> {
     }
 }
 
-impl<V: PayloadSet + Send + Sync> Bindings<()> for Execution<'_, V> {
+impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<'_, V, C> {
+    const CAPTURE: bool = C::ENABLED;
+    fn guard(&self) -> Option<Tag> {
+        self.capture.guard()
+    }
+    #[cfg(feature = "replay")]
+    fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = ()>>(
+        &mut self,
+        event: Accepted,
+        machine: &Machine<'_, S, E>,
+    ) -> Result<(), ExecutionError> {
+        self.capture
+            .accepted(event, |port| {
+                let handle = machine.port_value(port).ok_or(ExecutionError::Invocation)?;
+                Ok(self.pool.get(handle)?.borrow())
+            })
+            .inspect_err(|_| {
+                self.callback_error
+                    .get_or_insert("failed to record accepted port value");
+            })
+    }
+
     fn supports_parallel_batch(&self) -> bool {
         self.lanes.len() > 1
     }
@@ -373,6 +404,9 @@ pub fn run<V: PayloadSet + Send + Sync>(
 
 /// Terminal outcome and retained reactor states in stable instance order.
 pub struct Run {
+    /// Histories and completion evidence when this run recorded streams.
+    #[cfg(feature = "replay")]
+    pub(crate) recording: Option<Box<Recorder>>,
     /// Whether a publication targeted an output already present at its tag.
     pub overwrote_present_output: bool,
     /// Final scheduler status for this execution.
@@ -383,6 +417,14 @@ pub struct Run {
     states: BTreeMap<String, Callback>,
 }
 impl Run {
+    /// Extract sealed evidence from a run that activated recording.
+    #[cfg(feature = "replay")]
+    pub fn into_recording(self) -> Result<crate::Recording> {
+        self.recording
+            .context("execution did not select recording")?
+            .seal()
+    }
+
     /// Take a final state once. A foreign handle or wrong type leaves the state intact.
     pub fn take_state<I: ReactorImplementation>(
         &mut self,
@@ -430,6 +472,12 @@ pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
 }
 /// Connects physical input producers and telemetry to one run.
 pub(crate) struct Inputs<V> {
+    /// Exact recorded input tags require logical pacing even without output capture.
+    #[cfg(feature = "replay")]
+    pub(crate) replay: bool,
+    /// Bound stream selection for this image.
+    #[cfg(feature = "replay")]
+    pub(crate) recording: Option<Box<Recorder>>,
     /// Receives execution telemetry.
     pub(super) observer: Option<boomerang_runtime_types::observation::ObservationHandle>,
     /// Receives physical samples and stop requests.
@@ -440,6 +488,10 @@ pub(crate) struct Inputs<V> {
 impl<V> Default for Inputs<V> {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "replay")]
+            replay: false,
+            #[cfg(feature = "replay")]
+            recording: None,
             observer: Default::default(),
             inbox: Default::default(),
             paths: Vec::new(),
@@ -459,24 +511,33 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .with_delays(program.delays())
             .ok_or_else(|| anyhow::anyhow!("invalid local delays"))?;
-        execute(
-            view,
-            image,
-            exports,
-            program.payload_slots(),
-            options,
-            inputs,
-        )
+        let slots = program.payload_slots();
+        #[cfg(feature = "replay")]
+        let inputs = {
+            let mut inputs = inputs;
+            if inputs.replay || inputs.recording.is_some() {
+                ensure!(
+                    options.pacing == Pacing::Logical && options.timeout.is_none(),
+                    "recording and replay require logical pacing without a timeout"
+                );
+            }
+            if let Some(recording) = inputs.recording.take() {
+                return execute(view, image, exports, slots, options, inputs, recording);
+            }
+            inputs
+        };
+        execute(view, image, exports, slots, options, inputs, ())
     })?
 }
 /// Checks exports against the image before state construction and dispatch.
-fn execute<V: PayloadSet + Send + Sync>(
+fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
     image: LocalScheduleView<'_>,
     compiled: &OwnedEnclaveImage,
     mut exports: BTreeMap<String, TypedExport<V>>,
     payload_slots: u32,
     options: RunOptions,
     inputs: Inputs<V>,
+    capture: C,
 ) -> Result<Run> {
     let RunOptions {
         pacing,
@@ -685,7 +746,8 @@ fn execute<V: PayloadSet + Send + Sync>(
             for export in exports.into_values() {
                 states.push((export.initialize)()?);
             }
-            Ok(Execution::<V> {
+            Ok(Execution::<V, C> {
+                capture,
                 callback_error: &mut callback_error,
                 overwrote_present_output: false,
                 states: core::mem::take(&mut states),
@@ -717,6 +779,8 @@ fn execute<V: PayloadSet + Send + Sync>(
     };
     match outcome {
         RunOutcome::Terminal(terminal) => Ok(Run {
+            #[cfg(feature = "replay")]
+            recording: bindings.capture.finish(),
             identity: None,
             overwrote_present_output: bindings.overwrote_present_output,
             terminal,

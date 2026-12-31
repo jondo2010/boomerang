@@ -388,11 +388,12 @@ pub(super) fn lower(
     validate_policies(deployment)?;
     let slots = descriptor_slots(deployment)?;
     let analysis = analyze(deployment, None)?;
-    lower_image(deployment, &analysis, &slots)
+    lower_image(None, deployment, &analysis, &slots)
 }
 
 /// Resolve portable policies before selecting levels and local schedules.
 pub(super) fn lower_portable(
+    ports: Option<&mut LocalPorts>,
     deployment: &DeploymentResolution<'_>,
     options: &PortableOptions,
 ) -> Result<(OwnedCompiledDeployment, Vec<OwnedLocalSchedule>), CompileError> {
@@ -457,7 +458,7 @@ pub(super) fn lower_portable(
             }
         })?;
     let analysis = analyze(deployment, Some(&policies))?;
-    let mut image = lower_image(deployment, &analysis, &slots)?;
+    let mut image = lower_image(ports, deployment, &analysis, &slots)?;
     image.prepare_portable();
     let companions = image
         .enclaves()
@@ -514,6 +515,7 @@ fn descriptor_slots<'a>(
 
 /// Materializes owner-issued runtime keys from completed semantic analysis.
 fn lower_image(
+    mut ports: Option<&mut LocalPorts>,
     deployment: &DeploymentResolution<'_>,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
@@ -576,7 +578,15 @@ fn lower_image(
         sort_by_encoded_identity(&mut enclaves);
         let enclaves = enclaves
             .into_iter()
-            .map(|(id, _)| enclave::lower_enclave(deployment, id, analysis, descriptor_slots))
+            .map(|(id, _)| {
+                enclave::lower_enclave(
+                    deployment,
+                    id,
+                    analysis,
+                    descriptor_slots,
+                    ports.as_deref_mut(),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if matches!(
             deployment.coordination(),
@@ -919,3 +929,6 @@ const fn route_direction_rank(direction: RouteDirection) -> u8 {
         RouteDirection::Outbound => 1,
     }
 }
+
+/// Optional local endpoint lookup for hosted observation.
+type LocalPorts = BTreeMap<PortId, boomerang_runtime_types::image::PortIndex>;

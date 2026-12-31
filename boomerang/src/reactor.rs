@@ -292,6 +292,11 @@ pub trait Sink {
     ) -> ReactionResult {
         self.command(Role::Schedule, target.path, delay, value.option())
     }
+    /// Request a payload-free logical wakeup at an exact tag.
+    #[cfg(feature = "replay")]
+    fn wake_at(&self, _: Destination<'_>, _: Tag) -> ReactionResult {
+        Err("unsupported exact wakeup")
+    }
     /// Submit a control or scheduling command. The default adapter rejects unsupported commands.
     fn command(&self, _: Role, _: &str, _: u64, _: &mut dyn Any) -> ReactionResult {
         Err("unsupported command")

@@ -1,5 +1,5 @@
 //! Isolate blocking camera reads so shutdown can always release the device.
-use crate::{camera::ReadFrame, messages::Image, worker::Device};
+use crate::{components::camera::ReadFrame, messages::Image, worker::Device};
 use anyhow::{ensure, Context, Result};
 use nokhwa::{
     pixel_format::RgbFormat,

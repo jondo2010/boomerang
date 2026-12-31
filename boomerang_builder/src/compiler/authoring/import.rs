@@ -250,6 +250,12 @@ impl ReactorDeclaration {
         }
         Ok(ComponentInstanceId::from_path(root))
     }
+    /// Identify an authored port before the selected implementation declares its payload.
+    pub fn port_id(path: &str, name: &str) -> Result<PortId, InvalidStableId> {
+        let instance = Self::instance_id(path)?;
+        Ok(PortId::from_path(port_path(instance.path(), name)?))
+    }
+
     /// Derive bank membership from the index and the number of matching fields.
     pub(super) fn bank(&self, name: &str) -> Result<Option<BankMember>, DeclarationError> {
         let Some((base, index)) = lane(name) else {
@@ -355,6 +361,45 @@ pub struct ComponentPorts {
     outputs: BTreeMap<String, (PayloadSchema, TopologyOutput<()>)>,
 }
 impl ComponentPorts {
+    /// List the local names, identities and payloads of all public ports.
+    pub fn endpoints(&self) -> impl Iterator<Item = (&str, &PortId, PayloadSchema)> {
+        self.inputs
+            .iter()
+            .map(|(name, (schema, port))| (name.as_str(), port.id(), *schema))
+            .chain(
+                self.outputs
+                    .iter()
+                    .map(|(name, (schema, port))| (name.as_str(), port.id(), *schema)),
+            )
+    }
+
+    /// Bind the same logical edge to two compatible installed interfaces.
+    pub fn rebind(
+        &self,
+        source: &str,
+        destination: &Self,
+        target: &str,
+        edge: &PendingLink,
+    ) -> Result<PendingLink, DeclarationError> {
+        let (a, from) = self
+            .outputs
+            .get(source)
+            .filter(|(_, p)| p.id() == edge.source())
+            .ok_or_else(|| DeclarationError::Port(source.into()))?;
+        let (b, to) = destination
+            .inputs
+            .get(target)
+            .filter(|(_, p)| p.id() == edge.destination())
+            .ok_or_else(|| DeclarationError::Port(target.into()))?;
+        if a != b {
+            return Err(DeclarationError::Port(target.into()));
+        }
+        Ok(PendingLink {
+            semantics: edge.semantics(),
+            ..PendingLink::connect(from, to)
+        })
+    }
+
     /// Count each indexed member once, including groups with several ports.
     pub fn width(&self, name: &str) -> usize {
         let prefix = format!("{name}[");
@@ -377,6 +422,20 @@ impl ComponentPorts {
             declaration: port.declaration,
             payload: PhantomData,
         })
+    }
+
+    /// Check the port identity, direction and payload after component expansion.
+    pub fn supports_observation(&self, point: &ObservationPoint, payload: TypeId) -> bool {
+        match point {
+            ObservationPoint::Publication(id) => self
+                .outputs
+                .values()
+                .any(|(schema, port)| port.id() == id && schema.local == payload),
+            ObservationPoint::Delivery(id) => self
+                .inputs
+                .values()
+                .any(|(schema, port)| port.id() == id && schema.local == payload),
+        }
     }
 
     /// Retrieve a typed output handle after a local identity check.
@@ -435,6 +494,16 @@ impl ReactorDeclaration {
     /// Validate the configured physical sender parameters and record their descriptor slots.
     pub fn resolve_with_senders(
         self,
+        bounds: DescriptorBounds,
+        senders: &[(&str, TypeId)],
+    ) -> Result<ConfiguredComponent, DeclarationError> {
+        self.resolve_version(1, bounds, senders)
+    }
+
+    /// Resolve the public contract version selected for this implementation.
+    pub fn resolve_version(
+        self,
+        version: u64,
         bounds: DescriptorBounds,
         senders: &[(&str, TypeId)],
     ) -> Result<ConfiguredComponent, DeclarationError> {
@@ -607,7 +676,7 @@ impl ReactorDeclaration {
         }
         let mut descriptor = ComponentDescriptor::try_new(
             ContractId::new(self.contract.as_str())?,
-            1,
+            version,
             COMPONENT_DESCRIPTOR_MACRO_ABI,
             vec![ReactorSlot {
                 id: reactor,

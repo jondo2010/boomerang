@@ -63,6 +63,8 @@ struct Prepared {
 
 /// Sender ordinals reserved until the complete component tree passes validation.
 struct PendingInputs<'a> {
+    /// Use interface identities consistently throughout a deferred component tree.
+    deferred: bool,
     /// Previously installed endpoints and the run inbox.
     installed: &'a super::Inputs<super::HostedValue>,
     /// New endpoints in producer order.
@@ -160,8 +162,18 @@ where
     })
     .map_err(anyhow::Error::msg)
     .with_context(|| format!("cannot bind initializer at {path}"))?;
-    let (component, export) =
-        Export::from_plan::<I>(I::declaration_name(), name, config, bounds, factory, plan)?;
+    let (component, export) = Export::from_plan::<I>(
+        if inputs.deferred {
+            crate::deferred::identity::<<I::Declaration as Reactor>::Interface>()
+        } else {
+            (I::declaration_name(), 1)
+        },
+        name,
+        config,
+        bounds,
+        factory,
+        plan,
+    )?;
     Ok(Prepared {
         wire: crate::topology::wiring::<I::Declaration>(),
         component,
@@ -231,6 +243,12 @@ impl crate::TopologyBuilder {
         self.live.inputs.inbox.stop_handle()
     }
 
+    /// Check whether a concrete implementation already has a factory name.
+    #[cfg(feature = "replay")]
+    pub(crate) fn is_registered<I: 'static>(&self) -> bool {
+        self.live.registrations.contains_key(&TypeId::of::<I>())
+    }
+
     /// Register a child implementation once, independent of instance paths and configuration.
     pub fn register<I: HostedInitialize + Send>(&mut self, name: &str) -> Result<()>
     where
@@ -254,6 +272,7 @@ impl crate::TopologyBuilder {
         &mut self,
         path: &str,
         config: <I::Declaration as Reactor>::Config,
+        deferred: bool,
     ) -> Result<ComponentHandle<I>>
     where
         <I::Declaration as Reactor>::Config: 'static,
@@ -267,6 +286,7 @@ impl crate::TopologyBuilder {
             .or_else(I::registration)
             .with_context(|| format!("no live initializer registered for {path}"))?;
         let mut inputs = PendingInputs {
+            deferred,
             installed: &self.live.inputs,
             paths: Vec::new(),
         };
@@ -460,19 +480,60 @@ impl ConfiguredGraph {
 
     /// Consume the graph and prepare its first execution. Factories stay dormant.
     pub fn compile(self) -> Result<CompiledApplication> {
+        self.compile_observed(
+            #[cfg(feature = "replay")]
+            None,
+        )
+    }
+
+    /// Resolve recording selectors against the keys allocated by this compilation.
+    pub(crate) fn compile_observed(
+        self,
+        #[cfg(feature = "replay")] recording: Option<boomerang_replay::Resolved>,
+    ) -> Result<CompiledApplication> {
         let types = self.implementation_types()?;
         let target = TargetTriple::new(format!(
             "{}-unknown-{}",
             std::env::consts::ARCH,
             std::env::consts::OS
         ))?;
-        let program = self.compile_local(
+        let resolved = DeploymentResolution::local_borrowed(
+            &self.graph,
+            &self.catalog,
+            &self.selections,
             target,
+        )?;
+        #[cfg(feature = "replay")]
+        let mut ports = BTreeMap::new();
+        #[cfg(feature = "replay")]
+        let mappings = recording.as_ref().map(|_| &mut ports);
+        #[cfg(not(feature = "replay"))]
+        let mappings = None;
+        let program = LocalProgram::compile_with_ports(
+            resolved,
             &local::PortableOptions {
                 infer_parallel_lanes: true,
                 ..Default::default()
             },
+            mappings,
         )?;
+        let inputs = self.inputs;
+        #[cfg(feature = "replay")]
+        let inputs = {
+            let mut inputs = inputs;
+            if inputs.replay || recording.is_some() {
+                let (image, local) = program.parts();
+                boomerang_replay::validate_schedule(
+                    image.actions().as_slice(),
+                    image.reactions().as_slice(),
+                    local.image().reactions.as_slice(),
+                )?;
+            }
+            if let Some(recording) = recording {
+                inputs.recording = Some(Box::new(recording.bind(&ports)?));
+            }
+            inputs
+        };
         let identity = self.graph.identity();
         Ok(CompiledApplication {
             schedule: CompiledSchedule {
@@ -485,7 +546,7 @@ impl ConfiguredGraph {
             },
             configuration: RunConfiguration {
                 source: ConfigurationSource::Initial(identity),
-                inputs: self.inputs,
+                inputs,
                 exports: self.exports,
             },
         })

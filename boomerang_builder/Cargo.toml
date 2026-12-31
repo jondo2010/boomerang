@@ -25,6 +25,7 @@ thiserror.workspace = true
 time.workspace = true
 
 # repo dependencies
+boomerang_identity.workspace = true
 boomerang_runtime_types.workspace = true
 tinymap = { workspace = true, features = ["alloc", "serde"] }
 

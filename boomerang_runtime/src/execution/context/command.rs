@@ -11,6 +11,14 @@ use core::time::Duration;
 pub enum StagedCommand<V> {
     /// A lifecycle request in authored command order.
     Stop(#[doc = "Authorized stop request."] crate::sched::lifecycle::StopRequest),
+    #[cfg(feature = "replay")]
+    /// Wake a logical action at an exact future tag without a payload.
+    WakeAt {
+        /// Declared action destination.
+        action: ActionIndex,
+        /// Delivery tag including the microstep.
+        tag: crate::time::Tag,
+    },
     /// A delayed action value.
     Schedule {
         /// Destination fixed by generated declarations.
@@ -40,6 +48,8 @@ impl<V> StagedCommand<V> {
         store: impl FnOnce(Option<PortIndex>, V) -> Result<PayloadHandle, ExecutionError>,
     ) -> Result<Command, ExecutionError> {
         Ok(match self {
+            #[cfg(feature = "replay")]
+            Self::WakeAt { action, tag } => Command::WakeAt { action, tag },
             Self::Mode(effect) => Command::Mode(effect),
             Self::Stop(request) => Command::Stop(request),
             Self::Port { port, value } => Command::SetPort {

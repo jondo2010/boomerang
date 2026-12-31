@@ -275,6 +275,38 @@ fn resource_impl(
             }
         }
     };
+    let mut contract = None;
+    let mut version = None;
+    for attr in item
+        .attrs
+        .iter()
+        .filter(|attr| interface && attr.path().is_ident("interface"))
+    {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("contract") && contract.is_none() {
+                contract = Some(meta.value()?.parse::<syn::LitStr>()?);
+            } else if meta.path.is_ident("contract_version") && version.is_none() {
+                version = Some(meta.value()?.parse::<syn::LitInt>()?);
+            } else {
+                return Err(meta.error("expected one contract and one contract_version"));
+            }
+            Ok(())
+        })?;
+    }
+    let identity = match (contract, version) {
+        (Some(key), Some(version)) => quote! {
+            fn interface_contract() -> ::core::option::Option<(&'static str,u64)>{
+                ::core::option::Option::Some((#key,#version))
+            }
+        },
+        (None, None) => TokenStream::new(),
+        _ => {
+            return Err(Error::new_spanned(
+                &name,
+                "specify contract and contract_version together",
+            ))
+        }
+    };
     let handles=interface.then(||{
         let vis=item.vis;
         let bundle=format_ident!("{}Handles",name, span = Span::call_site());
@@ -293,6 +325,10 @@ fn resource_impl(
             }
             impl #imp #api::topology::PortField for #name #ty #bounds{
                 type Handle=#bundle #ty;
+                fn declare(prefix:&str, fields:&mut #api::topology::InterfaceFields, lookup:#api::topology::SchemaLookup)->::core::result::Result<(),#api::builder::compiler::DeclarationError>{
+                    #(<#types as #api::topology::PortField>::declare(&#topology::field(prefix,stringify!(#ids)),fields,lookup)?;)*
+                    Ok(())
+                }
                 fn bind(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#api::builder::compiler::DeclarationError>{
                     Ok(#bundle{
                         #marker_value
@@ -308,7 +344,7 @@ fn resource_impl(
         #handles
         #(#checks)*
         impl #imp #api::Resource for #name #ty #bounds {
-            #api::__builder_items!{#wiring}
+            #api::__builder_items!{#identity #wiring}
             fn payload_key(id: ::core::any::TypeId)->::core::option::Option<&'static str>{
                 #(if let ::core::option::Option::Some(key)=<#types as #api::Resource>::payload_key(id){return ::core::option::Option::Some(key);})*
                 ::core::option::Option::None

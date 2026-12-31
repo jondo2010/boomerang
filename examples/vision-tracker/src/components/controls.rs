@@ -1,27 +1,7 @@
 //! Translate user commands into scene and inference settings.
+use crate::messages::{Command, Settings};
 use boomerang::prelude::*;
 use std::time::Duration;
-
-#[derive(Clone, Copy)]
-pub enum Command {
-    Person,
-    Delay,
-    Quit,
-}
-
-impl PortPayload for Command {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/command/v1");
-}
-
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
-pub struct Settings {
-    pub person: bool,
-    pub delay: Duration,
-}
-
-impl PortPayload for Settings {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/settings/v1");
-}
 
 #[derive(Default, Interface)]
 pub struct ControlPorts {
@@ -36,6 +16,14 @@ pub struct Delay {
 }
 
 impl Delay {
+    /// Hold a reply across a full 200 ms degraded sampling period.
+    pub fn scripted() -> Self {
+        Self {
+            initial_ms: None,
+            default_ms: 450,
+        }
+    }
+
     pub fn interactive(initial_ms: Option<u64>) -> Self {
         Self {
             initial_ms,

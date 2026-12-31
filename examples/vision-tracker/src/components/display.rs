@@ -1,7 +1,7 @@
 //! Compose updates and send them to the interactive viewer or scripted history.
 use crate::{
-    controls::Settings,
-    messages::Status,
+    interfaces::DisplayPorts,
+    messages::{Settings, Status, Update},
     worker::{OpenDevice, Worker},
 };
 use boomerang::prelude::*;
@@ -13,17 +13,10 @@ use std::{
 pub type DisplaySink = Box<dyn FnMut(Update) -> anyhow::Result<()> + Send>;
 
 #[derive(Default, Interface)]
-pub struct DisplayPorts {
+pub struct VisualizationPorts {
     pub update: Output<Update>,
     pub settings: Input<Settings>,
     pub status: Input<Status>,
-}
-
-#[derive(Clone)]
-pub struct Update {
-    pub at: Duration,
-    pub status: Status,
-    settings: Settings,
 }
 
 impl Update {
@@ -51,12 +44,8 @@ impl Update {
     }
 }
 
-impl PortPayload for Update {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/update/v1");
-}
-
 #[derive(Default, Reactor)]
-#[reactor(interface = DisplayPorts)]
+#[reactor(interface = VisualizationPorts)]
 pub struct Visualization {
     settings: Settings,
 }
@@ -81,11 +70,6 @@ impl Visualization {
             settings: self.settings,
         })
     }
-}
-
-#[derive(Default, Interface)]
-pub struct SinkPorts {
-    pub update: Input<Update>,
 }
 
 /// Replace the last accepted update only after a successful nonblocking send.
@@ -122,7 +106,7 @@ impl UpdateQueue {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = SinkPorts, config = OpenDevice<DisplaySink>)]
+#[reactor(interface = DisplayPorts, config = OpenDevice<DisplaySink>)]
 pub struct Viewer(UpdateQueue);
 
 #[reactions]
@@ -151,7 +135,7 @@ impl Viewer {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = SinkPorts)]
+#[reactor(interface = DisplayPorts)]
 pub struct Terminal(UpdateQueue);
 
 #[reactions]
@@ -177,7 +161,7 @@ impl Terminal {
 }
 
 #[derive(Default, Reactor)]
-#[reactor(interface = SinkPorts)]
+#[reactor(interface = DisplayPorts)]
 pub struct History(pub Vec<Update>);
 
 #[reactions]

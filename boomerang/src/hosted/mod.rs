@@ -105,13 +105,13 @@ impl<V: PayloadSet> TypedExport<V> {
         <I::Declaration as super::Reactor>::Config: 'static,
     {
         let plan = build::<I>(&config).map_err(anyhow::Error::msg)?;
-        Self::from_plan::<I>(contract, implementation, config, bounds, factory, plan)
+        Self::from_plan::<I>((contract, 1), implementation, config, bounds, factory, plan)
             .map(|(_, export)| export)
     }
 
     /// Derives the compiler component and deferred factory from one plan.
     fn from_plan<I: ReactorImplementation + Send>(
-        contract: &str,
+        (contract, version): (&str, u64),
         implementation: &str,
         config: <I::Declaration as super::Reactor>::Config,
         bounds: DescriptorBounds,
@@ -128,7 +128,7 @@ impl<V: PayloadSet> TypedExport<V> {
             V::schema_for::<I::Declaration>,
         )
         .map_err(anyhow::Error::msg)?
-        .resolve_with_senders(bounds, I::SENDERS)?;
+        .resolve_version(version, bounds, I::SENDERS)?;
         let identity = (component.declaration().clone(), bounds);
         if let crate::builder::DescriptorBound::Known(bytes) = bounds.state_bytes {
             ensure!(

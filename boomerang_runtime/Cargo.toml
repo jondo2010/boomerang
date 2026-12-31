@@ -7,6 +7,8 @@ license.workspace = true
 
 [features]
 default = []
+## Support exact logical wakeups for recorded input providers.
+replay = []
 ## Report scheduler decisions to an optional platform sink.
 diagnostics = []
 

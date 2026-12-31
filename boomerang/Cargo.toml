@@ -13,6 +13,9 @@ categories.workspace = true
 [features]
 default = ["builder"]
 
+## Record and replay typed streams during logical hosted execution.
+replay = ["hosted", "boomerang_runtime/replay", "boomerang_hosted/replay", "dep:boomerang_replay"]
+
 ## Expose component metadata and dynamic reactor construction through `boomerang::builder`.
 ## Disable this feature for compiled payload dependencies to exclude the builder.
 builder = [
@@ -45,6 +48,7 @@ hosted = [
 ]
 
 [dependencies]
+boomerang_replay = { workspace = true, optional = true }
 bumpalo = { version = "3.20", features = ["collections"], optional = true }
 tracing = { workspace = true, optional = true }
 tinymap.workspace = true

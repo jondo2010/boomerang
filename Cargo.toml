@@ -40,6 +40,7 @@ tracing-tracy = { version = "0.11", features = ["flush-on-exit"] }
 
 # Local crates
 boomerang = { path = "boomerang", version = "0.3.0" }
+boomerang_replay = { path = "boomerang_replay", version = "0.3.0" }
 boomerang_runtime = { path = "boomerang_runtime", version = "0.3.0" }
 boomerang_hosted = { path = "boomerang_hosted", version = "0.3.0" }
 boomerang_runtime_types = { path = "boomerang_runtime_types", version = "0.3.0" }
@@ -47,6 +48,7 @@ boomerang_telemetry = { path = "boomerang_telemetry", version = "0.3.0" }
 boomerang_monitor = { path = "boomerang_monitor", version = "0.3.0" }
 boomerang_util = { path = "boomerang_util", version = "0.3.0" }
 boomerang_codegen = { path = "boomerang_codegen", version = "0.3.0" }
+boomerang_identity = { path = "boomerang_identity", version = "0.3.0" }
 boomerang_builder = { path = "boomerang_builder", version = "0.3.0" }
 boomerang_central_rti = { path = "boomerang_central_rti", version = "0.3.0", default-features = false }
 boomerang_federated = { path = "boomerang_federated", version = "0.3.0" }
@@ -61,6 +63,7 @@ members = [
     "tests/authoring/shared",
     "benchmarks/scheduler",
     "boomerang",
+    "boomerang_identity",
     "boomerang_builder",
     "boomerang_codegen",
     "boomerang_federated",
@@ -68,6 +71,7 @@ members = [
     "boomerang_macros",
     "boomerang_runtime_types",
     "boomerang_runtime",
+    "boomerang_replay",
     "boomerang_hosted",
     "boomerang_hosted/test-images",
     "boomerang_embassy",
@@ -90,6 +94,9 @@ members = [
     "examples/snake/keyboard-app",
 ]
 resolver = "2"
+
+[workspace.lints.clippy]
+self_named_module_files = "deny"
 
 [profile.profiling]
 inherits = "release"

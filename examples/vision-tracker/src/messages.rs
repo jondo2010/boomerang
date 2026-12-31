@@ -10,11 +10,23 @@ use crate::policy::Phase;
 use boomerang::prelude::{PortPayload, SchemaKey};
 use std::{sync::Arc, time::Duration};
 
-#[derive(Debug)]
+#[derive(PartialEq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
     pub rgb: Vec<u8>,
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{}x{} RGB ({} bytes)",
+            self.width,
+            self.height,
+            self.rgb.len()
+        )
+    }
 }
 
 /// Classification shared by the tracking policy and the display.
@@ -33,7 +45,7 @@ impl ObjectClass {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Detection {
     pub class: ObjectClass,
     pub confidence: f32,
@@ -51,7 +63,7 @@ impl PortPayload for Reply {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/reply/v1");
 }
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq)]
 pub struct Observation {
     pub frame: Frame,
     pub latency: Duration,
@@ -59,7 +71,7 @@ pub struct Observation {
     pub detections: Vec<Detection>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Frame {
     pub id: u64,
     pub captured: Duration,
@@ -70,7 +82,7 @@ impl PortPayload for Frame {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/frame/v1");
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Status {
     pub observation: Option<Arc<Observation>>,
     pub fresh_age: Option<Duration>,
@@ -83,4 +95,36 @@ pub struct Status {
 
 impl PortPayload for Status {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/status/v1");
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Command {
+    Person,
+    Delay,
+    Quit,
+}
+
+impl PortPayload for Command {
+    const KEY: SchemaKey = SchemaKey::new("vision-tracker/command/v1");
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub struct Settings {
+    pub person: bool,
+    pub delay: Duration,
+}
+
+impl PortPayload for Settings {
+    const KEY: SchemaKey = SchemaKey::new("vision-tracker/settings/v1");
+}
+
+#[derive(Clone)]
+pub struct Update {
+    pub at: Duration,
+    pub status: Status,
+    pub settings: Settings,
+}
+
+impl PortPayload for Update {
+    const KEY: SchemaKey = SchemaKey::new("vision-tracker/update/v1");
 }

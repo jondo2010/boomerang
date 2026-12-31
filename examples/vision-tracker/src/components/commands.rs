@@ -1,16 +1,11 @@
 //! Interchangeable keyboard and scripted command sources.
-use crate::{controls::Command, worker::Worker};
+use crate::{interfaces::CommandPorts, messages::Command, worker::Worker};
 use boomerang::prelude::*;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     terminal,
 };
 use std::{io::IsTerminal, sync::mpsc, time::Duration};
-
-#[derive(Default, Interface)]
-pub struct SourcePorts {
-    pub command: Output<Command>,
-}
 
 #[derive(Default, Resources)]
 pub struct Keys {
@@ -19,7 +14,7 @@ pub struct Keys {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = SourcePorts, resources = Keys, config = bool)]
+#[reactor(interface = CommandPorts, resources = Keys, config = bool)]
 pub struct Keyboard {
     _worker: Worker,
 }
@@ -65,7 +60,7 @@ pub struct Scenario {
 }
 
 #[derive(Default, Reactor)]
-#[reactor(interface = SourcePorts, resources = Scenario)]
+#[reactor(interface = CommandPorts, resources = Scenario)]
 pub struct Script;
 
 #[reactions]

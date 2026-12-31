@@ -7,6 +7,8 @@ license.workspace = true
 repository.workspace = true
 
 [features]
+## Attach typed capture to native scheduler bindings.
+replay = ["dep:boomerang_replay"]
 ## Enable passive output requests on registered deployment workers.
 output-observation = []
 
@@ -25,6 +27,7 @@ parallel = ["dep:rayon"]
 bounded-tracing = ["diagnostics", "dep:tracing-bounded", "boomerang_central_rti?/bounded-tracing"]
 
 [dependencies]
+boomerang_replay = { workspace = true, optional = true }
 document-features.workspace = true
 tracing-bounded = { workspace = true, optional = true }
 tracing = { workspace = true, optional = true }

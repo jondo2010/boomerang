@@ -3,6 +3,22 @@
 use super::*;
 use boomerang_runtime_types::image::EffectContract;
 
+impl ResultCapacity {
+    /// Reserve the queue slot and sequence for one future event.
+    #[inline(always)]
+    fn reserve_event(&mut self) -> Result<(), ExecutionError> {
+        self.events = self
+            .events
+            .checked_add(1)
+            .ok_or(ExecutionError::Capacity { resource: "events" })?;
+        self.sequences = self
+            .sequences
+            .checked_add(1)
+            .ok_or(ExecutionError::GenerationExhausted)?;
+        Ok(())
+    }
+}
+
 impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     /// Selects the actual callback only when the deadline companion authorizes its handler.
     pub(super) fn reported_reaction(
@@ -126,6 +142,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         commands: &[Option<Command>],
         checked: Option<&crate::sched::modes::TransitionCheck>,
     ) -> Result<ResultCapacity, ExecutionError> {
+        // A read-only callback has no effects to preview or events to reserve.
+        // Preserve the ownership check even when the incoming journal is empty.
+        if commands.is_empty() && self.storage.parts().commands.is_empty() {
+            return Ok(ResultCapacity::default());
+        }
         let mut effects = commands.iter().flatten();
         self.validate_effects((selected, tag), actual, skipped, false, checked, || {
             Ok(effects
@@ -231,6 +252,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         let image = self.prepared.image().enclave();
         match effect {
             CommandEffect::Stop(_) => true,
+            #[cfg(feature = "replay")]
+            CommandEffect::WakeAt { action, .. } => image
+                .reaction_actions(actual)
+                .binary_search(&action)
+                .is_ok(),
             CommandEffect::Schedule { action, .. } => image
                 .reaction_actions(actual)
                 .binary_search(&action)
@@ -271,9 +297,13 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             // Idle completion accepts a declared schedule and discards its delivery.
             // An explicit stop still rejects new work in the shutdown report.
             if self.lifecycle.shutdown_started
-                && (matches!(effect, CommandEffect::Mode(_))
-                    || (!self.lifecycle.idle_stop
-                        && matches!(effect, CommandEffect::Schedule { .. })))
+                && match effect {
+                    CommandEffect::Mode(_) => true,
+                    CommandEffect::Schedule { .. } => !self.lifecycle.idle_stop,
+                    #[cfg(feature = "replay")]
+                    CommandEffect::WakeAt { .. } => !self.lifecycle.idle_stop,
+                    _ => false,
+                }
             {
                 return Err(ExecutionError::Invocation);
             }
@@ -296,6 +326,30 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                 }
                 CommandEffect::Stop(StopRequest::Abort) => local_stop = false,
                 CommandEffect::Stop(_) => {}
+                #[cfg(feature = "replay")]
+                CommandEffect::WakeAt {
+                    action,
+                    tag: target,
+                } => {
+                    let image = self.image().enclave();
+                    let row = &image.actions()[action];
+                    if modal.is_some()
+                        || image.scopes()[row.scope()].parent().is_some()
+                        || !matches!(
+                            row.timing(),
+                            ActionTiming::Standard {
+                                domain: TimingDomain::Logical,
+                                min_delay_nanos: 0
+                            }
+                        )
+                        || target <= tag
+                    {
+                        return Err(ExecutionError::Invocation);
+                    }
+                    if !self.discards_scheduled(target) {
+                        capacity.reserve_event()?;
+                    }
+                }
                 CommandEffect::Schedule { action, delay } => {
                     // A peer failure after acceptance suppresses authored stops during local publication.
                     // Reserve the suffix that can still run under the existing stop boundary.
@@ -319,14 +373,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                             .map_err(|_| ExecutionError::Invocation)?;
                         resolved = Some(target);
                         if !self.discards_scheduled(target) {
-                            capacity.events = capacity
-                                .events
-                                .checked_add(1)
-                                .ok_or(ExecutionError::Capacity { resource: "events" })?;
-                            capacity.sequences = capacity
-                                .sequences
-                                .checked_add(1)
-                                .ok_or(ExecutionError::GenerationExhausted)?;
+                            capacity.reserve_event()?;
                         }
                     }
                 }
@@ -342,14 +389,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                         if let Some(modal) = &mut modal {
                             modal.delayed_port(image, &self.storage.parts(), input, tag, target)?;
                         } else {
-                            capacity.events = capacity
-                                .events
-                                .checked_add(1)
-                                .ok_or(ExecutionError::Capacity { resource: "events" })?;
-                            capacity.sequences = capacity
-                                .sequences
-                                .checked_add(1)
-                                .ok_or(ExecutionError::GenerationExhausted)?;
+                            capacity.reserve_event()?;
                         }
                     }
                     for route in image.routes().values().filter(|route| {

@@ -17,7 +17,7 @@ mod authoring;
 /// A parent can connect to the visible fields of this interface.
 /// Use an array such as `[Input<u32>; 4]` for a fixed port bank.
 /// Derive or implement `Default` to supply the initial port layout.
-#[proc_macro_derive(Interface)]
+#[proc_macro_derive(Interface, attributes(interface))]
 pub fn derive_interface(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     authoring::resources(syn::parse_macro_input!(input), true)
         .unwrap_or_else(syn::Error::into_compile_error)

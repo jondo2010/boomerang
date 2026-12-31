@@ -53,6 +53,29 @@ Within one image, a typed index such as `ReactionIndex` addresses a dense table.
 Recompilation can change these indices. Never persist them as component identities.
 [`boomerang_runtime_types`](../boomerang_runtime_types/src/image/mod.rs) defines the image contract and checked views for both compiler and runtime.
 
+### Logical observation points
+
+[`boomerang_identity`](../boomerang_identity/src/lib.rs) defines stable identities independently of the builder and runtime.
+An `ObservationPoint` identifies a publication at an output or a delivery at an input by its `PortId`.
+The [camera example](../boomerang_replay/README.md#publication-and-delivery) shows how a 7 ms connection delay changes the delivery tag.
+Nested paths select ports during authoring. They use the same observation points as typed port handles.
+
+### Deferred deployment and logical replay
+
+The [authoring facade](../boomerang/src/deferred/mod.rs) projects Rust interfaces into root contracts.
+The [builder](../boomerang_builder/src/compiler/deferred.rs) checks selected implementations before it expands any root.
+It rebinds internal connections and identifies incoming edges at the selected boundary.
+An excluded root never supplies a factory to the execution image.
+
+The [replay crate](../boomerang_replay/README.md) owns typed histories, playback, completion checks and comparison.
+It depends on runtime contracts. It has no dependency on the compiler, authoring facade or native adapter.
+The [hosted adapter](../boomerang_hosted/src/capture.rs) translates accepted scheduler events into recording operations.
+Only the active recorder keeps image indices. The sealed recording identifies streams by logical endpoint.
+
+The [input reactor](../boomerang/src/deferred/provider.rs) adapts one typed playback cursor to ordinary logical action scheduling.
+Each input already carries its original delivery tag. The replacement connection adds no delay.
+The [vision tracker](../examples/vision-tracker/README.md#reactor-composition) uses the same application declaration for both executions.
+
 ### Physical sender bindings
 
 A reactor initializer can request a sender for a local physical action.

@@ -1,7 +1,7 @@
 //! The detector uses a worker. Scripted inference schedules a logical reply.
 use crate::{
-    controls::Settings,
-    messages::{Detection, Frame, Image, Reply},
+    interfaces::InferencePorts,
+    messages::{Detection, Frame, Image, Reply, Settings},
     synthetic,
     worker::Worker,
 };
@@ -13,13 +13,6 @@ use std::{
 
 type Job = (Frame, Duration);
 pub type DetectorLoop = Box<dyn FnOnce(Receiver<Job>, PhysicalSender<Reply>, Receiver<()>) + Send>;
-
-#[derive(Default, Interface)]
-pub struct InferencePorts {
-    pub settings: Input<Settings>,
-    pub request: Input<Frame>,
-    pub reply: Output<Reply>,
-}
 
 #[derive(Default, Resources)]
 pub struct Replies {

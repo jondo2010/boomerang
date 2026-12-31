@@ -99,6 +99,30 @@ Run `cargo check` to detect ambiguous bindings, invalid paths, incompatible payl
 See [Composite reactors and port connections](book/src/composite-reactors.md) for child reactors, forwarding, delays and banks.
 See the [working applications](tests/authoring/README.md) for build commands and current limits.
 
+## Hosted recording and replay
+
+Use `TopologyBuilder::deferred` to declare a reusable application with statically shaped root interfaces.
+Declare a required interface with `contract`. Supply a repeatable default implementation with `component`.
+Use `deployment().bind` to select an implementation and move its configuration into one execution.
+A named interface can publish a stable identity with `#[interface(contract = "camera", contract_version = 1)]`.
+Implementations must agree on the external ports, their declaration order and their payload schemas.
+
+Enable the `boomerang` crate’s `replay` feature for recording and exact logical wakeups. The vision-tracker example enables it automatically.
+Use `record_delivery` for subsystem inputs and `record_publication` for reference outputs.
+Activate the selected streams with `Recording::in_memory().capture(...)`.
+The hosted recorder clones accepted values. Each clone must retain an immutable snapshot.
+A completed recording belongs to its application declaration. It retains all events in memory.
+
+For replay, select whole root trees with `include_only`. Attach the reference with `replay_from`.
+Each incoming connection requires a complete delivery stream. The recorded tag already includes its upstream delay.
+Use `guard_termination` for strict verification of applications that request shutdown.
+Compare the selected streams and termination after execution.
+See the [vision-tracker example](examples/vision-tracker/README.md#reactor-composition) for the complete workflow.
+
+Use logical pacing without a timeout. Physical actions, deadlines and external effects are outside this profile.
+The scalar input provider rejects repeated deliveries at one identical tag and deliveries during shutdown.
+Applications must expose other nondeterministic inputs explicitly.
+
 ## License
 
 Licensed under either of

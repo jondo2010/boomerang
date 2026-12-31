@@ -73,7 +73,7 @@ pub mod generated {
                 let payload = match super::black_box(command) {
                     Command::Schedule { payload, .. } => payload,
                     Command::SetPort { payload, .. } => Some(payload),
-                    Command::Mode(_) | Command::Stop(_) => None,
+                    _ => None,
                 };
                 if let Some(payload) = payload {
                     super::black_box(storage.pool.take(payload).unwrap());

@@ -196,8 +196,38 @@ impl<P> StepOutput<P> {
     }
 }
 
+/// Accepted local execution evidence. Port handles remain valid until the next scheduler unit.
+#[derive(Clone, Copy)]
+pub enum Accepted {
+    /// One publication or delayed destination installation.
+    Port(PortIndex, Tag),
+    /// An application stop command and its invocation tag.
+    Stop(StopRequest, Tag),
+    /// The verification limit forced shutdown before the application authorized it.
+    Guard,
+    /// Final classification and effective stop boundary.
+    End(Terminal, Option<Tag>),
+}
+
 /// Exclusive access to the accepted callback's remaining binding slots.
 pub(crate) trait RetainedResults<P> {
+    /// Specialize the active binding before any scheduler work.
+    const CAPTURE: bool = false;
+
+    /// Upper bound for logical verification.
+    fn guard(&self) -> Option<Tag> {
+        None
+    }
+
+    /// Observe an occurrence before the next installation can replace its payload.
+    fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+        &mut self,
+        _: Accepted,
+        _: &Machine<'_, S, E>,
+    ) -> Result<(), ExecutionError> {
+        Ok(())
+    }
+
     /// Releases a detached direct port value at the end of its charged cleanup unit.
     /// Raw transition callers retain the external handoff.
     fn release_current(
@@ -1165,6 +1195,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         let mut initial_floor = true;
         let mut remaining = self.image().local().capacities.work_per_turn;
         while remaining != 0 {
+            self.check_guard(typed)?;
             if !self.needs_lifecycle_work() {
                 let previous = remaining;
                 match self.run_exclusive_work(gate, output, typed, &mut remaining) {
@@ -1265,6 +1296,9 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         }
         {
             if let Some(transition) = self.step_lifecycle_control(gate)? {
+                if let Handoff::Terminal(terminal) = &transition {
+                    typed.accepted(Accepted::End(*terminal, self.lifecycle.stop), self)?;
+                }
                 // The cooperative owner can charge another internal control unit before
                 // it yields. Shared, delegated and clocked control retain their checkpoints.
                 if matches!(transition, Handoff::Continue)
@@ -1653,11 +1687,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     fn step_work(
         &mut self,
         earliest: Option<Tag>,
-        typed: Option<&mut impl RetainedResults<E::Permits>>,
+        mut typed: Option<&mut impl RetainedResults<E::Permits>>,
         extra: &mut u32,
     ) -> Result<WorkStep, ExecutionError> {
         let Some(slot) = self.applying_slot() else {
-            return self.step_event(earliest, extra);
+            return self.step_event(earliest, extra, typed);
         };
         let active = self.storage.invocation_values()[slot]
             .active
@@ -1667,7 +1701,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         }
         match active.state {
             State::Accepted(ResultPlan::Port(port)) => {
-                let Some(typed) = typed else {
+                let Some(typed) = typed.as_deref_mut() else {
                     return Ok(WorkStep::Progress);
                 };
                 if !self.publish_single_port(slot, port, typed, extra)? {
@@ -1678,7 +1712,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             _ => {
                 let journal = self.storage.parts().commands;
                 let remaining = journal.len();
-                if let Some(typed) = typed {
+                if let Some(typed) = typed.as_deref_mut() {
                     if let Some((effect, tag)) = journal.pop_planned_at() {
                         self.step_typed_result(slot, effect, tag, remaining, typed)?;
                         return Ok(WorkStep::Progress);
@@ -1687,7 +1721,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                     return Ok(WorkStep::Progress);
                 }
                 if let Some(command) = journal.pop() {
-                    self.apply_report_command(slot, command, None)?;
+                    self.apply_report_command(slot, command, None, typed)?;
                     return Ok(WorkStep::Progress);
                 }
             }
@@ -1711,6 +1745,6 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         if self.active_invocations() > 0 {
             return Ok(WorkStep::Idle);
         }
-        self.step_event(earliest, extra)
+        self.step_event(earliest, extra, typed)
     }
 }

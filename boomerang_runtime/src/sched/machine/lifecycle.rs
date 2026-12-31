@@ -30,6 +30,38 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         }
         result
     }
+    /// Bound a closed logical replay only when ordinary work below the limit has drained.
+    /// An earlier application boundary always wins. Never suppress shutdown work at its tag.
+    #[inline]
+    pub(super) fn check_guard<R: RetainedResults<E::Permits>>(
+        &mut self,
+        typed: &mut R,
+    ) -> Result<bool, ExecutionError> {
+        if !R::CAPTURE {
+            return Ok(false);
+        }
+        let Some(limit) = typed.guard() else {
+            return Ok(false);
+        };
+        if self.current.is_none()
+            && matches!(self.phase, Phase::Work)
+            && self.lifecycle.pending.is_none()
+            && !self.lifecycle.shutdown_started
+            && self.lifecycle.stop.is_none_or(|tag| tag > limit)
+            && !self
+                .storage
+                .parts()
+                .events
+                .peek()
+                .is_some_and(|event| event.suspended.is_none() && event.tag < limit)
+        {
+            typed.accepted(Accepted::Guard, self)?;
+            self.set_stop_boundary(limit);
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Every occupied lane belongs to the current tag. Cleanup retires all lanes before advancing it.
     pub(super) fn invocation_tag(&self) -> Tag {
         self.current.expect("occupied lane at current tag")

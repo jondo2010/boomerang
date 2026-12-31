@@ -796,29 +796,41 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
         E: EffectPolicy<Permits = P>,
         G: AdmissionGate,
         F: FailureSignal,
+        B: Bindings<P>,
     >(
         &mut self,
         machine: &mut Machine<'_, S, E>,
         gate: &mut G,
         signal: &F,
-        bindings: &mut impl Bindings<P>,
+        bindings: &mut B,
     ) -> Result<DriverStep, ExecutionError> {
-        match machine.advance_with_signal(gate, signal)? {
-            Transition::Dispatch(ticket) => {
-                let slot = ticket.slot();
-                self.lanes.view_mut()[slot].ticket = Some(ticket);
+        // Consume the handoff in place. Only dispatch needs an exported invocation ticket.
+        let mut output = StepOutput::new();
+        if B::CAPTURE {
+            machine.advance_handoff_with_signal(
+                gate,
+                signal,
+                &mut output,
+                &mut (&mut *bindings, signal),
+            )?;
+        } else {
+            machine.advance_handoff_with_signal(gate, signal, &mut output, &mut ())?;
+        }
+        match output.take() {
+            Handoff::Invoke { slot, permits } => {
+                self.lanes.view_mut()[slot].ticket = Some(machine.export_ticket(slot, permits));
                 self.stage = Stage::Fill;
             }
-            Transition::Release(payload) => bindings.release(payload),
-            Transition::Publish(ticket) => {
+            Handoff::Release(payload) => bindings.release(payload),
+            Handoff::Publish(ticket) => {
                 bindings.publish_route(ticket, machine, &mut self.driver.clock)?;
                 machine.accept_publication(ticket)?;
             }
-            Transition::Terminal(Terminal::Failed(error)) if machine.active_invocations() > 0 => {
+            Handoff::Terminal(Terminal::Failed(error)) if machine.active_invocations() > 0 => {
                 return Err(error)
             }
-            Transition::Terminal(terminal) => return Ok(DriverStep::Terminal(terminal)),
-            Transition::Pending(wait) => {
+            Handoff::Terminal(terminal) => return Ok(DriverStep::Terminal(terminal)),
+            Handoff::Pending(wait) => {
                 if matches!(self.stage, Stage::Fill) && machine.active_invocations() > 0 {
                     machine.seal_batch();
                     self.stage = Stage::Execute(self.lanes.view().keys(), BoundaryState::Settled);
@@ -836,7 +848,7 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
                     registration: WaitRegistration::Ready,
                 });
             }
-            Transition::Continue => {}
+            Handoff::Continue => {}
         }
         if matches!(self.stage, Stage::Fill) && machine.batch_ready_for_execution() {
             machine.seal_batch();

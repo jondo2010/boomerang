@@ -72,6 +72,8 @@
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 
+mod capture;
+pub use capture::CaptureBinding;
 mod clock;
 mod diagnostics;
 pub use diagnostics::diagnostics;

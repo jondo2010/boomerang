@@ -23,7 +23,17 @@ impl LocalProgram {
         resolved: DeploymentResolution<'_>,
         options: &local::PortableOptions,
     ) -> Result<Self, CompileError> {
-        let (deployment, mut schedules) = resolved.lower_portable(options)?;
+        Self::compile_with_ports(resolved, options, None)
+    }
+
+    /// Return the compiler-assigned endpoint indices when a local observer needs them.
+    /// Read the map only after successful compilation of a single Enclave.
+    pub fn compile_with_ports(
+        resolved: DeploymentResolution<'_>,
+        options: &local::PortableOptions,
+        ports: Option<&mut std::collections::BTreeMap<crate::compiler::PortId, PortIndex>>,
+    ) -> Result<Self, CompileError> {
+        let (deployment, mut schedules) = super::lower_portable(ports, &resolved, options)?;
         let invalid = || CompileError::InvalidDeployment {
             message:
                 "expected one local enclave with complete reactor declarations and local routes"

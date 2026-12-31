@@ -171,7 +171,7 @@ The `#[trigger(sample)]` parameter gives the reaction access to the submitted va
 Request each action once. Clone the sender for additional producers.
 
 In a live application, move the sender into the worker thread.
-The camera in `examples/vision-tracker/src/camera.rs` uses this pattern to signal that a frame is ready.
+The camera in `examples/vision-tracker/src/components/camera.rs` uses this pattern to signal that a frame is ready.
 Its worker guard interrupts blocked device reads before it joins the thread in `Drop`.
 
 Generated native applications use the same initializer.

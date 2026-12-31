@@ -32,6 +32,19 @@ use boomerang_runtime_types::image::RouteDirection;
 #[cfg(test)]
 mod test;
 
+// A gated unit has no extra work quota. Defer its one observation until the gate releases.
+impl<P> RetainedResults<P> for Option<Accepted> {
+    const CAPTURE: bool = true;
+    fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+        &mut self,
+        event: Accepted,
+        _: &Machine<'_, S, E>,
+    ) -> Result<(), ExecutionError> {
+        *self = Some(event);
+        Ok(())
+    }
+}
+
 /// Relate the destination key to the producer that supplied its value.
 #[cfg(feature = "diagnostics")]
 fn origin(target: AdmissionTarget) -> &'static str {
@@ -432,6 +445,9 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
                     break Ok(false);
                 }
             }
+            if self.check_guard(typed)? {
+                break Ok(false);
+            }
             let entering = self.current.is_none();
             *remaining -= 1;
             let unit = self.unit(None, output, Some(typed), remaining);
@@ -498,7 +514,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
         typed: &mut impl RetainedResults<E::Permits>,
     ) -> Result<bool, ExecutionError> {
         if !self.worker_only() {
-            return self.step_work_under_gate(gate, output, initial_floor);
+            return self.step_work_under_gate(gate, output, initial_floor, typed);
         }
         let valid = gate.with(|state| {
             if !self.boundary.is_current(state) {
@@ -523,12 +539,14 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
     /// Empty report and trigger paths can reach event delivery within this unit.
     /// Worker-only phases use `step_work_unit` to release the gate before their local mutation.
     #[inline(never)]
-    fn step_work_under_gate<G: AdmissionGate>(
+    fn step_work_under_gate<G: AdmissionGate, R: RetainedResults<E::Permits>>(
         &mut self,
         gate: &mut G,
         output: &mut StepOutput<E::Permits>,
         initial_floor: &mut bool,
+        typed: &mut R,
     ) -> Result<bool, ExecutionError> {
+        let mut accepted = None;
         #[cfg(feature = "diagnostics")]
         let mut direct = None;
         #[cfg(feature = "diagnostics")]
@@ -632,6 +650,10 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
                         WorkStep::Progress => WorkResult::Progress,
                         WorkStep::Idle => unreachable!("route check retains its candidate"),
                     }
+                } else if R::CAPTURE && self.storage.parts().commands.planned_front().is_none() {
+                    // A planned result needs the actual binding outside the gate.
+                    // Only a materialized command or queue delivery can use this temporary slot.
+                    self.unit(earliest, output, Some(&mut accepted), &mut 0)?
                 } else {
                     self.unit(earliest, output, None::<&mut ()>, &mut 0)?
                 };
@@ -664,6 +686,9 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             {
                 self.record_selection(event);
             }
+        }
+        if let Some(event) = accepted {
+            typed.accepted(event, self)?;
         }
         result
     }

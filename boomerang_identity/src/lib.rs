@@ -7,6 +7,8 @@
 //! deployment-local typed dense keys exactly once; numeric casts and stringify/reparse bridges are
 //! not part of that conversion.
 
+#![deny(unsafe_code, missing_docs, clippy::missing_docs_in_private_items)]
+
 use std::{
     cmp::Ordering,
     fmt,
@@ -28,7 +30,7 @@ pub struct InvalidStableId {
 
 impl InvalidStableId {
     /// Keep the rejected identifier and its validation failure together.
-    pub(super) fn new(value: impl Into<Box<str>>, reason: &'static str) -> Self {
+    pub fn new(value: impl Into<Box<str>>, reason: &'static str) -> Self {
         Self {
             value: value.into(),
             reason,
@@ -158,7 +160,7 @@ impl fmt::Display for StablePath {
 }
 
 /// Renders the canonical encoded text used to order compiled-image identities.
-pub(crate) fn canonical_identity_text(identity: &impl fmt::Display) -> String {
+pub fn canonical_identity_text(identity: &impl fmt::Display) -> String {
     identity.to_string()
 }
 
@@ -528,6 +530,33 @@ impl<T> FromStr for BindingSlotId<T> {
     type Err = InvalidStableId;
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         Self::new(value)
+    }
+}
+
+/// A logical occurrence at a port, independent of its execution-image storage.
+#[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
+pub enum ObservationPoint {
+    /// The producer publishes a value before connection delays apply.
+    Publication(PortId),
+    /// The destination receives a value after its connection delay.
+    Delivery(PortId),
+}
+
+impl ObservationPoint {
+    /// Return the stable port identity for compiler binding.
+    pub fn port(&self) -> &PortId {
+        match self {
+            Self::Publication(port) | Self::Delivery(port) => port,
+        }
+    }
+}
+
+impl fmt::Display for ObservationPoint {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Publication(port) => write!(f, "{port} publication"),
+            Self::Delivery(port) => write!(f, "{port} delivery"),
+        }
     }
 }
 

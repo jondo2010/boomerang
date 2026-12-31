@@ -1,8 +1,4 @@
-use crate::{
-    display::{DisplaySink, Update},
-    policy::Phase,
-    worker::Device,
-};
+use crate::{components::display::DisplaySink, messages::Update, policy::Phase, worker::Device};
 use anyhow::Result;
 use re_sdk::RecordingStreamBuilder;
 use re_sdk_types::archetypes::{Boxes2D, Clear, Image, Scalars, TextLog};

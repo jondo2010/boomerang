@@ -14,7 +14,7 @@ pub use projection::*;
 pub(crate) fn wiring<R: crate::Reactor>() -> Option<Wiring> {
     <R::Interface as crate::Resource>::wiring::<R>()
 }
-mod connections;
+pub(crate) mod connections;
 pub use connections::{broadcast, connect, Connection, FlattenPorts, ParentInput, ParentOutput};
 
 use crate::{builder::compiler::*, Bank, Input, Output};
@@ -31,6 +31,28 @@ pub trait InterfacePorts {
     /// Check payload types against the configured graph.
     fn ports(ports: &ComponentPorts) -> Result<Self::Ports, DeclarationError>;
 }
+impl PortField for () {
+    type Handle = ();
+    fn bind(_: &ComponentPorts, _: &str) -> Result<(), DeclarationError> {
+        Ok(())
+    }
+    fn declare(
+        _: &str,
+        _: &mut Vec<ReactorField>,
+        _: SchemaLookup,
+    ) -> Result<(), DeclarationError> {
+        Ok(())
+    }
+}
+
+/// Builder-owned storage for port metadata from portable interface declarations.
+#[doc(hidden)]
+pub type InterfaceFields = Vec<ReactorField>;
+
+/// Payload lookup for statically sized interfaces.
+#[doc(hidden)]
+pub type SchemaLookup = fn(std::any::TypeId) -> Option<&'static str>;
+
 impl InterfacePorts for () {
     type Ports = ();
     fn ports(_: &ComponentPorts) -> Result<(), DeclarationError> {
@@ -42,6 +64,17 @@ impl InterfacePorts for () {
 pub trait PortField {
     /// Typed handle or handle collection that represents this public field.
     type Handle;
+    /// Describe the field without evaluating a component configuration.
+    #[doc(hidden)]
+    fn declare(
+        name: &str,
+        _: &mut Vec<ReactorField>,
+        _: SchemaLookup,
+    ) -> Result<(), DeclarationError> {
+        Err(DeclarationError::Port(format!(
+            "{name} requires a static port shape"
+        )))
+    }
     /// Resolve `name` against the compiled port directory and check the expected field type.
     fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError>;
 
@@ -61,12 +94,38 @@ pub trait PortField {
 }
 impl<T: 'static> PortField for Input<T> {
     type Handle = TopologyInput<T>;
+    fn declare(
+        name: &str,
+        fields: &mut Vec<ReactorField>,
+        lookup: SchemaLookup,
+    ) -> Result<(), DeclarationError> {
+        let local = std::any::TypeId::of::<T>();
+        let key = lookup(local).ok_or_else(|| DeclarationError::Port(name.into()))?;
+        fields.push(ReactorField::Input(
+            name.into(),
+            PayloadSchema { local, key },
+        ));
+        Ok(())
+    }
     fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
         ports.input(name)
     }
 }
 impl<T: 'static> PortField for Output<T> {
     type Handle = TopologyOutput<T>;
+    fn declare(
+        name: &str,
+        fields: &mut Vec<ReactorField>,
+        lookup: SchemaLookup,
+    ) -> Result<(), DeclarationError> {
+        let local = std::any::TypeId::of::<T>();
+        let key = lookup(local).ok_or_else(|| DeclarationError::Port(name.into()))?;
+        fields.push(ReactorField::Output(
+            name.into(),
+            PayloadSchema { local, key },
+        ));
+        Ok(())
+    }
     fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
         ports.output(name)
     }
@@ -81,6 +140,16 @@ impl<T: PortField> PortField for Bank<T> {
 }
 impl<T: PortField, const N: usize> PortField for [T; N] {
     type Handle = [T::Handle; N];
+    fn declare(
+        name: &str,
+        fields: &mut Vec<ReactorField>,
+        lookup: SchemaLookup,
+    ) -> Result<(), DeclarationError> {
+        for i in 0..N {
+            T::declare(&format!("{name}[{i}]"), fields, lookup)?;
+        }
+        Ok(())
+    }
     fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
         Bank::<T>::bind(ports, name)?
             .try_into()
@@ -96,7 +165,7 @@ use std::collections::BTreeMap;
 /// Assemble typed components before choosing a deployment or execution policy.
 pub struct TopologyBuilder {
     /// Accumulates instance declarations and connections before validation.
-    topology: TopologyDraft,
+    pub(crate) topology: TopologyDraft,
     /// Target initializer metadata by instance identity.
     pub(crate) bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
     /// Provides public ports by full instance path.
@@ -328,7 +397,7 @@ where
         }
         #[cfg(feature = "hosted")]
         {
-            app.install_live::<I>(name, config)
+            app.install_live::<I>(name, config, false)
         }
         #[cfg(not(feature = "hosted"))]
         {

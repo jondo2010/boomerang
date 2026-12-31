@@ -171,3 +171,10 @@ pub mod prelude {
         CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions, StopHandle,
     };
 }
+
+#[cfg(feature = "replay")]
+pub use boomerang_replay::{Capture, Comparison, RecordedEvent, Recording, Stream};
+#[cfg(feature = "hosted")]
+mod deferred;
+#[cfg(feature = "hosted")]
+pub use deferred::*;

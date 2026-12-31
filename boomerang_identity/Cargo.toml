@@ -1,0 +1,13 @@
+[package]
+name = "boomerang_identity"
+description = "Stable logical identities for Boomerang applications."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+
+[lints]
+workspace = true

@@ -108,6 +108,7 @@ name = "boomerang_builder"
 version = "0.3.0"
 dependencies = [
  "blake3",
+ "boomerang_identity",
  "boomerang_runtime_types",
  "boomerang_tinymap",
  "document-features",
@@ -159,6 +160,13 @@ dependencies = [
  "document-features",
  "rayon",
  "stable_deref_trait",
+ "thiserror",
+]
+
+[[package]]
+name = "boomerang_identity"
+version = "0.3.0"
+dependencies = [
  "thiserror",
 ]
 

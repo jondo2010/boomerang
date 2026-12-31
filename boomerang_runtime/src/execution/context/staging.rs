@@ -125,6 +125,11 @@ impl<V, const N: usize> Staging<V, N> {
         self.sort();
         self.slots[..self.len].iter().map(|slot| {
             match &slot.as_ref().expect("occupied journal prefix").1 {
+                #[cfg(feature = "replay")]
+                StagedCommand::WakeAt { action, tag } => CommandEffect::WakeAt {
+                    action: *action,
+                    tag: *tag,
+                },
                 StagedCommand::Stop(request) => CommandEffect::Stop(*request),
                 StagedCommand::Schedule { action, delay, .. } => CommandEffect::Schedule {
                     action: *action,

@@ -1,9 +1,9 @@
 //! Camera sources for device frames and synthetic scenes.
+use super::tracker::Clock;
 use crate::{
-    controls::Settings,
-    messages::{Frame, Image},
+    interfaces::CameraPorts,
+    messages::{Frame, Image, Settings},
     synthetic,
-    tracker::Clock,
     worker::{Device, OpenDevice, Worker},
 };
 use boomerang::prelude::*;
@@ -13,12 +13,6 @@ use std::{
 };
 
 pub type ReadFrame = Box<dyn FnMut() -> anyhow::Result<(Instant, Image)> + Send>;
-
-#[derive(Default, Interface)]
-pub struct CameraPorts {
-    pub settings: Input<Settings>,
-    pub frame: Output<Frame>,
-}
 
 #[derive(Default, Resources)]
 pub(crate) struct CameraEvents {

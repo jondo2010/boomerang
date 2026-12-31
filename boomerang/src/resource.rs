@@ -95,6 +95,15 @@ pub trait Visitor {
 }
 /// Describe a port, resource or group of resources for structural traversal.
 pub trait Resource {
+    #[cfg(feature = "builder")]
+    /// Stable identity for deployments that substitute implementations.
+    #[doc(hidden)]
+    fn interface_contract() -> Option<(&'static str, u64)>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// Only derived interfaces opt into typed parent projection.
     #[doc(hidden)]
     #[cfg(feature = "builder")]

@@ -156,6 +156,10 @@ macro_rules! port_handle {
             }
         }
         impl<T> $handle<T> {
+            /// Check the issuing declaration before selecting this endpoint.
+            pub fn belongs_to_draft(&self, draft: &TopologyDraft) -> bool {
+                draft.builder.accepts(&self.id, self.declaration)
+            }
             /// Stable identity of the declared port.
             pub fn id(&self) -> &PortId {
                 &self.id
@@ -167,6 +171,7 @@ port_handle!(TopologyInput);
 port_handle!(TopologyOutput);
 
 /// One typed connection awaiting an atomic topology update.
+#[derive(Clone)]
 pub struct PendingLink {
     /// Ordered endpoint identities and their declaration attempts.
     endpoints: [(PortId, DeclarationId); 2],
@@ -175,6 +180,19 @@ pub struct PendingLink {
 }
 
 impl PendingLink {
+    /// Source of this connection in the declaring graph.
+    pub fn source(&self) -> &PortId {
+        &self.endpoints[0].0
+    }
+    /// Destination of this connection in the declaring graph.
+    pub fn destination(&self) -> &PortId {
+        &self.endpoints[1].0
+    }
+    /// Timing at the original boundary.
+    pub fn semantics(&self) -> ConnectionSemantics {
+        self.semantics
+    }
+
     /// Apply a logical delay within the scheduler clock range.
     pub fn after(mut self, delay: std::time::Duration) -> Result<Self, TopologyAuthoringError> {
         let nanos =
@@ -255,6 +273,10 @@ pub struct TopologyDraft {
 /// Root ports and the complete directory of successfully declared interfaces.
 pub type ComponentTree<P> = (Instance<P>, BTreeMap<String, Instance<ComponentPorts>>);
 impl TopologyDraft {
+    /// Return the identity that owns the issued handles.
+    pub fn identity(&self) -> TopologyIdentity {
+        self.owner
+    }
     /// Begin an application using its canonical stable identity.
     pub fn new(application: impl Into<Box<str>>) -> Result<Self, TopologyAuthoringError> {
         Ok(Self {

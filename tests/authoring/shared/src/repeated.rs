@@ -2,10 +2,9 @@
 use core::sync::atomic::{AtomicUsize, Ordering};
 use rx::prelude::*;
 static DROPS: AtomicUsize = AtomicUsize::new(0);
+// The build script and generated target compile this module under different crate names.
+#[derive(rx::PortPayload)]
 pub struct Ticket(u32);
-impl rx::PortPayload for Ticket {
-    const KEY: rx::SchemaKey = rx::SchemaKey::new("tests/ticket/v1");
-}
 impl Drop for Ticket {
     fn drop(&mut self) {
         DROPS.fetch_add(1, Ordering::SeqCst);

@@ -35,7 +35,7 @@ extern crate self as boomerang;
 #[cfg(feature = "builder")]
 pub mod plan;
 pub use boomerang_macros::{
-    builder_only, reaction_metadata, reactions, Interface, Reactor, Resources,
+    builder_only, reaction_metadata, reactions, Interface, PortPayload, Reactor, Resources,
 };
 use core::{
     any::{Any, TypeId},
@@ -146,6 +146,25 @@ pub mod runtime {
     pub use boomerang_runtime_types::time::Tag;
 }
 
+#[cfg(feature = "persistence")]
+pub use boomerang_replay::{
+    PayloadCodec, PersistentCapture, PersistentPayload, RecordingBundle, Scenario,
+};
+
+/// Select persistent derive output using facade features.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(feature = "persistence")]
+macro_rules! __persistent_items { ($($items:item)*) => { $($items)* }; }
+
+/// Keep semantic keys available without the codec.
+#[doc(hidden)]
+#[macro_export]
+#[cfg(not(feature = "persistence"))]
+macro_rules! __persistent_items {
+    ($($items:item)*) => {};
+}
+
 /// Common declarations and reaction capabilities.
 ///
 /// Import `boomerang::prelude::*` in a module that declares reactors.
@@ -157,6 +176,8 @@ pub mod prelude {
     pub use crate::topology::{
         broadcast, connect, Connection, FlattenPorts, ReactorChildren, ReactorPorts,
     };
+    #[cfg(feature = "persistence")]
+    pub use crate::PersistentPayload;
     pub use crate::{
         builder_only, reactions, BankInfo, Child, Deadline, DeadlineInfo, DirectOutcome,
         EffectContract, Error, Initialize, Input, Inputs, Interface, InvocationResult, Logical,
@@ -174,6 +195,12 @@ pub mod prelude {
 
 #[cfg(feature = "replay")]
 pub use boomerang_replay::{Capture, Comparison, RecordedEvent, Recording, Stream};
+
+/// Hosted recording storage.
+#[cfg(feature = "mcap")]
+pub mod replay {
+    pub use boomerang_mcap::Mcap;
+}
 #[cfg(feature = "hosted")]
 mod deferred;
 #[cfg(feature = "hosted")]

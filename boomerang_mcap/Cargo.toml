@@ -1,0 +1,27 @@
+[package]
+name = "boomerang_mcap"
+description = "Indexed MCAP storage for Boomerang logical recordings."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+blake3.workspace = true
+boomerang_replay = { workspace = true, features = ["persistence"] }
+facet.workspace = true
+mcap.workspace = true
+serde_json.workspace = true
+
+crc32fast.workspace = true
+boomerang_runtime.workspace = true
+
+[dev-dependencies]
+boomerang_codec.workspace = true
+boomerang_identity.workspace = true
+boomerang_runtime_types.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

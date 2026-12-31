@@ -29,6 +29,11 @@ fn help_directs_applications_to_ordinary_cargo() {
     assert!(output.status.success());
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(stdout.contains("ordinary Cargo commands"), "{stdout}");
+    assert_eq!(
+        stdout.split_whitespace().any(|word| word == "compare"),
+        cfg!(feature = "compare"),
+        "{stdout}"
+    );
     assert!(stdout.contains("monitor"), "{stdout}");
 }
 

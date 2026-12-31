@@ -14,6 +14,11 @@ use super::*;
 pub trait PortPayload: 'static {
     /// Stable key shared by declarations and targets that exchange this payload type.
     const KEY: SchemaKey;
+    /// Bind a canonical codec only for opt-in payloads.
+    #[cfg(feature = "persistence")]
+    fn persistence() -> Option<PayloadCodec> {
+        None
+    }
 }
 
 /// Fixed storage for a compile-time schema key. No target allocation.
@@ -40,6 +45,17 @@ impl SchemaKey {
         assert!(!name.is_empty(), "empty payload key");
         Self::EMPTY.append(name)
     }
+    /// Use the Cargo package as the namespace when a build script and target share a module.
+    #[doc(hidden)]
+    pub const fn derived(package: &str, path: &str) -> Self {
+        // The crate identifier differs between build.rs and each target in this package.
+        let mut offset = 0;
+        while offset < path.len() && path.as_bytes()[offset] != b':' {
+            offset += 1;
+        }
+        Self::new(package).append(path.split_at(offset).1)
+    }
+
     /// Appends UTF-8 text after a capacity check.
     const fn append(mut self, text: &str) -> Self {
         let bytes = text.as_bytes();
@@ -86,8 +102,15 @@ macro_rules! primitive {
         impl PortPayload for $ty {const KEY:SchemaKey=SchemaKey::new(concat!("boomerang/",$key,"/v1"));}
     )*}
 }
+impl PortPayload for u32 {
+    const KEY: SchemaKey = SchemaKey::new("boomerang/u32/v1");
+    #[cfg(feature = "persistence")]
+    fn persistence() -> Option<PayloadCodec> {
+        Some(PayloadCodec::of::<Self>())
+    }
+}
 primitive!(
-    u8=>"u8",u16=>"u16",u32=>"u32",u64=>"u64",u128=>"u128",
+    u8=>"u8",u16=>"u16",u64=>"u64",u128=>"u128",
     i8=>"i8",i16=>"i16",i32=>"i32",i64=>"i64",i128=>"i128",
     bool=>"bool",f32=>"f32",f64=>"f64",char=>"char",()=>"unit"
 );

@@ -94,11 +94,9 @@ impl Camera {
 
 #[derive(Resources)]
 pub struct Capture {
-    #[default(Timer::every(core::time::Duration::from_nanos(FRAME_PERIOD_NS)))]
+    #[default(Timer::every(synthetic::FRAME_PERIOD))]
     tick: Timer,
 }
-
-pub const FRAME_PERIOD_NS: u64 = 33_333_334;
 
 #[derive(Reactor)]
 #[reactor(interface = CameraPorts, resources = Capture, config = Clock)]

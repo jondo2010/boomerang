@@ -85,9 +85,14 @@ impl DeferredBuilder {
         &mut self,
         path: &str,
     ) -> Result<Instance<P::Ports>> {
-        Ok(self
+        let instance = self
             .draft
-            .declare(path, contract::<P>(None)?, None, P::ports)?)
+            .declare(path, contract::<P>(None)?, None, P::ports)?;
+        #[cfg(feature = "persistence")]
+        if let Some(id) = P::interface_contract() {
+            self.streams.root(path, id);
+        }
+        Ok(instance)
     }
 
     /// Supply a repeatable default for a statically shaped root.
@@ -100,12 +105,17 @@ impl DeferredBuilder {
         Interface<I>: InterfacePorts + PortField + 'static,
         Config<I>: Clone + 'static,
     {
-        Ok(self.draft.declare(
+        let instance = self.draft.declare(
             path,
             contract::<Interface<I>>(Some(TypeId::of::<I>()))?,
             Some(Box::new(move || installation::<I>(config.clone()))),
             Interface::<I>::ports,
-        )?)
+        )?;
+        #[cfg(feature = "persistence")]
+        if let Some(id) = Interface::<I>::interface_contract() {
+            self.streams.root(path, id);
+        }
+        Ok(instance)
     }
 
     /// Validate a batch of root connections together.

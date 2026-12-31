@@ -1,10 +1,10 @@
 //! Interactive tracking with device adapters supplied by the host.
+use crate::scenario::ScenarioConfig;
 use crate::{
     application::Application,
     components::{
         camera::{Camera, ReadFrame},
         commands::Keyboard,
-        controls::Delay,
         display::{DisplaySink, Viewer},
         inference::{Detector, DetectorLoop},
         tracker::Clock,
@@ -29,9 +29,12 @@ pub fn select(app: &Application, devices: Devices) -> Result<Deployment<'_>> {
 
 impl Devices {
     pub fn bind(self, app: &Application) -> Result<Deployment<'_>> {
-        app.deployment(Clock(Some(self.start)), Delay::interactive(self.delay_ms))?
-            .bind::<Camera>(&app.camera, (self.start, self.camera))?
-            .bind::<Detector>(&app.inference, self.detector)?
-            .bind::<Viewer>(&app.display, self.viewer)
+        app.deployment(
+            Clock(Some(self.start)),
+            ScenarioConfig::interactive(self.delay_ms),
+        )?
+        .bind::<Camera>(&app.camera, (self.start, self.camera))?
+        .bind::<Detector>(&app.inference, self.detector)?
+        .bind::<Viewer>(&app.display, self.viewer)
     }
 }

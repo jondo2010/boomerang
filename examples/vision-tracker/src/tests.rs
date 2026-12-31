@@ -1,7 +1,7 @@
 use crate::{
     application,
     components::{
-        camera::{Camera, ReadFrame, FRAME_PERIOD_NS},
+        camera::{Camera, ReadFrame},
         display::History,
         inference,
     },
@@ -26,41 +26,47 @@ use std::{
 };
 
 #[test]
-fn scripted_cli_accepts_runner_options() -> Result<()> {
-    let options =
-        TrackerOptions::try_parse_from(["vision-tracker", "--scripted", "--fast-forward"])?;
-    assert!(options.scripted);
-    Ok(())
-}
-
-#[test]
-fn replay_requires_a_complete_logical_script() -> Result<()> {
-    let base = ["vision-tracker", "--check-replay"];
+fn tracker_cli_limits_recording_to_replay() -> Result<()> {
+    for args in [
+        &["--synthetic", "--fast-forward"][..],
+        &["--replay", "file"],
+        &["--replay", "file", "--fast-forward", "--record", "out"],
+    ] {
+        TrackerOptions::try_parse_from(["tracker"].into_iter().chain(args.iter().copied()))?;
+    }
     for args in [
         &["--scripted"][..],
-        &["--fast-forward"],
-        &["--scripted", "--fast-forward", "--timeout", "4s"],
-        &["--scripted", "--fast-forward", "--reaction-graph"],
+        &["--replay", "file", "--check-replay"],
+        &["--record", "file"],
+        &["--synthetic", "--fast-forward", "--record", "file"],
     ] {
         assert!(
-            TrackerOptions::try_parse_from(base.into_iter().chain(args.iter().copied())).is_err()
+            TrackerOptions::try_parse_from(["tracker"].into_iter().chain(args.iter().copied()))
+                .is_err(),
+            "{args:?}"
         );
     }
-    let options =
-        TrackerOptions::try_parse_from(base.into_iter().chain(["--scripted", "--fast-forward"]))?;
-    let app = application::declare()?;
-    crate::execution::run(
-        options.runner,
-        &app,
-        scripted::select(&app)?,
-        options.check_replay,
-    )
+    for args in [
+        &["--synthetic"][..],
+        &["--delay-ms", "10"],
+        &["--cpu"],
+        &["--timeout", "1s"],
+        &["--reaction-graph"],
+    ] {
+        assert!(TrackerOptions::try_parse_from(
+            ["tracker", "--replay", "file"]
+                .into_iter()
+                .chain(args.iter().copied())
+        )
+        .is_err());
+    }
+    Ok(())
 }
 
 #[test]
 fn script_degrades_before_reply_then_recovers_and_confirms_absence() -> Result<()> {
     let app = application::declare()?;
-    let compiled = scripted::select(&app)?
+    let compiled = scripted::select(&app, &crate::scenario::ScenarioConfig::scripted())?
         .record(replay::capture(&app.streams))
         .compile()?;
     let run = Runner::logical().run_compiled(compiled)?;
@@ -90,16 +96,24 @@ fn script_degrades_before_reply_then_recovers_and_confirms_absence() -> Result<(
         .iter()
         .any(|d| d.class == ObjectClass::Person));
     // Frame 1 arrives at zero. The script resumes between two camera ticks.
-    let latest = recovered.at.as_nanos() / u128::from(FRAME_PERIOD_NS) + 1;
+    let latest = recovered.at.as_nanos() / crate::synthetic::FRAME_PERIOD.as_nanos() + 1;
     assert_eq!(u128::from(recovered.status.submitted), latest);
     let trace = run.into_recording()?;
-    let recovery = crate::verification::recovery(trace.events(&app.streams.status)?).unwrap();
-    let ms = |time| Tag::new(Duration::from_millis(time), 0);
-    assert_eq!(recovery.degraded, (ms(840), 23));
-    assert_eq!(recovery.fresh, (ms(1250), 38));
-    assert_eq!(recovery.tracking, ms(1650));
-    let quit = trace.events(&app.streams.command)?.last().unwrap();
-    assert_eq!((quit.tag, quit.value), (ms(3700), Command::Quit));
+    // Replay the real camera and Script deliveries in memory before any serialization.
+    let streams = &app.streams;
+    let deployment = replay::select(&app, &crate::ScenarioConfig::scripted(), &trace)?
+        .record(replay::capture(streams));
+    let actual = Runner::logical()
+        .run_compiled(deployment.compile()?)?
+        .into_recording()?;
+    trace
+        .compare(&actual)
+        .stream(&streams.command)?
+        .stream(&streams.frame)?
+        .stream(&streams.request)?
+        .stream(&streams.status)?
+        .termination()
+        .verify()?;
     Ok(())
 }
 
@@ -285,5 +299,85 @@ fn logical_recording_rejects_the_interactive_keyboard_before_startup() -> Result
         .compile()
         .unwrap_err();
     assert!(error.to_string().contains("physical actions"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn restored_settings_drive_processing() -> Result<()> {
+    use crate::scenario::ScenarioConfig;
+    use boomerang::{replay::Mcap, RecordingBundle};
+    let app = application::declare()?;
+    let mut config = ScenarioConfig::scripted();
+    config.initial_mode = Tracking;
+    assert!(scripted::select(&app, &config).is_err());
+    config.initial_mode = Idle;
+    config.freshness_budget = Duration::from_millis(190);
+    config.initial_delay = Some(Duration::from_millis(125));
+    config.simulated_delay = Duration::from_millis(350);
+    let compiled = scripted::select(&app, &config)?
+        .record(replay::capture(&app.streams))
+        .compile()?;
+    let original = Runner::logical().run_compiled(compiled)?.into_recording()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("settings.mcap");
+    let bundle = RecordingBundle::new(config, original)
+        .with_source(application::TOPOLOGY, Some("abc123".into()));
+    Mcap::write(&path, &bundle)?;
+    let fresh = application::declare()?;
+    let loaded = Mcap::open(&path)?.load::<ScenarioConfig>(fresh.topology())?;
+    assert_eq!(loaded.provenance(), bundle.provenance());
+    assert_ne!(loaded.configuration(), &ScenarioConfig::scripted());
+    assert_eq!(loaded.configuration(), &config);
+    let compiled = replay::select(&fresh, loaded.configuration(), loaded.history())?
+        .record(replay::capture(&fresh.streams))
+        .compile()?;
+    let run = Runner::logical().run_compiled(compiled)?;
+    assert!(run.state::<scripted::Script>("commands").is_none());
+    assert!(run
+        .state::<crate::components::camera::SyntheticCamera>("camera")
+        .is_none());
+    let events = &run.state::<History>("display").unwrap().0;
+    assert_eq!(Some(events[0].settings.delay), config.initial_delay);
+    assert!(events
+        .iter()
+        .any(|event| event.settings.delay == config.simulated_delay));
+    let first = events
+        .iter()
+        .find_map(|update| update.status.observation.as_ref())
+        .unwrap();
+    assert!(!first.stale);
+    assert!(first.latency > ScenarioConfig::scripted().freshness_budget);
+
+    Ok(())
+}
+
+#[test]
+fn playback_without_references_preserves_immediate_lineage() -> Result<()> {
+    let app = application::declare()?;
+    let config = crate::scenario::ScenarioConfig::scripted();
+    let deployment = scripted::select(&app, &config)?.record(
+        boomerang::Recording::persistent()
+            .capture(&app.streams.command)
+            .capture(&app.streams.frame)
+            .finish(),
+    );
+    let history = Runner::logical()
+        .run_compiled(deployment.compile()?)?
+        .into_recording()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("inputs.mcap");
+    boomerang::replay::Mcap::write(&path, &boomerang::RecordingBundle::new(config, history))?;
+    let child = dir.path().join("child.mcap");
+    let grandchild = dir.path().join("grandchild.mcap");
+    crate::execution::replay_file(&path, Some(&child))?;
+    crate::execution::replay_file(&child, Some(&grandchild))?;
+    for (source, output) in [(&path, &child), (&child, &grandchild)] {
+        let bundle = boomerang::replay::Mcap::open(output)?
+            .load::<crate::scenario::ScenarioConfig>(app.topology())?;
+        assert_eq!(
+            bundle.parent_digest(),
+            Some(*blake3::hash(&std::fs::read(source)?).as_bytes())
+        );
+    }
     Ok(())
 }

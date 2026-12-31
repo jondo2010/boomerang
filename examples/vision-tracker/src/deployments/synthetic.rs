@@ -1,10 +1,10 @@
 //! Interactive simulation with a physical keyboard and detector worker.
+use crate::scenario::ScenarioConfig;
 use crate::{
     application::Application,
     components::{
         camera::SyntheticCamera,
         commands::Keyboard,
-        controls::Delay,
         display::Terminal,
         inference::{Synthetic, SyntheticDetector},
         tracker::Clock,
@@ -16,7 +16,7 @@ use std::time::Instant;
 
 pub fn select(app: &Application, delay_ms: Option<u64>) -> Result<Deployment<'_>> {
     let clock = Clock(Some(Instant::now()));
-    app.deployment(clock, Delay::interactive(delay_ms))?
+    app.deployment(clock, ScenarioConfig::interactive(delay_ms))?
         .bind::<Keyboard>(&app.commands, true)?
         .bind::<SyntheticCamera>(&app.camera, clock)?
         .bind::<SyntheticDetector>(&app.inference, Synthetic)?

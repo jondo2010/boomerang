@@ -1,10 +1,11 @@
 //! The fixed processing subsystem shared by all deployments.
 use super::{
-    controls::{Controls, Delay},
+    controls::Controls,
     display::Visualization,
     tracker::{Clock, Tracker},
 };
 use crate::interfaces::VisionPorts;
+use crate::scenario::ScenarioConfig;
 use boomerang::prelude::*;
 
 #[derive(Resources)]
@@ -19,12 +20,12 @@ pub struct VisionTracker;
 impl Reactor for VisionTracker {
     type Interface = VisionPorts;
     type Resources = VisionChildren;
-    type Config = (Clock, Delay);
+    type Config = (Clock, ScenarioConfig);
 
-    fn configure((clock, delay): &Self::Config) -> Result<VisionChildren, Error> {
+    fn configure((clock, config): &Self::Config) -> Result<VisionChildren, Error> {
         Ok(VisionChildren {
-            controls: Child::new(*delay)?,
-            tracker: Child::new(*clock)?,
+            controls: Child::new(*config)?,
+            tracker: Child::new((*clock, *config))?,
             display: Child::new(())?,
         })
     }
@@ -49,7 +50,7 @@ impl Reactor for VisionTracker {
 #[reactions]
 impl VisionTracker {
     #[init]
-    fn new(_: (Clock, Delay)) -> Self {
+    fn new(_: (Clock, ScenarioConfig)) -> Self {
         Self
     }
 }

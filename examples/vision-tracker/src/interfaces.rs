@@ -15,6 +15,7 @@ pub struct CameraPorts {
 }
 
 #[derive(Default, Interface)]
+#[interface(contract = "vision-tracker.vision", contract_version = 1)]
 pub struct VisionPorts {
     pub command: Input<Command>,
     pub frame: Input<Frame>,

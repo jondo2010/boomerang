@@ -1,0 +1,433 @@
+//! Sequential validation of the uncompressed v1 writer profile.
+use crate::{format, Mcap};
+use anyhow::{bail, ensure, Context, Result};
+use boomerang_replay::{
+    evidence::{
+        Completion, Encoded, Event, FinalEvidence, Import, Manifest, Scan, ScenarioCompletion,
+    },
+    Declarations, RecordingBundle,
+};
+use boomerang_runtime::time::Tag;
+use facet::Facet;
+use mcap::records::op;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs::File,
+    io::{BufReader, Read},
+    path::Path,
+    time::Duration,
+};
+
+/// An open file. Only a successful load establishes complete recording evidence.
+pub struct Reader(BufReader<File>);
+
+impl Mcap {
+    /// Open a recording for sequential validation.
+    pub fn open(path: impl AsRef<Path>) -> Result<Reader> {
+        Ok(Reader(BufReader::new(File::open(path)?)))
+    }
+}
+
+/// Allow one 64 MiB canonical payload plus chunk overhead.
+const LIMIT: usize = 128 * 1024 * 1024;
+
+/// Borrow a field only after checking the enclosing record.
+fn take<'a>(bytes: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
+    let (field, rest) = bytes.split_at_checked(n).context("truncated MCAP field")?;
+    *bytes = rest;
+    Ok(field)
+}
+
+fn fixed<const N: usize>(bytes: &mut &[u8]) -> Result<[u8; N]> {
+    Ok(take(bytes, N)?.try_into()?)
+}
+
+fn field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let n = u32::from_le_bytes(fixed(bytes)?);
+    take(bytes, n.try_into()?)
+}
+
+fn long_field<'a>(bytes: &mut &'a [u8]) -> Result<&'a [u8]> {
+    let n = u64::from_le_bytes(fixed(bytes)?);
+    take(bytes, n.try_into()?)
+}
+
+fn attachment_name(mut body: &[u8]) -> Result<&str> {
+    let _times = fixed::<16>(&mut body)?;
+    Ok(std::str::from_utf8(field(&mut body)?)?)
+}
+
+fn attachment<'a>(mut body: &'a [u8], name: &str) -> Result<&'a [u8]> {
+    let raw = body;
+    ensure!(
+        fixed::<16>(&mut body)? == [0; 16]
+            && field(&mut body)? == name.as_bytes()
+            && field(&mut body)? == format::MEDIA.as_bytes(),
+        "incompatible evidence attachment, expected {name}"
+    );
+    let mut data = long_field(&mut body)?;
+    let crc = u32::from_le_bytes(fixed(&mut body)?);
+    ensure!(
+        body.is_empty() && crc == crc32fast::hash(&raw[..raw.len() - 4]),
+        "corrupt attachment CRC"
+    );
+    let digest = fixed::<32>(&mut data)?;
+    ensure!(
+        digest == format::digest(name, data),
+        "corrupt {name} digest"
+    );
+    Ok(data)
+}
+
+/// Data section declarations and content hashes for checking summary copies.
+#[derive(Default)]
+struct Catalog {
+    schemas: BTreeMap<u16, blake3::Hash>,
+    channels: BTreeMap<u16, usize>,
+    copies: BTreeMap<(u8, u16), blake3::Hash>,
+    selected: BTreeSet<usize>,
+}
+
+impl Catalog {
+    /// Check a declaration or pass one validated envelope to the evidence consumer.
+    fn record(
+        &mut self,
+        opcode: u8,
+        mut body: &[u8],
+        manifest: &Manifest,
+        push: &mut impl FnMut(Event<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let raw = body;
+        let id = u16::from_le_bytes(fixed(&mut body)?);
+        if opcode == op::MESSAGE {
+            let index = *self.channels.get(&id).context("unknown MCAP channel")?;
+            let point = manifest.streams[index].point()?;
+            let _sequence = fixed::<4>(&mut body)?;
+            let log = u64::from_le_bytes(fixed(&mut body)?);
+            let publish = u64::from_le_bytes(fixed(&mut body)?);
+            ensure!(
+                fixed::<1>(&mut body)? == [1],
+                "incompatible envelope version"
+            );
+            let offset = u64::try_from(u128::from_le_bytes(fixed(&mut body)?))?;
+            ensure!(
+                manifest.epoch.checked_add(offset) == Some(log) && publish == log,
+                "corrupt event timestamp"
+            );
+            let tag = Tag::new(
+                Duration::from_nanos(offset),
+                u64::from_le_bytes(fixed(&mut body)?),
+            );
+            let ordinal = u64::from_le_bytes(fixed(&mut body)?);
+            return push(Event {
+                point: &point,
+                tag,
+                ordinal,
+                payload: body,
+            });
+        }
+        ensure!(
+            self.copies
+                .insert((opcode, id), blake3::hash(raw))
+                .is_none(),
+            "duplicate MCAP declaration"
+        );
+        match opcode {
+            op::SCHEMA => {
+                ensure!(
+                    id != 0
+                        && self.schemas.len() < manifest.streams.len()
+                        && field(&mut body)? == format::MESSAGE.as_bytes()
+                        && field(&mut body)? == format::SCHEMA.as_bytes(),
+                    "incompatible MCAP schema"
+                );
+                self.schemas.insert(id, blake3::hash(field(&mut body)?));
+            }
+            op::CHANNEL => {
+                let schema = u16::from_le_bytes(fixed(&mut body)?);
+                let path = field(&mut body)?;
+                ensure!(
+                    field(&mut body)? == format::MESSAGE.as_bytes(),
+                    "incompatible message encoding"
+                );
+                let mut fields = field(&mut body)?;
+                let mut metadata = BTreeMap::new();
+                while !fields.is_empty() {
+                    ensure!(
+                        metadata.len() < 8
+                            && metadata
+                                .insert(
+                                    std::str::from_utf8(field(&mut fields)?)?.to_owned(),
+                                    std::str::from_utf8(field(&mut fields)?)?.to_owned()
+                                )
+                                .is_none(),
+                        "corrupt channel metadata"
+                    );
+                }
+                let index = manifest
+                    .streams
+                    .iter()
+                    .position(|s| s.path.as_bytes() == path && format::metadata(s) == metadata)
+                    .context("incompatible MCAP channel")?;
+                ensure!(self.selected.insert(index), "duplicate stream declaration");
+                let expected = format::schema(&manifest.streams[index].schema)?;
+                ensure!(
+                    self.schemas.get(&schema) == Some(&blake3::hash(&expected)),
+                    "incompatible payload schema"
+                );
+                self.channels.insert(id, index);
+            }
+            _ => bail!("unexpected MCAP data record"),
+        }
+        ensure!(body.is_empty(), "trailing MCAP declaration bytes");
+        Ok(())
+    }
+
+    /// Check the chunk before dispatching its records.
+    fn chunk(
+        &mut self,
+        mut body: &[u8],
+        manifest: &Manifest,
+        push: &mut impl FnMut(Event<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let _times = fixed::<16>(&mut body)?;
+        let size = u64::from_le_bytes(fixed(&mut body)?);
+        let crc = u32::from_le_bytes(fixed(&mut body)?);
+        ensure!(
+            field(&mut body)?.is_empty(),
+            "unsupported chunk compression"
+        );
+        let mut data = long_field(&mut body)?;
+        ensure!(
+            body.is_empty() && usize::try_from(size)? == data.len() && crc32fast::hash(data) == crc,
+            "corrupt chunk"
+        );
+        while !data.is_empty() {
+            let [op] = fixed(&mut data)?;
+            self.record(op, long_field(&mut data)?, manifest, push)?;
+        }
+        Ok(())
+    }
+}
+
+/// Track physical offsets and CRCs independently of optional message indexes.
+struct Section {
+    offset: u64,
+    crc: crc32fast::Hasher,
+    body: Vec<u8>,
+}
+
+impl Section {
+    fn next(&mut self, reader: &mut impl Read) -> Result<u8> {
+        let mut header = [0; 9];
+        reader.read_exact(&mut header)?;
+        let opcode = header[0];
+        let len = usize::try_from(u64::from_le_bytes(header[1..].try_into()?))?;
+        ensure!(len <= LIMIT, "MCAP record exceeds 128 MiB");
+        self.body.resize(len, 0);
+        reader.read_exact(&mut self.body)?;
+        self.offset = self
+            .offset
+            .checked_add(u64::try_from(len + 9)?)
+            .context("file offset overflow")?;
+        match opcode {
+            op::DATA_END => {
+                ensure!(
+                    len == 4 && self.body == self.crc.clone().finalize().to_le_bytes(),
+                    "corrupt data section CRC"
+                );
+                self.crc.reset();
+            }
+            op::FOOTER => {
+                ensure!(len == 20, "invalid footer length");
+                self.crc.update(&header);
+                self.crc.update(&self.body[..16]);
+                ensure!(
+                    self.body[16..] == self.crc.clone().finalize().to_le_bytes(),
+                    "corrupt summary CRC"
+                );
+            }
+            _ => {
+                self.crc.update(&header);
+                self.crc.update(&self.body);
+            }
+        }
+        Ok(opcode)
+    }
+}
+
+/// Hash only bytes consumed by the validator.
+struct DigestReader {
+    input: BufReader<File>,
+    hash: blake3::Hasher,
+}
+
+impl Read for DigestReader {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let count = self.input.read(buf)?;
+        self.hash.update(&buf[..count]);
+        Ok(count)
+    }
+}
+
+impl Reader {
+    /// Validate the container and import its complete histories under the current declaration.
+    pub fn load<C: Facet<'static>>(
+        mut self,
+        app: &impl Declarations,
+    ) -> Result<RecordingBundle<C>> {
+        Self::import(&mut self.0, app).context("invalid MCAP recording evidence")
+    }
+
+    /// Load evidence and return the BLAKE3 digest of the entire validated file.
+    pub fn load_with_digest<C: Facet<'static>>(
+        self,
+        app: &impl Declarations,
+    ) -> Result<(RecordingBundle<C>, [u8; 32])> {
+        self.with_digest(|file| Self::import(file, app))
+    }
+
+    /// Collect encoded evidence and the digest of the same validated bytes.
+    pub(crate) fn scan(self, retain: &[usize]) -> Result<(Encoded, [u8; 32])> {
+        self.with_digest(|file| {
+            Self::validate(
+                file,
+                |manifest| Scan::new(manifest, retain),
+                Scan::push,
+                Scan::finish_evidence,
+            )
+        })
+    }
+
+    /// Hash the entire file while the validator consumes it through EOF.
+    fn with_digest<T>(
+        self,
+        validate: impl FnOnce(&mut DigestReader) -> Result<T>,
+    ) -> Result<(T, [u8; 32])> {
+        let mut file = DigestReader {
+            input: self.0,
+            hash: blake3::Hasher::new(),
+        };
+        let evidence = validate(&mut file).context("invalid MCAP recording evidence")?;
+        Ok((evidence, *file.hash.finalize().as_bytes()))
+    }
+
+    /// Restore typed histories and retain optional lineage.
+    fn import<C: Facet<'static>>(
+        file: &mut impl Read,
+        app: &impl Declarations,
+    ) -> Result<RecordingBundle<C>> {
+        Self::validate(
+            file,
+            |manifest| Import::<C>::new(app, manifest),
+            Import::push,
+            Import::finish_evidence,
+        )
+    }
+
+    /// Share container checks across typed and encoded consumers.
+    fn validate<S, T>(
+        file: &mut impl Read,
+        start: impl FnOnce(&Manifest) -> Result<S>,
+        push: impl Fn(&mut S, Event<'_>) -> Result<()>,
+        finish: impl FnOnce(S, FinalEvidence, Option<[u8; 32]>) -> Result<T>,
+    ) -> Result<T> {
+        let mut magic = [0; 8];
+        file.read_exact(&mut magic)?;
+        ensure!(magic == mcap::MAGIC, "invalid MCAP magic");
+        let mut section = Section {
+            offset: 8,
+            crc: crc32fast::Hasher::new(),
+            body: Vec::new(),
+        };
+        section.crc.update(&magic);
+        ensure!(section.next(file)? == op::HEADER, "missing MCAP header");
+        let mut header = section.body.as_slice();
+        ensure!(field(&mut header)?.is_empty(), "unsupported MCAP profile");
+        let _library = std::str::from_utf8(field(&mut header)?)?;
+        ensure!(
+            header.is_empty() && section.next(file)? == op::ATTACHMENT,
+            "missing manifest"
+        );
+        let manifest = Manifest::decode(attachment(&section.body, format::MANIFEST)?)?;
+        // Channel schemas pass through format::schema. Configuration has no MCAP channel.
+        serde_json::from_slice::<serde_json::Value>(&manifest.schema.description)
+            .context("invalid configuration schema JSON")?;
+        let mut state = start(&manifest)?;
+        let mut emit = |event: Event<'_>| push(&mut state, event);
+        let mut catalog = Catalog::default();
+        let mut opcode = section.next(file)?;
+        let mut parent = None;
+        if opcode == op::ATTACHMENT && attachment_name(&section.body)? == format::PARENT {
+            let bytes = attachment(&section.body, format::PARENT)?;
+            parent = Some(bytes.try_into().context("invalid parent digest length")?);
+            opcode = section.next(file)?;
+        }
+        let completion = loop {
+            let body = &section.body;
+            match opcode {
+                op::ATTACHMENT => {
+                    let name = attachment_name(body)?;
+                    break match name {
+                        format::COMPLETION => {
+                            FinalEvidence::Execution(Completion::decode(attachment(body, name)?)?)
+                        }
+                        format::SCENARIO => FinalEvidence::Scenario(ScenarioCompletion::decode(
+                            attachment(body, name)?,
+                        )?),
+                        _ => bail!("unexpected completion attachment"),
+                    };
+                }
+                op::DATA_END => bail!("incomplete recording: missing completion"),
+                op::CHUNK => catalog.chunk(body, &manifest, &mut emit)?,
+                op::MESSAGE_INDEX => (),
+                _ => catalog.record(opcode, body, &manifest, &mut emit)?,
+            }
+            opcode = section.next(file)?;
+        };
+        ensure!(
+            section.next(file)? == op::DATA_END,
+            "completion must end the data section"
+        );
+        ensure!(
+            catalog.channels.len() == manifest.streams.len(),
+            "missing MCAP channel"
+        );
+        let summary = section.offset;
+        let mut offsets = None;
+        loop {
+            let position = section.offset;
+            let opcode = section.next(file)?;
+            let mut body = section.body.as_slice();
+            match opcode {
+                op::SCHEMA | op::CHANNEL => {
+                    let digest = blake3::hash(body);
+                    let id = u16::from_le_bytes(fixed(&mut body)?);
+                    ensure!(
+                        catalog.copies.remove(&(opcode, id)) == Some(digest),
+                        "inconsistent summary declaration"
+                    );
+                }
+                op::SUMMARY_OFFSET => {
+                    offsets.get_or_insert(position);
+                }
+                op::CHUNK_INDEX | op::STATISTICS | op::ATTACHMENT_INDEX => (),
+                op::FOOTER => {
+                    ensure!(
+                        u64::from_le_bytes(fixed(&mut body)?) == summary
+                            && u64::from_le_bytes(fixed(&mut body)?) == offsets.unwrap_or(0),
+                        "invalid summary offsets"
+                    );
+                    break;
+                }
+                _ => bail!("unexpected summary record"),
+            }
+        }
+        file.read_exact(&mut magic)?;
+        ensure!(
+            magic == mcap::MAGIC && file.read(&mut [0])? == 0,
+            "invalid MCAP end magic or trailing bytes"
+        );
+        finish(state, completion, parent)
+    }
+}

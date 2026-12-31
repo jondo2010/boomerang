@@ -23,7 +23,23 @@ pub(super) struct Selection<'a> {
     guard: Option<crate::Tag>,
 }
 
+#[cfg(feature = "persistence")]
+impl boomerang_replay::Declarations for DeferredApplication {
+    fn declarations(&self) -> boomerang_replay::DeclarationView<'_> {
+        self.streams.declarations()
+    }
+}
+
 impl DeferredBuilder {
+    /// Retain typed persistence only when the payload opts in.
+    fn observation<T: PortPayload>(&self, point: ObservationPoint) -> Result<Stream<T>> {
+        #[cfg(feature = "persistence")]
+        if let Some(codec) = T::persistence() {
+            return self.streams.declare(point, T::KEY.as_str(), codec);
+        }
+        Ok(self.streams.stream(point))
+    }
+
     /// Select accepted deliveries after the incoming connection delay.
     pub fn record_delivery<T: PortPayload + Clone + Send + Sync>(
         &self,
@@ -37,9 +53,7 @@ impl DeferredBuilder {
                 builder.connect(&output, &destination)
             }
         });
-        Ok(self
-            .streams
-            .stream(ObservationPoint::Delivery(port.id().clone())))
+        self.observation(ObservationPoint::Delivery(port.id().clone()))
     }
 
     /// Select accepted output publications before downstream propagation.
@@ -48,9 +62,7 @@ impl DeferredBuilder {
         port: &TopologyOutput<T>,
     ) -> Result<Stream<T>> {
         self.draft.output(port)?;
-        Ok(self
-            .streams
-            .stream(ObservationPoint::Publication(port.id().clone())))
+        self.observation(ObservationPoint::Publication(port.id().clone()))
     }
 
     /// Select a nested public output. Compilation checks the path and payload after expansion.
@@ -60,7 +72,7 @@ impl DeferredBuilder {
         name: &str,
     ) -> Result<Stream<T>> {
         let id = ReactorDeclaration::port_id(path, name)?;
-        Ok(self.streams.stream(ObservationPoint::Publication(id)))
+        self.observation(ObservationPoint::Publication(id))
     }
 }
 
@@ -81,9 +93,11 @@ impl<'a> Deployment<'a> {
         Ok(self)
     }
 
-    /// Bound strict verification without converting the limit into an application stop.
+    /// Guard replay at the scenario horizon or the recorded application shutdown.
     pub fn guard_termination(mut self, reference: &Recording) -> Result<Self> {
-        let boundary = reference.requested_boundary()?;
+        let boundary = reference
+            .scenario_horizon()
+            .map_or_else(|| reference.requested_boundary(), Ok)?;
         ensure!(
             self.recording.guard.replace(boundary).is_none(),
             "duplicate verification limit"

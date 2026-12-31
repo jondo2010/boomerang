@@ -17,18 +17,37 @@ use tinymap::TinyMap;
 
 tinymap::key_type!(StreamIndex);
 
+#[cfg(feature = "persistence")]
+mod declaration;
+#[cfg(feature = "persistence")]
+pub use capture::PersistentCapture;
+#[cfg(feature = "persistence")]
+pub use declaration::{Binding, DeclarationView, Declarations, PayloadCodec, PersistentPayload};
+#[cfg(feature = "persistence")]
+mod bundle;
+#[cfg(feature = "persistence")]
+pub use bundle::{Provenance, RecordingBundle};
 mod capture;
 mod comparison;
+#[cfg(feature = "persistence")]
+pub mod evidence;
 mod playback;
 mod policy;
+#[cfg(feature = "persistence")]
+mod scenario;
 pub use capture::{Capture, Recorder, Resolved};
 pub use comparison::Comparison;
 pub use playback::Playback;
 pub use policy::validate_schedule;
+#[cfg(feature = "persistence")]
+pub use scenario::Scenario;
 
 /// Identity shared by selectors from one application declaration.
 #[derive(Default)]
-pub struct Streams(Arc<()>);
+pub struct Streams(
+    Arc<()>,
+    #[cfg(feature = "persistence")] declaration::Registry,
+);
 
 impl Streams {
     /// Issue a typed selector after the authoring layer checks its port handle.
@@ -37,6 +56,8 @@ impl Streams {
             owner: self.0.clone(),
             point,
             payload: PhantomData,
+            #[cfg(feature = "persistence")]
+            binding: None,
         }
     }
 }
@@ -54,6 +75,9 @@ pub struct RecordedEvent<T> {
 pub struct Stream<T> {
     /// Declaration identity prevents reads through handles from unrelated applications.
     owner: Arc<()>,
+    /// Optional declaration binding for persistent selection.
+    #[cfg(feature = "persistence")]
+    binding: Option<Binding>,
     /// Delivery or publication selected during assembly.
     point: ObservationPoint,
     /// The concrete payload retained in this stream.
@@ -62,6 +86,12 @@ pub struct Stream<T> {
 
 /// Erase one stream, keeping its individual occurrences in typed storage.
 trait History: Send + Sync {
+    /// Visit occurrences in capture order without copying the history.
+    #[cfg(feature = "persistence")]
+    fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()>;
+    /// Last accepted tag for strict input ordering and coverage checks.
+    #[cfg(feature = "persistence")]
+    fn last_tag(&self) -> Option<Tag>;
     /// Borrow the typed event vector for the public read API.
     fn events(&self) -> &dyn Any;
     /// Retain the accepted payload while the scheduler still owns it.
@@ -71,6 +101,14 @@ trait History: Send + Sync {
 }
 
 impl<T: Clone + 'static + Send + Sync> History for Arc<Vec<RecordedEvent<T>>> {
+    #[cfg(feature = "persistence")]
+    fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()> {
+        self.iter().try_for_each(|e| f(e.tag, &e.value))
+    }
+    #[cfg(feature = "persistence")]
+    fn last_tag(&self) -> Option<Tag> {
+        self.last().map(|event| event.tag)
+    }
     fn events(&self) -> &dyn Any {
         self
     }
@@ -95,18 +133,44 @@ impl<T: Clone + 'static + Send + Sync> History for Arc<Vec<RecordedEvent<T>>> {
     }
 }
 
+/// Authored coverage and execution termination are mutually exclusive.
+#[derive(Clone, Copy)]
+enum End {
+    /// Effective terminal state, boundary and verification cutoff flag.
+    Execution(Terminal, Tag, bool),
+    /// Exclusive coverage of authored inputs.
+    #[cfg(feature = "persistence")]
+    Scenario(Tag),
+}
+
+impl End {
+    /// Last evidence boundary, even for an aborted or guarded execution.
+    fn boundary(self) -> Tag {
+        match self {
+            Self::Execution(_, tag, _) => tag,
+            #[cfg(feature = "persistence")]
+            Self::Scenario(tag) => tag,
+        }
+    }
+}
+
 /// Captures all selected streams from startup until a common completion boundary.
 /// Payloads must clone into independent snapshots or immutable shared values.
 #[derive(Default)]
 pub struct Recording {
+    /// Retain the declaration even for an empty selection.
+    owner: Arc<()>,
     /// Stable lookup for point selectors.
     index: BTreeMap<ObservationPoint, StreamIndex>,
     /// Origin and typed storage in activation order.
     streams: TinyMap<StreamIndex, (Arc<()>, Box<dyn History>)>,
+    /// Persistent selections retain codecs through sealing.
+    #[cfg(feature = "persistence")]
+    bindings: Option<tinymap::TinySecondaryMap<StreamIndex, Binding>>,
     /// Logical stop requests in acceptance order.
     requests: Vec<(Tag, StopRequest)>,
     /// Shared end evidence. Capture starts at zero and fails the run on any lost occurrence.
-    end: Option<(Terminal, Tag, bool)>,
+    end: Option<End>,
 }
 
 impl Recording {
@@ -115,7 +179,17 @@ impl Recording {
         Capture::default()
     }
 
-    /// Read the accepted values of a selected stream after execution.
+    /// Check selection membership under the original or restored declaration.
+    pub fn contains<T: 'static>(&self, stream: &Stream<T>) -> Result<bool> {
+        ensure!(Arc::ptr_eq(&self.owner, &stream.owner), "foreign stream");
+        if !self.index.contains_key(&stream.point) {
+            return Ok(false);
+        }
+        self.events(stream)?;
+        Ok(true)
+    }
+
+    /// Read the accepted values of a selected stream after sealing.
     pub fn events<T: 'static>(&self, stream: &Stream<T>) -> Result<&[RecordedEvent<T>]> {
         self.end.context("recording is incomplete")?;
         let i = *self
@@ -131,11 +205,35 @@ impl Recording {
             .as_slice())
     }
 
+    /// Return the exclusive input horizon only for authored scenarios.
+    pub fn scenario_horizon(&self) -> Option<Tag> {
+        match self.end {
+            #[cfg(feature = "persistence")]
+            Some(End::Scenario(tag)) => Some(tag),
+            _ => None,
+        }
+    }
+
+    /// Extract actual shutdown evidence for execution-only consumers.
+    fn execution(&self) -> Option<(Terminal, Tag, bool)> {
+        match self.end {
+            Some(End::Execution(terminal, tag, guarded)) => Some((terminal, tag, guarded)),
+            _ => None,
+        }
+    }
+
     /// A verification cutoff never supplies complete source evidence.
     pub fn complete_boundary(&self) -> Result<Tag> {
-        let (terminal, boundary, guarded) = self.end.context("incomplete recording")?;
+        if let Some(horizon) = self.scenario_horizon() {
+            return Ok(horizon);
+        }
+        let (terminal, boundary, guarded) = self.execution().context("incomplete recording")?;
         ensure!(
-            !guarded && matches!(terminal, Terminal::Graceful | Terminal::Idle),
+            !guarded,
+            "verification limit reached at {boundary} without application shutdown"
+        );
+        ensure!(
+            matches!(terminal, Terminal::Graceful | Terminal::Idle),
             "incomplete recording at {boundary}"
         );
         Ok(boundary)
@@ -145,7 +243,8 @@ impl Recording {
     pub fn requested_boundary(&self) -> Result<Tag> {
         let boundary = self.complete_boundary()?;
         ensure!(
-            matches!(self.end, Some((Terminal::Graceful, _, _))) && !self.requests.is_empty(),
+            matches!(self.execution(), Some((Terminal::Graceful, _, _)))
+                && !self.requests.is_empty(),
             "missing application shutdown"
         );
         Ok(boundary)

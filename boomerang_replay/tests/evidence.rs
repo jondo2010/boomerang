@@ -132,3 +132,181 @@ fn completion_cannot_exceed_the_verification_limit() -> Result<()> {
     assert!(recorder.seal().is_err());
     Ok(())
 }
+
+#[cfg(feature = "persistence")]
+#[test]
+fn import_under_fresh_owner() -> Result<()> {
+    use boomerang_replay::{
+        evidence::{Completion, Event, Import, Manifest},
+        PayloadCodec, RecordingBundle,
+    };
+    let declare = || -> Result<_> {
+        let mut owner = Streams::default();
+        owner.root("sensor", ("tests.sensor", 1));
+        let stream = |name| {
+            owner.declare::<u32>(
+                ObservationPoint::Publication(PortId::new(name)?),
+                "boomerang/u32/v1",
+                PayloadCodec::of::<u32>(),
+            )
+        };
+        let streams = [
+            stream("sensor/value")?,
+            stream("sensor/silent")?,
+            stream("sensor/optional")?,
+        ];
+        Ok((owner, streams))
+    };
+    let (owner, [foreign, empty, _]) = declare()?;
+    let port = PortIndex::new(0);
+    let mut recorder = Recording::persistent()
+        .capture(&foreign)
+        .capture(&empty)
+        .finish()
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(
+            &[
+                (foreign.point().port().clone(), port),
+                (empty.point().port().clone(), PortIndex::new(1)),
+            ]
+            .into(),
+        )?;
+    for value in [1u32, 2] {
+        recorder.capture_port(port, Tag::ZERO, &value)?;
+    }
+    let later = Tag::new(Default::default(), 1);
+    for tag in [Tag::ZERO, later] {
+        recorder.accepted_stop(
+            tag,
+            StopRequest::Graceful {
+                delay: Default::default(),
+            },
+        );
+    }
+    recorder.end(Terminal::Graceful, Some(later));
+    let bundle = RecordingBundle::new(42u32, recorder.seal()?);
+    let reference = bundle.history();
+    let export = bundle.export()?;
+    let manifest = Manifest::decode(&export.manifest().encode()?)?;
+    let mut events = vec![];
+    let end = export.write(|e| {
+        events.push((e.tag, e.ordinal, e.payload.to_vec()));
+        Ok(())
+    })?;
+    let mut completion = Completion::decode(&end.encode()?)?;
+    let (fresh, [selected, silent, optional]) = declare()?;
+    let restore = |end: &Completion, reverse: bool| {
+        let mut import = Import::<u32>::new(&fresh, &manifest)?;
+        for (i, (tag, ordinal, bytes)) in events.iter().enumerate() {
+            import.push(Event {
+                point: selected.point(),
+                tag: *tag,
+                ordinal: *ordinal,
+                payload: if reverse { &events[1 - i].2 } else { bytes },
+            })?;
+        }
+        import.finish(end)
+    };
+    let restored = restore(&completion, false)?;
+    assert_eq!(*restored.configuration(), 42);
+    let loaded = restored.history();
+    assert!(loaded.contains(&silent)?);
+    assert!(!loaded.contains(&optional)?);
+    assert!(loaded.events(&silent)?.is_empty());
+    assert!(loaded.events(&foreign).is_err());
+    assert!(loaded.contains(&foreign).is_err());
+    assert_eq!(loaded.events(&selected)?, reference.events(&foreign)?);
+    assert_eq!(loaded.complete_boundary()?, reference.complete_boundary()?);
+    reference.compare(loaded).termination().verify()?;
+    completion.requests.reverse();
+    assert!(restore(&completion, false).is_err());
+    completion.requests.reverse();
+    assert!(restore(&completion, true).is_err());
+    completion.streams[0].horizon = Tag::ZERO.into();
+    assert!(restore(&completion, false).is_err());
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn authored_inputs_preserve_delivery_tags_and_silence() -> Result<()> {
+    use boomerang_replay::PayloadCodec;
+    let mut owner = Streams::default();
+    owner.root("sensor", ("tests.sensor", 1));
+    let declare =
+        |point| owner.declare::<u32>(point, "boomerang/u32/v1", PayloadCodec::of::<u32>());
+    let input = |path| declare(ObservationPoint::Delivery(PortId::new(path)?));
+    let frame = input("sensor/frame")?;
+    let command = input("sensor/command")?;
+    let silent = input("sensor/silent")?;
+    let missing = input("sensor/missing")?;
+    let output = declare(ObservationPoint::Publication(PortId::new("sensor/result")?))?;
+    let later = Tag::new(Default::default(), 1);
+    let horizon = Tag::new(Default::default(), 2);
+    let select = || Recording::persistent().capture(&frame);
+    let mut scenario = select()
+        .capture(&command)
+        .capture(&silent)
+        .scenario(&owner)?;
+    scenario.deliver(&frame, Tag::ZERO, 1)?;
+    scenario.deliver(&frame, later, 2)?;
+    scenario.deliver(&command, Tag::ZERO, 3)?;
+    let recording = scenario.finish(horizon)?;
+    assert_eq!(recording.scenario_horizon(), Some(horizon));
+    assert_eq!(recording.complete_boundary()?, horizon);
+    assert!(recording.requested_boundary().is_err());
+    assert_eq!(recording.events(&command)?[0].value, 3);
+    let mut playback = recording.delivery::<u32>(&owner, frame.point().port())?;
+    assert_eq!(playback.take_at(Tag::ZERO), Some(&1));
+    assert_eq!(playback.take_at(later), Some(&2));
+    assert!(recording
+        .delivery::<u32>(&owner, silent.point().port())?
+        .next_tag()
+        .is_none());
+    assert!(recording
+        .delivery::<u32>(&owner, missing.point().port())
+        .is_err());
+
+    let mut execution = Recording::in_memory()
+        .capture(&silent)
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(&[(silent.point().port().clone(), PortIndex::new(0))].into())?;
+    execution.end(Terminal::Idle, Some(horizon));
+    assert!(recording
+        .compare(&execution.seal()?)
+        .stream(&silent)?
+        .verify()
+        .is_err());
+    recording.compare(&recording).stream(&frame)?.verify()?;
+    let longer = select().scenario(&owner)?.finish(horizon)?;
+    let shorter = select().scenario(&owner)?.finish(later)?;
+    assert!(shorter.compare(&longer).stream(&frame)?.verify().is_err());
+
+    assert!(select().capture(&frame).scenario(&owner).is_err());
+    assert!(select().capture(&output).scenario(&owner).is_err());
+    assert!(select().scenario(&Streams::default()).is_err());
+    let unbound = owner.stream::<u32>(frame.point().clone());
+    let mut other = Streams::default();
+    other.root("sensor", ("tests.sensor", 1));
+    let foreign = other.declare::<u32>(
+        frame.point().clone(),
+        "boomerang/u32/v1",
+        PayloadCodec::of::<u32>(),
+    )?;
+    for invalid in [&missing, &unbound, &foreign, &output] {
+        let mut scenario = select().scenario(&owner)?;
+        assert!(scenario.deliver(invalid, Tag::ZERO, 1).is_err());
+        assert!(scenario.finish(horizon).is_err());
+    }
+    for tag in [Tag::ZERO, later] {
+        let mut scenario = select().scenario(&owner)?;
+        scenario.deliver(&frame, later, 1)?;
+        assert!(scenario.deliver(&frame, tag, 2).is_err());
+        assert!(scenario.finish(horizon).is_err());
+
+        let mut scenario = select().scenario(&owner)?;
+        scenario.deliver(&frame, later, 1)?;
+        assert!(scenario.finish(tag).is_err());
+    }
+    Ok(())
+}

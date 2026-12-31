@@ -1,5 +1,6 @@
 //! Translate user commands into scene and inference settings.
 use crate::messages::{Command, Settings};
+use crate::scenario::ScenarioConfig;
 use boomerang::prelude::*;
 use std::time::Duration;
 
@@ -9,31 +10,8 @@ pub struct ControlPorts {
     pub settings: Output<Settings>,
 }
 
-#[derive(Clone, Copy)]
-pub struct Delay {
-    pub initial_ms: Option<u64>,
-    pub default_ms: u64,
-}
-
-impl Delay {
-    /// Hold a reply across a full 200 ms degraded sampling period.
-    pub fn scripted() -> Self {
-        Self {
-            initial_ms: None,
-            default_ms: 450,
-        }
-    }
-
-    pub fn interactive(initial_ms: Option<u64>) -> Self {
-        Self {
-            initial_ms,
-            default_ms: 150,
-        }
-    }
-}
-
 #[derive(Reactor)]
-#[reactor(interface = ControlPorts, config = Delay)]
+#[reactor(interface = ControlPorts, config = ScenarioConfig)]
 pub struct Controls {
     settings: Settings,
     latency: Duration,
@@ -42,13 +20,13 @@ pub struct Controls {
 #[reactions]
 impl Controls {
     #[init]
-    fn new(delay: Delay) -> Self {
+    fn new(config: ScenarioConfig) -> Self {
         Self {
             settings: Settings {
                 person: false,
-                delay: Duration::from_millis(delay.initial_ms.unwrap_or(0)),
+                delay: config.initial_delay.unwrap_or_default(),
             },
-            latency: Duration::from_millis(delay.initial_ms.unwrap_or(delay.default_ms)),
+            latency: config.simulated_delay,
         }
     }
 

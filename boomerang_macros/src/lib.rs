@@ -184,3 +184,15 @@ pub fn builder_only(
         Err(error) => error.into_compile_error().into(),
     }
 }
+
+mod payload;
+
+/// Assign a namespaced payload key. Use concrete wrappers for generic specializations.
+/// The default key uses the Cargo package, relative module path, type name, and version.
+/// Use `#[payload(key = "app/event/v1", persistent)]` to set a key and enable persistence.
+#[proc_macro_derive(PortPayload, attributes(payload))]
+pub fn derive_payload(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    payload::derive(syn::parse_macro_input!(input))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
+}

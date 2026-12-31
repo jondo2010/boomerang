@@ -1,6 +1,7 @@
 //! Declare the five component roles once. Deployments supply their implementations.
+use crate::scenario::ScenarioConfig;
 use crate::{
-    components::{controls::Delay, tracker::Clock, vision::VisionTracker},
+    components::{tracker::Clock, vision::VisionTracker},
     interfaces::{CameraPorts, CommandPorts, DisplayPorts, InferencePorts, VisionPorts},
     messages::{Command, Frame, Status},
 };
@@ -10,8 +11,11 @@ use boomerang::{
     Deployment, Stream,
 };
 
+/// Stable topology name for declarations and recording provenance.
+pub const TOPOLOGY: &str = "vision_tracker";
+
 pub fn declare() -> Result<Application> {
-    let mut app = TopologyBuilder::deferred("vision_tracker")?;
+    let mut app = TopologyBuilder::deferred(TOPOLOGY)?;
     let commands = app.contract::<CommandPorts>("commands")?;
     let camera = app.contract::<CameraPorts>("camera")?;
     let vision = app.contract::<VisionPorts>("vision")?;
@@ -59,11 +63,16 @@ pub struct Application {
 }
 
 impl Application {
+    /// Borrow the declaration for import before selecting a deployment.
+    pub fn topology(&self) -> &DeferredApplication {
+        &self.topology
+    }
     /// Every deployment runs the same composite with its own time and latency settings.
-    pub fn deployment(&self, clock: Clock, delay: Delay) -> Result<Deployment<'_>> {
-        self.topology
+    pub fn deployment(&self, clock: Clock, config: ScenarioConfig) -> Result<Deployment<'_>> {
+        config.validate()?;
+        self.topology()
             .deployment()
-            .bind::<VisionTracker>(&self.vision, (clock, delay))
+            .bind::<VisionTracker>(&self.vision, (clock, config))
     }
 }
 

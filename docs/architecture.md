@@ -76,6 +76,19 @@ The [input reactor](../boomerang/src/deferred/provider.rs) adapts one typed play
 Each input already carries its original delivery tag. The replacement connection adds no delay.
 The [vision tracker](../examples/vision-tracker/README.md#reactor-composition) uses the same application declaration for both executions.
 
+### Persistent logical histories
+
+The facade's `mcap` feature connects deferred declarations to the hosted `boomerang_mcap` adapter.
+The adapter writes a sealed history one event at a time.
+The replay crate owns the [evidence format](../boomerang_replay/README.md#persistent-evidence).
+The codec crate supplies canonical payload bytes and structural schema identities.
+Import checks each stable endpoint, contract version, payload key, schema and encoding against the new declaration.
+The application validates the recorded configuration before deployment.
+Source revisions and topology names provide context. They do not determine compatibility.
+
+Persistence covers logical histories on a single host.
+It excludes live capture, distributed recording, streaming workers and restoration from checkpoints.
+
 ### Physical sender bindings
 
 A reactor initializer can request a sender for a local physical action.
@@ -99,6 +112,8 @@ Keep the builder and code generator in the build dependencies.
 The [Cargo adapter](../boomerang_codegen/src/cargo_build.rs) tracks inputs and writes generated Rust into `OUT_DIR`.
 
 For custom payloads, give [`PortPayload::KEY`](../boomerang/src/schema.rs) the same value on both sides.
+The derive uses the Cargo package name and the path within the crate, including the type name.
+Use an explicit `#[payload(key = "app/event/v1")]` across packages or when module paths differ.
 Change the key when the payload contract becomes incompatible.
 Explicit descriptor bindings check the descriptor fingerprint and callback ABI during target compilation.
 At startup, distributed peers check their shared coordination identity before they exchange route indices.

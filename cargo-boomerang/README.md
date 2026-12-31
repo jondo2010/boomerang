@@ -4,6 +4,49 @@ Build application packages with ordinary Cargo commands.
 Use `cargo boomerang resources` for linked resource inspection.
 Enable the `monitor` feature for `cargo boomerang monitor`.
 
+## Compare recordings
+
+Install the plugin from the repository root.
+
+```sh
+cargo install --path cargo-boomerang
+```
+
+The default installation includes `compare`.
+Add `--no-default-features` to omit comparison and its MCAP dependency.
+Add `--features monitor` to either installation for live telemetry.
+
+Run the comparison from any directory.
+
+```sh
+cargo boomerang compare reference.mcap candidate.mcap
+```
+
+The reference supplies expected evidence. The candidate supplies actual evidence.
+The plugin reads both files without a Cargo project or application code.
+Compare two recorded executions or two authored input scenarios.
+The command rejects a mixed pair with exit status 2.
+A scenario contains only input deliveries. Its exclusive horizon marks the end of authored coverage.
+
+| Exit | Result |
+| --- | --- |
+| 0 | Standard output lists occurrence counts for all observations, including silent streams, and the matching termination or scenario horizon. |
+| 1 | Standard error identifies the earliest logical difference across streams, stop requests, termination or scenario horizons. |
+| 2 | Standard error explains invalid arguments, file errors, or incomplete, corrupt, changed or incompatible evidence. |
+
+Both recordings must use the same encoded configuration, observation points, contracts and schemas.
+The comparison ignores build provenance, parent identity and physical timestamps.
+It compares encoded payloads at logical tags, including microsteps.
+A horizon mismatch counts as a difference at the earlier horizon.
+Payload diagnostics use zero-based occurrence numbers and byte offsets.
+Use typed replay to validate decoded values and application rules.
+Integrity checks do not authenticate recordings.
+
+The first pass retains metadata, stream summaries and current records.
+If stream contents differ, the plugin reads both files again.
+It keeps both histories of each differing stream in memory.
+Large differences in camera streams can require substantial memory.
+
 ## Resources
 
 Run this command from an application package:

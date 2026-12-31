@@ -1,23 +1,45 @@
-//! Finite scenario with logical timers and simulated inference.
+//! Test the original logical command source and synthetic camera together.
 use crate::{
     application::Application,
-    components::{
-        camera::SyntheticCamera, commands::Script, controls::Delay, display::History,
-        inference::SimulatedInference, tracker::Clock,
-    },
+    components::{camera::SyntheticCamera, tracker::Clock},
+    interfaces::CommandPorts,
+    messages::Command,
+    scenario::ScenarioConfig,
 };
 use anyhow::Result;
-use boomerang::Deployment;
+use boomerang::{prelude::*, Deployment};
 
-pub fn select(app: &Application) -> Result<Deployment<'_>> {
-    processing(app)?
+pub fn select<'a>(app: &'a Application, config: &ScenarioConfig) -> Result<Deployment<'a>> {
+    super::replay::processing(app, config)?
         .bind::<Script>(&app.commands, ())?
         .bind::<SyntheticCamera>(&app.camera, Clock(None))
 }
 
-/// Replay keeps these components and replaces only their incoming streams.
-pub(super) fn processing(app: &Application) -> Result<Deployment<'_>> {
-    app.deployment(Clock(None), Delay::scripted())?
-        .bind::<SimulatedInference>(&app.inference, ())?
-        .bind::<History>(&app.display, ())
+#[derive(Default, Resources)]
+pub struct Scenario {
+    event: Logical<Command>,
+}
+
+#[derive(Default, Reactor)]
+#[reactor(interface = CommandPorts, resources = Scenario)]
+pub struct Script;
+
+#[reactions]
+impl Script {
+    #[reaction(startup)]
+    fn start(&self, mut event: Schedule<Command>) -> ReactionResult {
+        for (ms, command) in crate::schedule::COMMANDS {
+            event.after(ms * 1_000_000, command)?;
+        }
+        Ok(())
+    }
+
+    #[reaction]
+    fn forward(
+        &self,
+        #[trigger(event)] event: &Command,
+        mut command: Out<Command>,
+    ) -> ReactionResult {
+        command.set(*event)
+    }
 }

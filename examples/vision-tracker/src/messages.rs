@@ -8,9 +8,10 @@
 )]
 use crate::policy::Phase;
 use boomerang::prelude::{PortPayload, SchemaKey};
+use facet::Facet;
 use std::{sync::Arc, time::Duration};
 
-#[derive(PartialEq)]
+#[derive(Facet, PartialEq)]
 pub struct Image {
     pub width: u32,
     pub height: u32,
@@ -30,14 +31,15 @@ impl std::fmt::Debug for Image {
 }
 
 /// Classification shared by the tracking policy and the display.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Facet, Clone, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum ObjectClass {
     Person,
-    Other(&'static str),
+    Other(String),
 }
 
 impl ObjectClass {
-    pub fn label(self) -> &'static str {
+    pub fn label(&self) -> &str {
         match self {
             Self::Person => "person",
             Self::Other(label) => label,
@@ -45,7 +47,7 @@ impl ObjectClass {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Facet, Clone, Debug, PartialEq)]
 pub struct Detection {
     pub class: ObjectClass,
     pub confidence: f32,
@@ -63,28 +65,29 @@ impl PortPayload for Reply {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/reply/v1");
 }
 
-#[derive(Debug, PartialEq)]
+#[derive(Facet, Debug, PartialEq)]
 pub struct Observation {
     pub frame: Frame,
+    #[facet(proxy = boomerang_codec::DurationProxy)]
     pub latency: Duration,
     pub stale: bool,
     pub detections: Vec<Detection>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Facet, PortPayload, Clone, Debug, PartialEq)]
+#[payload(persistent, key = "vision-tracker/frame/v1")]
 pub struct Frame {
     pub id: u64,
+    #[facet(proxy = boomerang_codec::DurationProxy)]
     pub captured: Duration,
     pub image: Arc<Image>,
 }
 
-impl PortPayload for Frame {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/frame/v1");
-}
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Facet, PortPayload, Clone, Debug, PartialEq)]
+#[payload(persistent, key = "vision-tracker/status/v1")]
 pub struct Status {
     pub observation: Option<Arc<Observation>>,
+    #[facet(proxy = boomerang_codec::OptionalDurationProxy)]
     pub fresh_age: Option<Duration>,
     pub mode: Phase,
     pub visible: bool,
@@ -93,19 +96,13 @@ pub struct Status {
     pub submitted: u64,
 }
 
-impl PortPayload for Status {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/status/v1");
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Facet, PortPayload, Clone, Copy, Debug, PartialEq, Eq)]
+#[repr(u8)]
+#[payload(persistent, key = "vision-tracker/command/v1")]
 pub enum Command {
     Person,
     Delay,
     Quit,
-}
-
-impl PortPayload for Command {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/command/v1");
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

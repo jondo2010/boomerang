@@ -1,5 +1,5 @@
 #![deny(clippy::missing_docs_in_private_items)]
-//! Resource inspection and telemetry tools for Boomerang applications.
+//! Recording comparison, resource inspection and telemetry tools for Boomerang applications.
 //!
 //! Build application packages with ordinary Cargo commands.
 //! Enable the `monitor` feature to receive telemetry with `cargo boomerang monitor`.
@@ -11,7 +11,12 @@
 #[cfg(feature = "monitor")]
 use std::{io::IsTerminal, net::SocketAddr, num::NonZeroUsize, time::Duration};
 
+#[cfg(feature = "compare")]
+use std::path::PathBuf;
+
 use anyhow::Result;
+#[cfg(feature = "compare")]
+use boomerang_mcap::{ComparisonOutcome, Mcap};
 use std::process::ExitCode;
 mod resources;
 #[cfg(feature = "monitor")]
@@ -32,20 +37,20 @@ struct CargoCli {
 /// Installed Cargo plugins supported by this binary.
 #[derive(Subcommand)]
 enum CargoCommand {
-    /// Inspect resources or receive telemetry from Boomerang applications.
+    /// Run Boomerang application tools.
     ///
     /// Build application packages with ordinary Cargo commands.
     /// Enable the `monitor` Cargo feature to receive telemetry.
     Boomerang(BoomerangArgs),
 }
 
-/// Inspect resources or receive telemetry from Boomerang applications.
+/// Run Boomerang application tools.
 ///
 /// Build application packages with ordinary Cargo commands.
 /// Enable the `monitor` Cargo feature to receive telemetry.
 #[derive(Args)]
 struct BoomerangArgs {
-    /// Resource or telemetry operation.
+    /// Selected application tool.
     #[command(subcommand)]
     command: BoomerangCommand,
 }
@@ -53,6 +58,14 @@ struct BoomerangArgs {
 /// Application tooling operations.
 #[derive(Subcommand)]
 enum BoomerangCommand {
+    /// Compare the logical evidence in two Boomerang MCAP recordings.
+    #[cfg(feature = "compare")]
+    Compare {
+        /// Recording with the expected evidence.
+        reference: PathBuf,
+        /// Recording with the actual evidence.
+        candidate: PathBuf,
+    },
     /// Build and inspect linked resources with Cargo package and artifact discovery.
     Resources(resources::ResourceArgs),
     /// Receive framework telemetry and print the completed monitor snapshot.
@@ -82,10 +95,11 @@ enum BoomerangCommand {
 
 fn main() -> ExitCode {
     let CargoCommand::Boomerang(BoomerangArgs { command }) = CargoCli::parse().command;
-    let error_code = if matches!(&command, BoomerangCommand::Resources(_)) {
-        2
-    } else {
-        1
+    let error_code = match &command {
+        BoomerangCommand::Resources(_) => 2,
+        #[cfg(feature = "compare")]
+        BoomerangCommand::Compare { .. } => 2,
+        _ => 1,
     };
     match run(command) {
         Ok(true) => ExitCode::SUCCESS,
@@ -97,9 +111,23 @@ fn main() -> ExitCode {
     }
 }
 
-/// Run the selected command. Return false if a resource check fails.
+/// Run the selected command. Return false for a failed resource check or a divergence.
 fn run(command: BoomerangCommand) -> Result<bool> {
     match command {
+        #[cfg(feature = "compare")]
+        BoomerangCommand::Compare {
+            reference,
+            candidate,
+        } => match Mcap::compare(reference, candidate)? {
+            ComparisonOutcome::Equivalent(summary) => {
+                println!("{summary}");
+                Ok(true)
+            }
+            ComparisonOutcome::Diverged(difference) => {
+                eprintln!("{difference}");
+                Ok(false)
+            }
+        },
         BoomerangCommand::Resources(args) => resources::run(args),
         #[cfg(not(feature = "monitor"))]
         BoomerangCommand::Unavailable(arguments) => CargoCli::command()

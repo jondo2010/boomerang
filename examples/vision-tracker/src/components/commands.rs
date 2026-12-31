@@ -1,4 +1,4 @@
-//! Interchangeable keyboard and scripted command sources.
+//! Keyboard command source.
 use crate::{interfaces::CommandPorts, messages::Command, worker::Worker};
 use boomerang::prelude::*;
 use crossterm::{
@@ -51,42 +51,6 @@ impl Keyboard {
     #[reaction]
     fn forward(&self, #[trigger(key)] key: &Command, mut command: Out<Command>) -> ReactionResult {
         command.set(*key)
-    }
-}
-
-#[derive(Default, Resources)]
-pub struct Scenario {
-    event: Logical<Command>,
-}
-
-#[derive(Default, Reactor)]
-#[reactor(interface = CommandPorts, resources = Scenario)]
-pub struct Script;
-
-#[reactions]
-impl Script {
-    #[reaction(startup)]
-    fn start(&self, mut event: Schedule<Command>) -> ReactionResult {
-        use Command::*;
-        for (ms, command) in [
-            (100, Person),
-            (750, Delay),
-            (1150, Delay),
-            (2300, Person),
-            (3700, Quit),
-        ] {
-            event.after(ms * 1_000_000, command)?;
-        }
-        Ok(())
-    }
-
-    #[reaction]
-    fn forward(
-        &self,
-        #[trigger(event)] event: &Command,
-        mut command: Out<Command>,
-    ) -> ReactionResult {
-        command.set(*event)
     }
 }
 

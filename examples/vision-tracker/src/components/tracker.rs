@@ -1,5 +1,6 @@
 use crate::messages::{Frame, ObjectClass, Observation, Reply, Status};
-use crate::policy::{Phase, Policy, BUDGET};
+use crate::policy::{Phase, Policy};
+use crate::scenario::ScenarioConfig;
 use boomerang::prelude::*;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -40,7 +41,7 @@ pub struct Events {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = TrackerPorts, resources = Events, config = Clock)]
+#[reactor(interface = TrackerPorts, resources = Events, config = (Clock,ScenarioConfig))]
 pub struct Tracker {
     clock: Clock,
     last_capture: Option<Duration>,
@@ -73,13 +74,13 @@ impl Tracker {
 #[reactions]
 impl Tracker {
     #[init]
-    fn new(clock: Clock) -> Self {
+    fn new((clock, config): (Clock, ScenarioConfig)) -> Self {
         Self {
             clock,
             last_capture: None,
             last_fresh: None,
             observation: None,
-            policy: Policy::default(),
+            policy: Policy::new(config.freshness_budget, config.initial_mode),
             pending: None,
             outstanding: None,
             skipped: 0,
@@ -92,7 +93,7 @@ impl Tracker {
         if self
             .last_capture
             .replace(frame.captured)
-            .is_some_and(|previous| frame.captured - previous > BUDGET)
+            .is_some_and(|previous| frame.captured - previous > self.policy.budget)
         {
             self.policy.capture_gap();
         }
@@ -129,7 +130,7 @@ impl Tracker {
             && self
                 .outstanding
                 .as_ref()
-                .is_some_and(|job| now.saturating_sub(job.captured) > BUDGET)
+                .is_some_and(|job| now.saturating_sub(job.captured) > self.policy.budget)
         {
             self.policy.expire();
             degraded.request()?;
@@ -166,7 +167,7 @@ impl Tracker {
             .map_err(|_| "inference worker failed")?;
         let now = self.clock.now(tag);
         let latency = now.saturating_sub(frame.captured);
-        let stale = latency > BUDGET;
+        let stale = latency > self.policy.budget;
         if !stale {
             self.last_fresh = Some(frame.captured);
         }

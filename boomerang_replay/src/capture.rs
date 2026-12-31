@@ -10,12 +10,15 @@ pub struct Capture(Recording);
 impl Capture {
     /// Activate a declared stream. Duplicate or foreign selections fail preflight.
     pub fn capture<T: Clone + Send + Sync + 'static>(mut self, stream: &Stream<T>) -> Self {
-        let index = self.0.streams.insert((
-            stream.owner.clone(),
-            Box::new(Arc::new(Vec::<RecordedEvent<T>>::new())),
-        ));
-        self.0.index.insert(stream.point.clone(), index);
+        self.select(stream, Box::new(Arc::new(Vec::<RecordedEvent<T>>::new())));
         self
+    }
+
+    /// Allocate one dense index in selection order.
+    fn select<T>(&mut self, stream: &Stream<T>, history: Box<dyn History>) -> StreamIndex {
+        let index = self.0.streams.insert((stream.owner.clone(), history));
+        self.0.index.insert(stream.point.clone(), index);
+        index
     }
 
     /// Resolve logical selectors against the expanded application before lowering.
@@ -25,7 +28,8 @@ impl Capture {
         limit: Option<Tag>,
         mut validate: impl FnMut(&ObservationPoint, TypeId) -> Result<()>,
     ) -> Result<Resolved> {
-        let recording = self.0;
+        let mut recording = self.0;
+        recording.owner = owner.0.clone();
         ensure!(
             recording.index.len() == recording.streams.len(),
             "duplicate recording stream"
@@ -34,6 +38,16 @@ impl Capture {
             let (origin, stream) = &recording.streams[index];
             ensure!(Arc::ptr_eq(&owner.0, origin), "foreign recording stream");
             validate(point, stream.payload())?;
+            #[cfg(feature = "persistence")]
+            if let Some(bindings) = &recording.bindings {
+                let declared = owner.binding(point)?;
+                ensure!(
+                    bindings
+                        .get(index)
+                        .is_some_and(|b| b.codec.ty == declared.codec.ty),
+                    "missing persistent binding at {point}"
+                );
+            }
         }
         Ok(Resolved { recording, limit })
     }
@@ -42,7 +56,7 @@ impl Capture {
 /// A validated selection for one compilation. Several points can share one image slot.
 pub struct Resolved {
     /// Empty histories for the selected points.
-    recording: Recording,
+    pub(super) recording: Recording,
     /// Optional exclusive verification boundary.
     limit: Option<Tag>,
 }
@@ -89,6 +103,19 @@ pub struct Recorder {
 }
 
 impl Recorder {
+    /// Resume completion checks after importing typed occurrences without image slots.
+    #[cfg(feature = "persistence")]
+    pub(super) fn imported(recording: Recording, latest: Tag) -> Self {
+        Self {
+            recording,
+            latest,
+            ports: TinySecondaryMap::new(),
+            limit: None,
+            guarded: false,
+            invalid: false,
+        }
+    }
+
     /// Exclusive verification boundary independent of an application stop.
     pub fn guard(&self) -> Option<Tag> {
         self.limit
@@ -133,7 +160,7 @@ impl Recorder {
         self.invalid |= self.recording.end.is_some()
             || boundary
                 .is_none_or(|tag| tag < self.latest || self.limit.is_some_and(|limit| tag > limit));
-        self.recording.end = boundary.map(|tag| (terminal, tag, self.guarded));
+        self.recording.end = boundary.map(|tag| End::Execution(terminal, tag, self.guarded));
     }
 
     /// Discard image bindings and return the logical evidence after shutdown.
@@ -143,5 +170,54 @@ impl Recorder {
             .end
             .context("recording has no completion evidence through its final event")?;
         Ok(self.recording)
+    }
+}
+
+/// Select only streams with canonical payload support.
+#[cfg(feature = "persistence")]
+pub struct PersistentCapture(Capture);
+
+#[cfg(feature = "persistence")]
+impl Recording {
+    /// Start a persistent recording selection.
+    ///
+    /// ```compile_fail,E0277
+    /// use boomerang_replay::{Recording, Stream};
+    /// #[derive(Clone)]
+    /// struct Local;
+    /// fn select(local: &Stream<Local>) {
+    ///     Recording::persistent().capture(local);
+    /// }
+    /// ```
+    pub fn persistent() -> PersistentCapture {
+        PersistentCapture(Capture(Self {
+            bindings: Some(Default::default()),
+            ..Self::default()
+        }))
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl PersistentCapture {
+    /// Select a declared stream with a persistent payload.
+    pub fn capture<T: PersistentPayload + Clone + Send + Sync + 'static>(
+        self,
+        stream: &Stream<T>,
+    ) -> Self {
+        let mut capture = self.0;
+        if let Some(binding) = stream.binding {
+            let index = capture.select(stream, (binding.codec.empty)());
+            if let Some(bindings) = &mut capture.0.bindings {
+                bindings.insert(index, binding);
+            }
+        } else {
+            capture = capture.capture(stream);
+        }
+        Self(capture)
+    }
+
+    /// Supply the selection to a deployment.
+    pub fn finish(self) -> Capture {
+        self.0
     }
 }

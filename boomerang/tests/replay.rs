@@ -11,6 +11,7 @@ use std::{
 };
 
 #[derive(Default, Interface)]
+#[interface(contract = "test.signal", contract_version = 1)]
 struct Signal {
     output: Output<u32>,
 }
@@ -35,6 +36,7 @@ impl Producer {
 }
 
 #[derive(Default, Interface)]
+#[interface(contract = "test.ports", contract_version = 3)]
 struct Ports {
     input: Input<u32>,
     value: Output<u32>,
@@ -89,10 +91,26 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
     let input = app.record_delivery(&sink.ports.input)?;
     let output = app.record_publication(&sink.ports.value)?;
     let app = app.finish()?;
+    #[cfg(not(feature = "persistence"))]
     let capture = || Recording::in_memory().capture(&input).capture(&output);
+    #[cfg(feature = "persistence")]
+    let capture = || {
+        Recording::persistent()
+            .capture(&input)
+            .capture(&output)
+            .finish()
+    };
+    #[cfg(feature = "persistence")]
+    let selected = Recording::persistent()
+        .capture(&input)
+        .capture(&output)
+        .capture(&publication)
+        .finish();
+    #[cfg(not(feature = "persistence"))]
+    let selected = capture().capture(&publication);
     let reference = app
         .deployment()
-        .record(capture().capture(&publication))
+        .record(selected)
         .compile()?
         .run_logical(None)?
         .into_recording()?;
@@ -160,6 +178,41 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         .run_logical(Some(Duration::from_millis(5)))
         .is_err());
     assert_eq!(count.load(Ordering::SeqCst), 1);
+    #[cfg(feature = "mcap")]
+    let bundle = boomerang::RecordingBundle::new(20u64, reference);
+    #[cfg(feature = "mcap")]
+    let reference = bundle.history();
+    #[cfg(feature = "mcap")]
+    {
+        use boomerang::replay::Mcap;
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("delay.mcap");
+        let mut fresh = TopologyBuilder::deferred("delay")?;
+        let producer = fresh.component::<Producer>("source", (count.clone(), 42))?;
+        let consumer = fresh.component::<Sink>("recorded_0", Some(20))?;
+        fresh
+            .connections([connect(&producer.ports.output, &consumer.ports.input)
+                .after(Duration::from_millis(7))])?;
+        fresh.record_publication(&producer.ports.output)?;
+        let delivered = fresh.record_delivery(&consumer.ports.input)?;
+        fresh.record_publication(&consumer.ports.value)?;
+        let fresh = fresh.finish()?;
+        Mcap::write(&path, &bundle)?;
+        let loaded = Mcap::open(&path)?.load::<u64>(&fresh)?;
+        let actual = fresh
+            .deployment()
+            .include_only([consumer.id()])?
+            .bind::<Sink>(&consumer, Some(*loaded.configuration()))?
+            .replay_from(loaded.history())?
+            .record(Recording::in_memory().capture(&delivered))
+            .compile()?
+            .run_logical(None)?
+            .into_recording()?;
+        let events = actual.events(&delivered)?;
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].tag, Tag::new(Duration::from_millis(7), 0));
+        assert_eq!(count.load(Ordering::SeqCst), 1);
+    }
     // The later output mismatch is registered first. The delivery still wins.
     let changed = app
         .deployment()
@@ -232,5 +285,38 @@ fn shutdown_deliveries_cannot_be_ordinary_wakeups() -> Result<()> {
         .compile()
         .unwrap_err();
     assert!(error.to_string().contains("shutdown delivery"), "{error}");
+    Ok(())
+}
+
+#[derive(Clone, PortPayload)]
+struct Local;
+
+#[test]
+fn local_capture() -> Result<()> {
+    let app = TopologyBuilder::deferred("local")?;
+    let local = app.record_publication_at::<Local>("root", "value")?;
+    let _capture = Recording::in_memory().capture(&local);
+    assert_eq!(
+        Local::KEY.as_str(),
+        concat!(env!("CARGO_PKG_NAME"), "::Local/v1")
+    );
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn nested_persistence_uses_root_contract() -> Result<()> {
+    use boomerang_replay::Declarations;
+    #[derive(Clone, facet::Facet, PortPayload)]
+    #[payload(persistent, key = "test/event/v1")]
+    struct Event(u32);
+    let mut app = TopologyBuilder::deferred("nested")?;
+    app.contract::<Ports>("root")?;
+    let stream = app.record_publication_at::<Event>("root/child", "event")?;
+    let app = app.finish()?;
+    let binding = app.declarations().binding(stream.point())?;
+    assert_eq!(binding.contract, ("test.ports", 3));
+    assert_eq!(binding.key, "test/event/v1");
+    let _capture = Recording::persistent().capture(&stream).finish();
     Ok(())
 }

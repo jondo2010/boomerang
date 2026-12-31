@@ -10,13 +10,13 @@ use std::time::Instant;
 #[derive(clap::Args)]
 pub struct LiveOptions {
     /// Use Burn's CPU backend for live inference.
-    #[arg(long, conflicts_with_all = ["scripted", "synthetic"])]
+    #[arg(long, conflicts_with = "synthetic")]
     cpu: bool,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with_all = ["record", "replay"])]
     camera_source: bool,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with_all = ["record", "replay"])]
     check_camera: bool,
-    #[arg(long, hide = true)]
+    #[arg(long, hide = true, conflicts_with_all = ["record", "replay"])]
     check_model: bool,
 }
 

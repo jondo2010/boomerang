@@ -7,7 +7,7 @@ Step into view to increase the maximum sampling rate from 2 Hz to 30 Hz.
 Press `d` to add 150 ms of inference delay.
 In Rerun, watch the tracker reduce its sampling rate and discard stale detections.
 
-[Try the scripted scenario](#try-it-without-hardware) or [run with a live camera](#run-with-a-live-camera).
+[Try the generated scenario](#try-it-without-hardware) or [run with a live camera](#run-with-a-live-camera).
 
 ## Why use Boomerang?
 
@@ -44,40 +44,66 @@ The same tracker runs against real devices and simulated inputs, so tests can re
 | [Modes and timers](src/components/tracker.rs) | Each mode activates its own sampling timer. Capture, replies and the watchdog remain active across transitions. |
 | [Physical actions](src/components/camera.rs) | The camera worker signals frame availability through a typed sender from `#[sender(ready)]`. The keyboard and detector use physical actions too. |
 | [Direct effects](src/components/inference.rs) | The detector reports `DirectOutcome::Committed` when its queue accepts a request. A separate physical action delivers the result or a model error. |
-| [Logical actions](src/components/commands.rs) | The script schedules scene changes and delays at precise logical times. The [tests](src/tests.rs) reproduce a late reply without a camera, GPU or viewer. |
+| [Logical actions](src/components/inference.rs) | Simulated inference schedules replies at precise logical times. The [tests](src/tests.rs) reproduce a late reply without a camera, GPU or viewer. |
 
 ## Try it without hardware
 
-Run these commands from the workspace root. Start with the scripted scenario.
+Run these commands from the workspace root.
+The [generator](src/bin/vision-tracker-scenario.rs) writes commands and synthetic frames without running reactors.
+The tracker replays these deliveries at their original logical tags and displays the recomputed results.
 
 ```sh
-cargo run -p vision-tracker -- --scripted --fast-forward
+cargo run -p vision-tracker --bin vision-tracker-scenario -- --output scenario.mcap
+cargo run -p vision-tracker -- --replay scenario.mcap
 ```
 
-The script introduces a person at 100 ms. At 750 ms, it adds 450 ms of latency to new requests.
+The scenario introduces a person at 100 ms. At 750 ms, it adds 450 ms of latency to new requests.
 Watch the `frame` and `busy` fields in the terminal.
 
 | Logical time | What to look for |
 | ---: | --- |
 | 840 ms | The watchdog triggers Degraded. The detector is still busy with frame 23. |
-| 1150 ms | The script removes the delay for new requests. The output still shows `busy=true frame=23`. |
+| 1150 ms | The scenario removes the delay for new requests. The output still shows `busy=true frame=23`. |
 | 1250 ms | Frame 38 has a fresh result. The tracker skipped frames 24 through 37. |
 | 1650 ms | The third fresh result restores Tracking. |
 
-The person leaves at 2300 ms. The tracker returns to Idle before the script stops at 3700 ms.
-The script uses logical time, so `--fast-forward` skips the wait between events.
+The person leaves at 2300 ms. The tracker returns to Idle before Quit at 3700 ms.
+Replay runs at logical speed. It needs no keyboard, camera, model or viewer.
 
-Check deterministic replay with the same scenario.
+## Replay after a rebuild
+
+Use a trusted build to create the reference execution from the generated inputs.
 
 ```sh
-cargo run -p vision-tracker -- --scripted --fast-forward --check-replay
+cargo run -p vision-tracker -- --replay scenario.mcap --record reference.mcap
 ```
 
-The first run records command and frame deliveries in memory.
-A fresh deployment replaces the script and camera with those deliveries at their original logical times and microsteps.
-The tracker and simulated detector recompute requests and status.
-The check compares each stream in order and verifies that Quit triggers the same shutdown.
-A mismatch returns a nonzero exit code. The check requires logical time and rejects timeouts and graph export.
+Keep both files unchanged. Install the [Cargo plugin](../../cargo-boomerang/README.md#compare-recordings) with its default features.
+After a code change, rebuild the tracker. Record a new execution. Compare the two executions.
+
+```sh
+cargo build -p vision-tracker
+cargo run -p vision-tracker -- --replay scenario.mcap --record candidate.mcap
+cargo boomerang compare reference.mcap candidate.mcap
+```
+
+Only the comparison checks equivalence. The scenario contains no expected results.
+A match reports 5 commands, 111 frames, 63 requests, 371 status updates and graceful shutdown at 3700 ms, microstep 1.
+The comparator reports the earliest logical difference and returns a nonzero exit code on failure.
+
+Replay accepts a scenario or a recorded execution, including one without request or status references.
+It restores the freshness budget, initial delay, simulated delay and Idle startup mode.
+It rejects incompatible settings, missing required inputs, timeouts and graph export.
+The application must stop by the scenario horizon (4000 ms here) or the recorded shutdown boundary.
+Without Quit, the guard stops this scenario and returns an error.
+
+`--record` requires `--replay`. Use a separate output file. Replay rejects source aliases, including hard links.
+Only a complete run and successful file write permit atomic replacement of the destination.
+The output contains actual deliveries, recomputed requests and statuses, termination, configuration and the immediate source file's BLAKE3 digest.
+Set `VISION_TRACKER_REVISION` at compile time to include a source revision.
+You can replay the candidate without the original file.
+
+## Interactive synthetic camera
 
 For interactive control, run the synthetic camera.
 
@@ -147,20 +173,19 @@ Start with [application.rs](src/application.rs). It declares five roles and conn
 The [VisionTracker composite](src/components/vision.rs) connects [Controls](src/components/controls.rs), [Tracker](src/components/tracker.rs) and [Visualization](src/components/display.rs).
 Each child keeps its internal interface with its implementation.
 
-[main.rs](src/main.rs) selects a deployment. Each deployment binds concrete implementations to the same application.
+[The tracker](src/lib.rs) selects a deployment. Each deployment binds concrete implementations to the same application.
 
-| Interface | [Live](src/deployments/live.rs) | [Synthetic](src/deployments/synthetic.rs) | [Scripted](src/deployments/scripted.rs) | [Replay](src/deployments/replay.rs) |
-| --- | --- | --- | --- | --- |
-| CommandPorts | Keyboard | Keyboard | Script | Recorded commands |
-| CameraPorts | Camera | SyntheticCamera | SyntheticCamera | Recorded frames |
-| VisionPorts | VisionTracker | VisionTracker | VisionTracker | VisionTracker |
-| InferencePorts | Detector | SyntheticDetector | SimulatedInference | SimulatedInference |
-| DisplayPorts | Viewer | Terminal | History | History |
+| Interface | [Live](src/deployments/live.rs) | [Synthetic](src/deployments/synthetic.rs) | [Replay](src/deployments/replay.rs) |
+| --- | --- | --- | --- |
+| CommandPorts | Keyboard | Keyboard | Recorded commands |
+| CameraPorts | Camera | SyntheticCamera | Recorded frames |
+| VisionPorts | VisionTracker | VisionTracker | VisionTracker |
+| InferencePorts | Detector | SyntheticDetector | SimulatedInference |
+| DisplayPorts | Viewer | Terminal | History |
 
-For example, compare the scripted and replay deployments. Both use the same processing components.
-Replay excludes the script and camera. Boomerang supplies recorded deliveries at the two input ports of the vision composite.
-The [hosted execution code](src/execution.rs) compiles each deployment before it runs.
-[Verification](src/verification.rs) compares the complete selected streams and termination. The [scenario tests](src/tests.rs) check the expected recovery times.
+Boomerang supplies recorded deliveries at the two input ports of the vision composite during replay.
+The [in-memory test](src/tests.rs) compares replay with the [Script reactor and synthetic camera](src/deployments/scripted.rs).
+The [process tests](tests/persistence.rs) check recovery times and shutdown.
 
 To replace the camera, implement `CameraPorts` in a new reactor. Bind that reactor to `app.camera` in the deployment.
 The connections and tracker code stay the same.
@@ -171,7 +196,7 @@ Both simulated detectors inspect the captured image and report the rectangle as 
 The tracker decides whether a person is present solely from the detections in the reply.
 
 `Detector` and `SyntheticDetector` share the `ThreadedDetector` reactor implementation.
-Both exercise the bounded queue and physical replies. The scripted detector schedules replies in logical time.
+Both exercise the bounded queue and physical replies. The replay detector schedules replies in logical time.
 
 The [camera reactor](src/components/camera.rs) opens the device during initialization.
 Its capture thread replaces the latest frame. Only the first pending frame needs a notification.
@@ -191,11 +216,11 @@ A Rust panic aborts the process under both the `examples` and `release` profiles
 
 ## Tests and diagnostics
 
-The live and synthetic runs use monotonic elapsed time. The script uses logical tag offsets.
+The live and synthetic runs use monotonic elapsed time. Replay uses logical tag offsets.
 Use `--help` for standard runner options. Scheduler telemetry excludes camera data and detections.
 Graph export skips execution, camera access and model loading.
 
 ```sh
 cargo test -p vision-tracker
-cargo run -p vision-tracker -- --scripted --reaction-graph
+cargo run -p vision-tracker -- --synthetic --reaction-graph
 ```

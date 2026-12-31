@@ -1,0 +1,21 @@
+[package]
+name = "boomerang_codec"
+description = "Canonical hosted Boomerang payloads"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+facet.workspace = true
+facet-core.workspace = true
+facet-postcard.workspace = true
+taxon.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+boomerang_federated.workspace = true

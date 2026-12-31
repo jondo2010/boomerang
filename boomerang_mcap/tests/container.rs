@@ -1,0 +1,320 @@
+//! Inspect the storage contract with the independent MCAP reader.
+use anyhow::Result;
+use boomerang_identity::{ObservationPoint, PortId};
+use boomerang_mcap::{ComparisonOutcome, Mcap};
+use boomerang_replay::{PayloadCodec, Recording, RecordingBundle, Streams};
+use boomerang_runtime::{sched::machine::Terminal, time::Tag};
+use boomerang_runtime_types::image::PortIndex;
+use std::time::Duration;
+
+/// Record two occurrences at one tag and one at the next microstep.
+fn fixture(second: u32) -> Result<(Streams, RecordingBundle<u32>)> {
+    let mut owner = Streams::default();
+    owner.root("sensor", ("tests.sensor", 1));
+    let declare = |name| {
+        owner.declare::<u32>(
+            ObservationPoint::Publication(PortId::new(name)?),
+            "boomerang/u32/v1",
+            PayloadCodec::of::<u32>(),
+        )
+    };
+    let frame = declare("sensor/frame")?;
+    let request = declare("sensor/request")?;
+    let port = PortIndex::new(0);
+    let mut recorder = Recording::persistent()
+        .capture(&frame)
+        .capture(&request)
+        .finish()
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(
+            &[
+                (frame.point().port().clone(), port),
+                (request.point().port().clone(), PortIndex::new(1)),
+            ]
+            .into(),
+        )?;
+    let tag = |step| Tag::new(Duration::from_nanos(70), step);
+    for (step, value) in [(0, 12345), (0, second), (1, 12345)] {
+        recorder.capture_port(port, tag(step), &value)?;
+    }
+    recorder.end(Terminal::Idle, Some(tag(1)));
+    Ok((owner, RecordingBundle::new(1u32, recorder.seal()?)))
+}
+
+#[test]
+fn indexed_logical_events() -> Result<()> {
+    let (_, bundle) = fixture(12345)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.mcap");
+    Mcap::write(&path, &bundle)?;
+    let data = std::fs::read(path)?;
+    let summary = mcap::Summary::read(&data)?.unwrap();
+    assert_eq!(summary.attachment_indexes.len(), 2);
+    assert!(!summary.chunk_indexes.is_empty());
+    let channel = |path| summary.channels.values().find(|c| c.topic == path).unwrap();
+    let frame = channel("sensor/frame");
+    let request = channel("sensor/request");
+    assert_eq!(
+        frame.schema.as_ref().unwrap().id,
+        request.schema.as_ref().unwrap().id
+    );
+    assert_ne!(frame.id, request.id);
+    assert_eq!(frame.metadata["publish_time"], "log_time");
+    let expected_payload = boomerang_codec::encode(&12345u32)?;
+    let messages = mcap::MessageStream::new(&data)?.collect::<Result<Vec<_>, _>>()?;
+    assert_eq!(messages.len(), 3);
+    for (message, (seq, step, ordinal)) in
+        messages.iter().zip([(0, 0u64, 0u64), (1, 0, 1), (2, 1, 0)])
+    {
+        assert_eq!(message.channel.id, frame.id);
+        assert_eq!(
+            (message.sequence, message.log_time, message.publish_time),
+            (seq, 70, 70)
+        );
+        assert_eq!(message.data[0], 1);
+        assert_eq!(&message.data[1..17], &70u128.to_le_bytes());
+        assert_eq!(&message.data[17..25], &step.to_le_bytes());
+        assert_eq!(&message.data[25..33], &ordinal.to_le_bytes());
+        assert_eq!(&message.data[33..], expected_payload.as_slice());
+    }
+    Ok(())
+}
+
+#[test]
+fn load_round_trip() -> Result<()> {
+    let (_, bundle) = fixture(12345)?;
+    let (app, _) = fixture(12345)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.mcap");
+    Mcap::write(&path, &bundle)?;
+    let (original, digest) = Mcap::open(&path)?.load_with_digest::<u32>(&app)?;
+    assert_eq!(digest, *blake3::hash(&std::fs::read(&path)?).as_bytes());
+    assert_eq!(original.parent_digest(), None);
+    let child = dir.path().join("child.mcap");
+    Mcap::write(&child, &original.with_parent(digest))?;
+    assert!(matches!(
+        Mcap::compare(&path, &child)?,
+        ComparisonOutcome::Equivalent(_)
+    ));
+    let loaded = Mcap::open(&child)?.load::<u32>(&app)?;
+    assert_eq!(loaded.parent_digest(), Some(digest));
+    assert_eq!(*loaded.configuration(), 1);
+    let frame = app.declare::<u32>(
+        ObservationPoint::Publication(PortId::new("sensor/frame")?),
+        "boomerang/u32/v1",
+        PayloadCodec::of::<u32>(),
+    )?;
+    assert_eq!(loaded.history().events(&frame)?.len(), 3);
+    Ok(())
+}
+
+/// A change to the second occurrence at one tag requires diagnostic histories.
+#[test]
+fn repeated_tag_divergence() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let reference = dir.path().join("reference.mcap");
+    let candidate = dir.path().join("candidate.mcap");
+    Mcap::write(&reference, &fixture(12345)?.1)?;
+    Mcap::write(&candidate, &fixture(12346)?.1)?;
+    let ComparisonOutcome::Diverged(difference) = Mcap::compare(reference, candidate)? else {
+        panic!("expected a difference at the second occurrence");
+    };
+    assert!(difference.to_string().contains("Occurrence 1,"));
+    Ok(())
+}
+
+#[test]
+fn invalid_evidence() -> Result<()> {
+    let (app, bundle) = fixture(12345)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.mcap");
+    Mcap::write(&path, &bundle)?;
+    let error = Mcap::open(&path)?.load::<u64>(&app).err().unwrap();
+    assert!(format!("{error:#}").contains("incompatible configuration schema"));
+    let bytes = std::fs::read(&path)?;
+    let summary = mcap::Summary::read(&bytes)?.unwrap();
+    let chunk = usize::try_from(summary.chunk_indexes[0].chunk_start_offset)?;
+    let mut corrupt = bytes.clone();
+    // Flip a bit in the stored uncompressed CRC after the record header, timestamps and size.
+    corrupt[chunk + 9 + 24] ^= 1;
+    std::fs::write(&path, corrupt)?;
+    let error = Mcap::open(&path)?.load::<u32>(&app).err().unwrap();
+    assert!(format!("{error:#}").contains("corrupt chunk"));
+    std::fs::write(&path, &bytes[..chunk + 10])?;
+    assert!(Mcap::open(&path)?.load::<u32>(&app).is_err());
+
+    let manifest = bundle.export()?.manifest().encode()?;
+    rewrite(&path, &bytes, &manifest, None, &[])?;
+    assert!(Mcap::compare(&path, &path).is_err());
+    assert!(mcap::Summary::read(&std::fs::read(&path)?)?.is_some());
+    let error = Mcap::open(&path)?.load::<u32>(&app).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("missing completion"),
+        "{error:#}"
+    );
+    Ok(())
+}
+
+#[test]
+fn authored_scenarios() -> Result<()> {
+    let mut owner = Streams::default();
+    owner.root("sensor", ("tests.sensor", 1));
+    let input = |name| {
+        owner.declare::<u32>(
+            ObservationPoint::Delivery(PortId::new(name)?),
+            "boomerang/u32/v1",
+            PayloadCodec::of::<u32>(),
+        )
+    };
+    let frame = input("sensor/frame")?;
+    let silent = input("sensor/silent")?;
+    let capture = || Recording::persistent().capture(&frame).capture(&silent);
+    let tag = |step| Tag::new(Duration::from_nanos(70), step);
+    let scenario = |value, horizon| -> Result<_> {
+        let mut builder = capture().scenario(&owner)?;
+        builder.deliver(&frame, tag(0), value)?;
+        Ok(RecordingBundle::new(1u32, builder.finish(horizon)?))
+    };
+    let dir = tempfile::tempdir()?;
+    let reference = dir.path().join("scenario.mcap");
+    let candidate = dir.path().join("candidate.mcap");
+    let horizon = tag(1);
+    Mcap::write(&reference, &scenario(1, horizon)?)?;
+    let (loaded, digest) = Mcap::open(&reference)?.load_with_digest::<u32>(&owner)?;
+    assert_eq!(loaded.history().scenario_horizon(), Some(horizon));
+    assert!(loaded.history().requested_boundary().is_err());
+    assert_eq!(loaded.history().events(&frame)?[0].value, 1);
+    assert!(loaded.history().events(&silent)?.is_empty());
+    Mcap::write(&candidate, &loaded)?;
+    let ComparisonOutcome::Equivalent(summary) = Mcap::compare(&reference, &candidate)? else {
+        anyhow::bail!("expected identical scenarios")
+    };
+    assert!(summary.to_string().contains("scenario horizon"));
+    assert!(summary.to_string().contains("delivery sensor/silent: 0"));
+    for (value, difference) in [
+        (1, "(70 ns, 1) on scenario horizon"),
+        (2, "(70 ns, 0) on delivery sensor/frame"),
+    ] {
+        Mcap::write(&candidate, &scenario(value, tag(2))?)?;
+        let ComparisonOutcome::Diverged(diff) = Mcap::compare(&reference, &candidate)? else {
+            anyhow::bail!("expected divergence")
+        };
+        assert!(diff.to_string().contains(difference), "{diff}");
+    }
+    let mut execution = capture()
+        .finish()
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(
+            &[
+                (frame.point().port().clone(), PortIndex::new(0)),
+                (silent.point().port().clone(), PortIndex::new(1)),
+            ]
+            .into(),
+        )?;
+    execution.capture_port(PortIndex::new(0), tag(0), &1u32)?;
+    execution.end(Terminal::Idle, Some(horizon));
+    Mcap::write(&candidate, &RecordingBundle::new(1u32, execution.seal()?))?;
+    assert!(Mcap::compare(&reference, &candidate).is_err());
+    assert!(Mcap::write(&reference, &loaded.with_parent(digest)).is_err());
+    assert_eq!(*blake3::hash(&std::fs::read(reference)?).as_bytes(), digest);
+    Ok(())
+}
+
+/// Rebuild a valid container around the specified evidence, independently of the adapter.
+fn rewrite(
+    path: &std::path::Path,
+    bytes: &[u8],
+    manifest: &[u8],
+    parent: Option<[u8; 32]>,
+    ends: &[(&str, &[u8])],
+) -> Result<()> {
+    let summary = mcap::Summary::read(bytes)?.unwrap();
+    let mut writer = mcap::WriteOptions::new()
+        .compression(None)
+        .create(std::fs::File::create(path)?)?;
+    let protected = |name: &str, bytes: &[u8]| {
+        let mut data = blake3::derive_key(name, bytes).to_vec();
+        data.extend_from_slice(bytes);
+        mcap::Attachment {
+            name: name.to_owned(),
+            media_type: "application/vnd.boomerang.evidence.v1".into(),
+            create_time: 0,
+            log_time: 0,
+            data: data.into(),
+        }
+    };
+    writer.attach(&protected("boomerang.manifest.v1", manifest))?;
+    if let Some(parent) = parent {
+        writer.attach(&protected("boomerang.parent.blake3.v1", &parent))?;
+    }
+    for channel in summary.channels.values() {
+        let schema = channel.schema.as_ref().unwrap();
+        let id = writer.add_schema(&schema.name, &schema.encoding, &schema.data)?;
+        writer.add_channel_with_id(
+            channel.id,
+            id,
+            &channel.topic,
+            &channel.message_encoding,
+            &channel.metadata,
+        )?;
+    }
+    for message in mcap::MessageStream::new(bytes)? {
+        writer.write(&message?)?;
+    }
+    for &(name, bytes) in ends {
+        writer.attach(&protected(name, bytes))?;
+    }
+    writer.finish()?;
+    Ok(())
+}
+
+#[test]
+fn invalid_scenario_evidence() -> Result<()> {
+    use boomerang_replay::evidence::{FinalEvidence, ScenarioCompletion};
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("history.mcap");
+    let scenario = "boomerang.scenario.v1";
+    let (owner, execution) = fixture(12345)?;
+    Mcap::write(&path, &execution)?;
+    let bytes = std::fs::read(&path)?;
+    let manifest = execution.export()?.manifest().encode()?;
+    let end = execution.export()?.write(|_| Ok(()))?;
+    let publication = ScenarioCompletion {
+        horizon: end.boundary,
+        streams: end.streams,
+    }
+    .encode()?;
+    rewrite(&path, &bytes, &manifest, None, &[(scenario, &publication)])?;
+    let error = Mcap::open(&path)?.load::<u32>(&owner).err().unwrap();
+    assert!(
+        format!("{error:#}").contains("requires a delivery"),
+        "{error:#}"
+    );
+
+    let history = Recording::persistent()
+        .scenario(&owner)?
+        .finish(Tag::ZERO)?;
+    let bundle = RecordingBundle::new(1u32, history);
+    Mcap::write(&path, &bundle)?;
+    let bytes = std::fs::read(&path)?;
+    let export = bundle.export()?;
+    let manifest = export.manifest().encode()?;
+    let FinalEvidence::Scenario(end) = export.write_evidence(|_| Ok(()))? else {
+        anyhow::bail!("expected scenario evidence")
+    };
+    let payload = end.encode()?;
+    let completion = (scenario, payload.as_slice());
+    for (parent, ends, expected) in [
+        (Some([1; 32]), vec![completion], "cannot have a parent"),
+        (
+            None,
+            vec![completion, completion],
+            "must end the data section",
+        ),
+    ] {
+        rewrite(&path, &bytes, &manifest, parent, &ends)?;
+        let error = Mcap::compare(&path, &path).err().unwrap();
+        assert!(format!("{error:#}").contains(expected), "{error:#}");
+    }
+    Ok(())
+}

@@ -52,3 +52,28 @@ impl ScenarioConfig {
         Ok(())
     }
 }
+
+/// Explicit budget change applied to one replay execution.
+#[derive(Clone, Copy, Debug, PartialEq, Facet)]
+pub struct FreshnessOverride {
+    /// Freshness limit from the source recording.
+    #[facet(proxy = boomerang_codec::DurationProxy)]
+    pub original: Duration,
+    /// Freshness limit used for this execution.
+    #[facet(proxy = boomerang_codec::DurationProxy)]
+    pub replacement: Duration,
+}
+
+impl FreshnessOverride {
+    pub(crate) fn new(original: Duration, replacement: Duration) -> Result<Self> {
+        ensure!(!replacement.is_zero(), "freshness budget must be positive");
+        ensure!(
+            replacement != original,
+            "freshness budget matches the source"
+        );
+        Ok(Self {
+            original,
+            replacement,
+        })
+    }
+}

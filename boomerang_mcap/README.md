@@ -23,6 +23,11 @@ The optional `boomerang.parent.blake3.v1` attachment follows the manifest and co
 `RecordingBundle::parent_digest` returns this digest. Replay requires no parent file.
 Existing v1 files remain readable. Older M2 readers reject files with the additional attachment.
 
+An execution can include one `boomerang.override.v1` attachment after the optional parent and before channels.
+It stores the override schema and canonical Postcard value. Older readers reject this attachment.
+Use `with_override` to supply the change. Use `recorded_override::<T>()` to check the schema and decode it.
+Strict comparison still requires identical effective configurations. It ignores differences in provenance.
+
 Each channel describes one observation, including silent observations.
 The JSON schema describes the 33-byte logical header and the canonical Postcard payload.
 Use the header for replay order. MCAP times and sequence numbers support navigation.

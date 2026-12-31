@@ -1,4 +1,5 @@
 //! Vision tracker application and independent scenario authoring.
+mod analysis;
 mod application;
 mod components;
 mod deployments;
@@ -18,10 +19,12 @@ mod worker;
 #[path = "bin/vision-tracker-scenario/schedule.rs"]
 mod schedule;
 
+pub use analysis::{compare_freshness, FreshnessReport, RunSummary, StatusDifference};
 pub use application::declare;
-pub use messages::{Command, Frame};
+pub use execution::Replay;
+pub use messages::{Command, Frame, Status};
 pub use policy::Phase;
-pub use scenario::ScenarioConfig;
+pub use scenario::{FreshnessOverride, ScenarioConfig};
 pub use synthetic::{scene, FRAME_PERIOD};
 
 use anyhow::Result;
@@ -43,6 +46,9 @@ struct TrackerOptions {
     /// Save the complete replay execution to MCAP.
     #[arg(long, requires = "replay")]
     record: Option<std::path::PathBuf>,
+    /// Override the recording's freshness limit in milliseconds.
+    #[arg(long, requires = "replay", value_parser = clap::value_parser!(u64).range(1..))]
+    freshness_budget_ms: Option<u64>,
     /// Recompute results from MCAP at logical speed.
     #[arg(long)]
     replay: Option<std::path::PathBuf>,
@@ -57,7 +63,14 @@ pub fn run() -> Result<()> {
     let options = TrackerOptions::parse();
     if let Some(path) = options.replay {
         anyhow::ensure!(!options.runner.graph_only(), "replay requires execution");
-        return execution::replay_file(&path, options.record.as_deref());
+        let mut replay = Replay::open(path)?;
+        if let Some(ms) = options.freshness_budget_ms {
+            replay = replay.with_freshness_budget(std::time::Duration::from_millis(ms))?;
+        }
+        return match options.record {
+            Some(destination) => replay.record(destination),
+            None => replay.run(),
+        };
     }
     let app = application::declare()?;
     let deployment = if options.synthetic {

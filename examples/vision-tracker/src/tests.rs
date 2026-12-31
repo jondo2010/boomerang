@@ -38,6 +38,16 @@ fn tracker_cli_limits_recording_to_replay() -> Result<()> {
         &["--scripted"][..],
         &["--replay", "file", "--check-replay"],
         &["--record", "file"],
+        &["--freshness-budget-ms", "200"],
+        &["--replay", "file", "--freshness-budget-ms", "0"],
+        &[
+            "--replay",
+            "file",
+            "--freshness-budget-ms",
+            "200",
+            "--freshness-budget-ms",
+            "300",
+        ],
         &["--synthetic", "--fast-forward", "--record", "file"],
     ] {
         assert!(
@@ -369,11 +379,28 @@ fn playback_without_references_preserves_immediate_lineage() -> Result<()> {
     boomerang::replay::Mcap::write(&path, &boomerang::RecordingBundle::new(config, history))?;
     let child = dir.path().join("child.mcap");
     let grandchild = dir.path().join("grandchild.mcap");
-    crate::execution::replay_file(&path, Some(&child))?;
-    crate::execution::replay_file(&child, Some(&grandchild))?;
+    let replay = || crate::Replay::open(&path);
+    let budget = Duration::from_millis(200);
+    for invalid in [Duration::ZERO, config.freshness_budget] {
+        assert!(replay()?.with_freshness_budget(invalid).is_err());
+    }
+    assert!(replay()?
+        .with_freshness_budget(budget)?
+        .with_freshness_budget(Duration::from_millis(300))
+        .is_err());
+    replay()?.with_freshness_budget(budget)?.record(&child)?;
+    crate::Replay::open(&child)?.record(&grandchild)?;
     for (source, output) in [(&path, &child), (&child, &grandchild)] {
         let bundle = boomerang::replay::Mcap::open(output)?
             .load::<crate::scenario::ScenarioConfig>(app.topology())?;
+        assert_eq!(bundle.configuration().freshness_budget, budget);
+        assert_eq!(
+            bundle.recorded_override::<crate::FreshnessOverride>()?,
+            (output == &child).then_some(crate::FreshnessOverride {
+                original: config.freshness_budget,
+                replacement: budget
+            })
+        );
         assert_eq!(
             bundle.parent_digest(),
             Some(*blake3::hash(&std::fs::read(source)?).as_bytes())

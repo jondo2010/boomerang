@@ -52,6 +52,10 @@ fn aborted_candidate_cannot_prove_absence() -> Result<()> {
     };
     let reference = empty(Terminal::Idle)?;
     let candidate = empty(Terminal::Aborted)?;
+    let mut initial = reference.intervals(&stream)?;
+    assert!(initial.next().unwrap().value.is_none());
+    assert!(initial.next().is_none());
+    assert!(candidate.intervals(&stream).is_err());
     assert!(reference
         .compare(&candidate)
         .stream(&stream)?
@@ -307,6 +311,46 @@ fn authored_inputs_preserve_delivery_tags_and_silence() -> Result<()> {
         let mut scenario = select().scenario(&owner)?;
         scenario.deliver(&frame, later, 1)?;
         assert!(scenario.finish(tag).is_err());
+    }
+    Ok(())
+}
+
+#[test]
+fn intervals_preserve_occurrences_and_silence() -> Result<()> {
+    use std::time::Duration;
+    let owner = Streams::default();
+    let id = PortId::new("sensor/frame")?;
+    let stream = owner.stream::<u32>(ObservationPoint::Publication(id.clone()));
+    let port = PortIndex::new(0);
+    let mut recorder = Recording::in_memory()
+        .capture(&stream)
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(&[(id, port)].into())?;
+    let tag = |ms, step| Tag::new(Duration::from_millis(ms), step);
+    let tags = [
+        Tag::ZERO,
+        tag(2, 0),
+        tag(2, 0),
+        tag(2, 1),
+        tag(5, 0),
+        tag(9, 0),
+    ];
+    for (at, value) in tags[1..].iter().zip([7u32, 8, 8, 9]) {
+        recorder.capture_port(port, *at, &value)?;
+    }
+    recorder.end(Terminal::Idle, Some(tags[5]));
+    let recording = recorder.seal()?;
+    let intervals = recording.intervals(&stream)?.collect::<Vec<_>>();
+    assert_eq!(
+        intervals
+            .iter()
+            .map(|i| i.value.copied())
+            .collect::<Vec<_>>(),
+        [None, Some(7), Some(8), Some(8), Some(9)]
+    );
+    for ((interval, pair), ms) in intervals.iter().zip(tags.windows(2)).zip([2, 0, 0, 3, 4]) {
+        assert_eq!([interval.start, interval.end], pair);
+        assert_eq!(interval.duration(), Duration::from_millis(ms));
     }
     Ok(())
 }

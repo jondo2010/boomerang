@@ -113,6 +113,57 @@ cargo run -p vision-tracker -- --synthetic
 
 Press `p` to toggle the simulated person. Press `d` to toggle the delay. Press `q` to quit.
 
+## Change the freshness budget
+
+Replay the same scenario with a 200 ms budget. Keep the reference file unchanged.
+
+```sh
+cargo run -p vision-tracker -- --replay scenario.mcap --freshness-budget-ms 200 --record experiment.mcap
+```
+
+Use a positive budget that differs from the restored value. The execution records both values.
+Ordinary replay restores the effective budget. A subsequent execution records only its own explicit change.
+
+Compare the two saved executions in a separate process.
+
+```sh
+cargo run -p vision-tracker --bin vision-tracker-compare -- reference.mcap experiment.mcap --expect-freshness-budget-ms 200
+```
+
+The first difference occurs at (810 ms, 0), status 82. Both runs track frame 23 with inference outstanding.
+The reference hides the person. The candidate keeps the person visible.
+At (840 ms, 0), the candidate still reports Tracking.
+
+| Budget | Enters Degraded | Resumes Tracking | Time in Degraded |
+| --- | ---: | ---: | ---: |
+| 100 ms | 840 ms | 1650 ms | 810 ms |
+| 200 ms | 940 ms | 1750 ms | 810 ms |
+
+The longer budget shifts both transitions by 100 ms. Both runs stop at (3700 ms, 1).
+Each published mode holds until the next publication or shutdown. Microsteps add zero time.
+The analyzer compares statuses through the earlier shutdown. It measures each duration through that execution's own shutdown.
+
+The analyzer requires matching parent digests and complete, identical command and frame deliveries.
+It checks the requested change against the recorded override and all other settings.
+Missing request streams limit diagnostics. Missing status streams prevent analysis.
+A valid experiment returns 0 even when behavior changes. Invalid or incompatible evidence returns 2.
+Use `cargo boomerang compare` for strict regression checks. It rejects the changed budget.
+
+The same library calls support Rust experiments.
+
+```rust
+use std::time::Duration;
+use vision_tracker::{compare_freshness, Replay};
+
+let budget = Duration::from_millis(200);
+Replay::open("scenario.mcap")?.record("reference.mcap")?;
+Replay::open("scenario.mcap")?
+    .with_freshness_budget(budget)?
+    .record("experiment.mcap")?;
+let report = compare_freshness("reference.mcap", "experiment.mcap", budget)?;
+println!("{report}");
+```
+
 ## Run with a live camera
 
 The tracker uses Rerun SDK 0.47.0. Install the matching viewer once.

@@ -194,7 +194,9 @@ pub mod prelude {
 }
 
 #[cfg(feature = "replay")]
-pub use boomerang_replay::{Capture, Comparison, RecordedEvent, Recording, Stream};
+pub use boomerang_replay::{
+    Capture, Comparison, Interval, Intervals, RecordedEvent, Recording, Stream,
+};
 
 /// Hosted recording storage.
 #[cfg(feature = "mcap")]

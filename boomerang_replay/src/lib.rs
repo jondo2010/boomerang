@@ -29,6 +29,8 @@ mod bundle;
 pub use bundle::{Provenance, RecordingBundle};
 mod capture;
 mod comparison;
+mod intervals;
+pub use intervals::{Interval, Intervals};
 #[cfg(feature = "persistence")]
 pub mod evidence;
 mod playback;

@@ -83,16 +83,24 @@ pub struct Frame {
     pub image: Arc<Image>,
 }
 
+/// One watchdog publication before the display filters repeated updates.
 #[derive(Facet, PortPayload, Clone, Debug, PartialEq)]
 #[payload(persistent, key = "vision-tracker/status/v1")]
 pub struct Status {
+    /// Most recent completed reply, including a stale result.
     pub observation: Option<Arc<Observation>>,
+    /// Time since capture of the last frame with a fresh result.
     #[facet(proxy = boomerang_codec::OptionalDurationProxy)]
     pub fresh_age: Option<Duration>,
+    /// Policy mode at the watchdog tick.
     pub mode: Phase,
+    /// Whether the last person detection remains within the budget.
     pub visible: bool,
+    /// Whether a request still awaits its reply.
     pub busy: bool,
+    /// Cumulative number of frame IDs skipped between requests.
     pub skipped: u64,
+    /// Most recent requested frame ID, or zero before the first request.
     pub submitted: u64,
 }
 

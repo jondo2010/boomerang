@@ -47,6 +47,9 @@ impl Mcap {
         if let Some(parent) = bundle.parent_digest() {
             attach(&mut writer, format::PARENT, parent.to_vec())?;
         }
+        if let Some(change) = bundle.override_evidence() {
+            attach(&mut writer, format::OVERRIDE, change.encode()?)?;
+        }
         let mut channels = BTreeMap::new();
         for stream in &manifest.streams {
             let schema = writer.add_schema(

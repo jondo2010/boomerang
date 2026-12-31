@@ -1,5 +1,7 @@
 //! Typed scenario settings and descriptive build information.
 use super::*;
+use boomerang_codec::{decode, encode, schema};
+use evidence::OverrideEvidence;
 use facet::Facet;
 
 /// Available source information. Compatibility depends on declared schemas.
@@ -21,6 +23,8 @@ pub struct Provenance {
 pub struct RecordingBundle<C> {
     /// BLAKE3 digest of the immediate source file.
     pub(crate) parent: Option<[u8; 32]>,
+    /// Explicit change made during this execution.
+    pub(crate) change: Option<OverrideEvidence>,
     /// Application-owned settings.
     pub(crate) configuration: C,
     /// Typed stream histories.
@@ -34,6 +38,7 @@ impl<C> RecordingBundle<C> {
     pub fn new(configuration: C, history: Recording) -> Self {
         Self {
             parent: None,
+            change: None,
             configuration,
             history,
             provenance: Provenance {
@@ -45,6 +50,39 @@ impl<C> RecordingBundle<C> {
             },
         }
     }
+    /// Record one explicit configuration change for this execution.
+    pub fn with_override<T: Facet<'static>>(mut self, value: &T) -> Result<Self> {
+        ensure!(
+            self.history.scenario_horizon().is_none(),
+            "scenario cannot have an override"
+        );
+        ensure!(self.change.is_none(), "duplicate override");
+        self.change = Some(OverrideEvidence {
+            schema: schema::<T>()?.into(),
+            payload: encode(value)?,
+        });
+        Ok(self)
+    }
+
+    /// Decode the explicit change after checking its full wire schema.
+    pub fn recorded_override<T: Facet<'static>>(&self) -> Result<Option<T>> {
+        let Some(change) = &self.change else {
+            return Ok(None);
+        };
+        ensure!(
+            change.schema == schema::<T>()?.into(),
+            "incompatible override schema"
+        );
+        decode(&change.payload)
+            .context("corrupt override payload")
+            .map(Some)
+    }
+
+    /// Borrow the encoded override for a storage adapter.
+    pub fn override_evidence(&self) -> Option<&OverrideEvidence> {
+        self.change.as_ref()
+    }
+
     /// Set the BLAKE3 digest of the complete immediate source file.
     pub fn with_parent(mut self, digest: [u8; 32]) -> Self {
         self.parent = Some(digest);

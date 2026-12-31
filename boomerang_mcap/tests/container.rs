@@ -91,7 +91,11 @@ fn load_round_trip() -> Result<()> {
     assert_eq!(digest, *blake3::hash(&std::fs::read(&path)?).as_bytes());
     assert_eq!(original.parent_digest(), None);
     let child = dir.path().join("child.mcap");
-    Mcap::write(&child, &original.with_parent(digest))?;
+    assert_eq!(original.recorded_override::<u32>()?, None);
+    Mcap::write(
+        &child,
+        &original.with_parent(digest).with_override(&200u32)?,
+    )?;
     assert!(matches!(
         Mcap::compare(&path, &child)?,
         ComparisonOutcome::Equivalent(_)
@@ -105,6 +109,9 @@ fn load_round_trip() -> Result<()> {
         PayloadCodec::of::<u32>(),
     )?;
     assert_eq!(loaded.history().events(&frame)?.len(), 3);
+    assert_eq!(loaded.recorded_override::<u32>()?, Some(200));
+    assert!(loaded.recorded_override::<u64>().is_err());
+    assert!(loaded.with_override(&201u32).is_err());
     Ok(())
 }
 
@@ -144,7 +151,7 @@ fn invalid_evidence() -> Result<()> {
     assert!(Mcap::open(&path)?.load::<u32>(&app).is_err());
 
     let manifest = bundle.export()?.manifest().encode()?;
-    rewrite(&path, &bytes, &manifest, None, &[])?;
+    rewrite(&path, &bytes, &manifest, None, &[], &[])?;
     assert!(Mcap::compare(&path, &path).is_err());
     assert!(mcap::Summary::read(&std::fs::read(&path)?)?.is_some());
     let error = Mcap::open(&path)?.load::<u32>(&app).err().unwrap();
@@ -226,6 +233,7 @@ fn rewrite(
     bytes: &[u8],
     manifest: &[u8],
     parent: Option<[u8; 32]>,
+    overrides: &[&[u8]],
     ends: &[(&str, &[u8])],
 ) -> Result<()> {
     let summary = mcap::Summary::read(bytes)?.unwrap();
@@ -246,6 +254,9 @@ fn rewrite(
     writer.attach(&protected("boomerang.manifest.v1", manifest))?;
     if let Some(parent) = parent {
         writer.attach(&protected("boomerang.parent.blake3.v1", &parent))?;
+    }
+    for payload in overrides {
+        writer.attach(&protected("boomerang.override.v1", payload))?;
     }
     for channel in summary.channels.values() {
         let schema = channel.schema.as_ref().unwrap();
@@ -284,7 +295,14 @@ fn invalid_scenario_evidence() -> Result<()> {
         streams: end.streams,
     }
     .encode()?;
-    rewrite(&path, &bytes, &manifest, None, &[(scenario, &publication)])?;
+    rewrite(
+        &path,
+        &bytes,
+        &manifest,
+        None,
+        &[],
+        &[(scenario, &publication)],
+    )?;
     let error = Mcap::open(&path)?.load::<u32>(&owner).err().unwrap();
     assert!(
         format!("{error:#}").contains("requires a delivery"),
@@ -304,6 +322,42 @@ fn invalid_scenario_evidence() -> Result<()> {
     };
     let payload = end.encode()?;
     let completion = (scenario, payload.as_slice());
+    let change = execution
+        .with_override(&200u32)?
+        .override_evidence()
+        .unwrap()
+        .encode()?;
+    let valid = change.as_slice();
+    for (overrides, ends, reason) in [
+        (
+            vec![valid],
+            vec![completion],
+            "scenario cannot have an override",
+        ),
+        (
+            vec![valid, valid],
+            vec![completion],
+            "unexpected completion attachment",
+        ),
+        (
+            vec![&valid[..1]],
+            vec![completion],
+            "corrupt recording metadata",
+        ),
+        (
+            vec![],
+            vec![completion, ("boomerang.override.v1", valid)],
+            "must end the data section",
+        ),
+    ] {
+        rewrite(&path, &bytes, &manifest, None, &overrides, &ends)?;
+        for error in [
+            Mcap::open(&path)?.load::<u32>(&owner).err().unwrap(),
+            Mcap::compare(&path, &path).err().unwrap(),
+        ] {
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+        }
+    }
     for (parent, ends, expected) in [
         (Some([1; 32]), vec![completion], "cannot have a parent"),
         (
@@ -312,7 +366,7 @@ fn invalid_scenario_evidence() -> Result<()> {
             "must end the data section",
         ),
     ] {
-        rewrite(&path, &bytes, &manifest, parent, &ends)?;
+        rewrite(&path, &bytes, &manifest, parent, &[], &ends)?;
         let error = Mcap::compare(&path, &path).err().unwrap();
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }

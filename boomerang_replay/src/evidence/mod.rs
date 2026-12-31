@@ -193,6 +193,15 @@ macro_rules! metadata {
         }
     };
 }
+/// Typed provenance stored independently of the effective configuration.
+#[derive(Facet)]
+pub struct OverrideEvidence {
+    /// Wire identity of the application-defined change.
+    pub schema: Representation,
+    /// Canonical Postcard value.
+    pub(crate) payload: Vec<u8>,
+}
+metadata!(OverrideEvidence);
 metadata!(Manifest);
 metadata!(Completion);
 metadata!(ScenarioCompletion);
@@ -600,6 +609,7 @@ impl<C: Facet<'static>> Import<C> {
         history.bindings = Some(bindings);
         let bundle = RecordingBundle {
             parent: None,
+            change: None,
             history,
             provenance: manifest.provenance.clone(),
             configuration: decode(&manifest.configuration).context("corrupt configuration")?,
@@ -628,12 +638,22 @@ impl<C: Facet<'static>> Import<C> {
         Ok(self.bundle)
     }
 
+    /// Restore an optional change from the storage adapter.
+    pub fn with_override_evidence(mut self, change: Option<OverrideEvidence>) -> Self {
+        self.bundle.change = change;
+        self
+    }
+
     /// Validate final evidence and preserve optional execution lineage.
     pub fn finish_evidence(
         mut self,
         end: FinalEvidence,
         parent: Option<[u8; 32]>,
     ) -> Result<RecordingBundle<C>> {
+        ensure!(
+            self.bundle.change.is_none() || matches!(end, FinalEvidence::Execution(_)),
+            "scenario cannot have an override"
+        );
         let (history, _) = self
             .validation
             .finish_evidence(end, parent, self.bundle.history)?;

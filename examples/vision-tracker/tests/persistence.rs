@@ -36,17 +36,17 @@ fn replay_generated_inputs_in_an_independent_process() -> anyhow::Result<()> {
         assert_eq!(std::fs::read(destination)?, original);
         assert_eq!(std::fs::read(&path)?, original);
     }
-    let candidate = "candidate.mcap";
-    std::fs::write(temp.path().join(candidate), b"old")?;
+    let reference = "reference.mcap";
+    std::fs::write(temp.path().join(reference), b"old")?;
     let saved = tracker()
         .arg("--replay")
         .arg(&path)
-        .args(["--record", candidate])
+        .args(["--record", reference])
         .output()?;
     assert!(saved.status.success(), "{saved:?}");
 
     let app = declare()?;
-    let bundle = Mcap::open(temp.path().join(candidate))?.load::<ScenarioConfig>(app.topology())?;
+    let bundle = Mcap::open(temp.path().join(reference))?.load::<ScenarioConfig>(app.topology())?;
     assert_eq!(
         bundle.parent_digest(),
         Some(*blake3::hash(&original).as_bytes())
@@ -82,14 +82,109 @@ fn replay_generated_inputs_in_an_independent_process() -> anyhow::Result<()> {
         Tag::new(Duration::from_millis(3700), 1)
     );
 
+    let reference_path = temp.path().join(reference);
+    let before = std::fs::read(&reference_path)?;
+    let candidate = temp.path().join("candidate.mcap");
+    let experiment = tracker()
+        .arg("--replay")
+        .arg(&path)
+        .args(["--freshness-budget-ms", "200", "--record"])
+        .arg(&candidate)
+        .output()?;
+    assert!(experiment.status.success(), "{experiment:?}");
+    assert_eq!(std::fs::read(&path)?, original);
+    assert_eq!(std::fs::read(&reference_path)?, before);
+    let changed = Mcap::open(&candidate)?.load::<ScenarioConfig>(app.topology())?;
+    let actual = changed.history();
+    assert_eq!(changed.parent_digest(), bundle.parent_digest());
+    assert_eq!(actual.events(&app.streams.command)?, commands);
+    assert_eq!(
+        actual.events(&app.streams.frame)?,
+        history.events(&app.streams.frame)?
+    );
+    let updates = actual.events(&app.streams.status)?;
+    assert_eq!(
+        updates
+            .iter()
+            .find(|e| e.tag == ms(840))
+            .unwrap()
+            .value
+            .mode,
+        Phase::Tracking
+    );
+    let requests = actual.events(&app.streams.request)?;
+    assert_ne!(requests, history.events(&app.streams.request)?);
+    for observation in updates.iter().filter_map(|e| e.value.observation.as_ref()) {
+        let request = requests
+            .iter()
+            .find(|r| r.value.id == observation.frame.id)
+            .unwrap();
+        let delay = if (ms(750)..ms(1150)).contains(&request.tag) {
+            changed.configuration().simulated_delay
+        } else {
+            Duration::ZERO
+        };
+        assert_eq!(
+            observation.frame.captured + observation.latency,
+            request.tag.offset() + delay
+        );
+    }
+
     std::fs::rename(&path, temp.path().join("moved.mcap"))?;
-    let playback = tracker().arg("--replay").arg(candidate).output()?;
+    let compare = |budget: &str| {
+        Command::new(env!("CARGO_BIN_EXE_vision-tracker-compare"))
+            .arg(&reference_path)
+            .arg(&candidate)
+            .args(["--expect-freshness-budget-ms", budget])
+            .output()
+    };
+    let wrong = compare("300")?;
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8(wrong.stderr)?.contains("unexpected freshness override"));
+    let result = compare("200")?;
+    assert!(result.status.success(), "{result:?}");
+    let text = String::from_utf8(result.stdout)?;
+    let (index, (expected, observed)) = statuses
+        .iter()
+        .zip(updates)
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+        .unwrap();
+    assert_eq!(expected.tag, observed.tag);
+    assert!(
+        text.contains(&format!("at {}, occurrence {}", expected.tag, index + 1)),
+        "{text}"
+    );
+    assert!(text.contains(&format!("Expected {:?}", expected.value)));
+    assert!(text.contains(&format!("Actual {:?}", observed.value)));
+
+    // Cross-check the interval sum using only transitions into and out of Degraded.
+    for (label, run) in [("Reference", history), ("Candidate", actual)] {
+        let mut entered = None;
+        let mut elapsed = Duration::ZERO;
+        for event in run.events(&app.streams.status)? {
+            if event.value.mode == Phase::Degraded {
+                entered.get_or_insert(event.tag.offset());
+            } else if let Some(start) = entered.take() {
+                elapsed += event.tag.offset() - start;
+            }
+        }
+        if let Some(start) = entered {
+            elapsed += run.requested_boundary()?.offset() - start;
+        }
+        assert!(
+            text.lines().any(|line| line.starts_with(label)
+                && line.contains(&format!("time in Degraded {elapsed:?}"))),
+            "{text}"
+        );
+    }
+    let playback = tracker().arg("--replay").arg(reference).output()?;
     assert!(playback.status.success(), "{playback:?}");
     assert!(String::from_utf8(playback.stderr)?.contains("Degraded"));
     let graph = tracker()
         .env("BOOM_REACTION_GRAPH", "true")
         .arg("--replay")
-        .arg(candidate)
+        .arg(reference)
         .output()?;
     assert!(!graph.status.success());
     assert!(String::from_utf8(graph.stderr)?.contains("requires execution"));

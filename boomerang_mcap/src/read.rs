@@ -3,7 +3,8 @@ use crate::{format, Mcap};
 use anyhow::{bail, ensure, Context, Result};
 use boomerang_replay::{
     evidence::{
-        Completion, Encoded, Event, FinalEvidence, Import, Manifest, Scan, ScenarioCompletion,
+        Completion, Encoded, Event, FinalEvidence, Import, Manifest, OverrideEvidence, Scan,
+        ScenarioCompletion,
     },
     Declarations, RecordingBundle,
 };
@@ -294,7 +295,7 @@ impl Reader {
                 file,
                 |manifest| Scan::new(manifest, retain),
                 Scan::push,
-                Scan::finish_evidence,
+                |scan, end, parent, _| scan.finish_evidence(end, parent),
             )
         })
     }
@@ -321,7 +322,11 @@ impl Reader {
             file,
             |manifest| Import::<C>::new(app, manifest),
             Import::push,
-            Import::finish_evidence,
+            |import, end, parent, change| {
+                import
+                    .with_override_evidence(change)
+                    .finish_evidence(end, parent)
+            },
         )
     }
 
@@ -330,7 +335,7 @@ impl Reader {
         file: &mut impl Read,
         start: impl FnOnce(&Manifest) -> Result<S>,
         push: impl Fn(&mut S, Event<'_>) -> Result<()>,
-        finish: impl FnOnce(S, FinalEvidence, Option<[u8; 32]>) -> Result<T>,
+        finish: impl FnOnce(S, FinalEvidence, Option<[u8; 32]>, Option<OverrideEvidence>) -> Result<T>,
     ) -> Result<T> {
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
@@ -361,6 +366,18 @@ impl Reader {
         if opcode == op::ATTACHMENT && attachment_name(&section.body)? == format::PARENT {
             let bytes = attachment(&section.body, format::PARENT)?;
             parent = Some(bytes.try_into().context("invalid parent digest length")?);
+            opcode = section.next(file)?;
+        }
+        let mut change = None;
+        if opcode == op::ATTACHMENT && attachment_name(&section.body)? == format::OVERRIDE {
+            let evidence = OverrideEvidence::decode(attachment(&section.body, format::OVERRIDE)?)?;
+            ensure!(
+                evidence.schema.encoding == 1,
+                "incompatible override encoding"
+            );
+            serde_json::from_slice::<serde_json::Value>(&evidence.schema.description)
+                .context("invalid override schema JSON")?;
+            change = Some(evidence);
             opcode = section.next(file)?;
         }
         let completion = loop {
@@ -428,6 +445,10 @@ impl Reader {
             magic == mcap::MAGIC && file.read(&mut [0])? == 0,
             "invalid MCAP end magic or trailing bytes"
         );
-        finish(state, completion, parent)
+        ensure!(
+            change.is_none() || matches!(completion, FinalEvidence::Execution(_)),
+            "scenario cannot have an override"
+        );
+        finish(state, completion, parent, change)
     }
 }

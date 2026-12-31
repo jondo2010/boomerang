@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 pub(crate) const MANIFEST: &str = "boomerang.manifest.v1";
 /// Optional immediate source file digest.
 pub(crate) const PARENT: &str = "boomerang.parent.blake3.v1";
+/// Optional application-defined change to the source settings.
+pub(crate) const OVERRIDE: &str = "boomerang.override.v1";
 /// Final evidence attachment and digest context.
 pub(crate) const COMPLETION: &str = "boomerang.completion.v1";
 /// Exclusive authored input horizon and stream summaries.

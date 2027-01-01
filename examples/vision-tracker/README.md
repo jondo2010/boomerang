@@ -189,20 +189,19 @@ The [VisionTracker composite](src/components/vision.rs) connects [Controls](src/
 Each child keeps its internal interface with its implementation.
 
 [The tracker](src/lib.rs) selects the inputs and display for one deployment.
-All three modes use the same tracker, bounded detector queue and physical reply path.
+All four configurations use the same tracker.
 
-| Role | Live camera | Footage replay | Synthetic demo |
-| --- | --- | --- | --- |
-| Commands | Keyboard | Recorded commands | Keyboard |
-| Frames | Camera | Recorded frames | SyntheticCamera |
-| Inference | Burn | Burn | Rectangle detection |
-| Display | Viewer or Headless | Viewer or Headless | Terminal |
+| Role | Live camera | Footage replay | Tracker replay | Synthetic demo |
+| --- | --- | --- | --- | --- |
+| Commands | Keyboard | Recorded commands | Recorded commands | Keyboard |
+| Frames | Camera | Recorded frames | Recorded frames | SyntheticCamera |
+| Inference | Burn | Burn | Recorded replies | Rectangle detection |
+| Display | Viewer or Headless | Viewer or Headless | None | Terminal |
 
-Recording activates only the two delivery streams at the vision inputs.
-The [input profile](src/application.rs) identifies the camera and keyboard as replaceable sources.
-The utility runner validates the recording before device startup. It substitutes the recorded deliveries during deployment.
-The scheduler delivers each saved value at its recorded tag.
-The tracker generates new detector requests.
+One recording contains the streams required by both [replay profiles](src/application.rs).
+The utility runner validates the recording before device startup.
+The scheduler delivers each selected input at its recorded tag.
+Footage replay sends new requests to Burn. Tracker replay checks each request before it delivers the corresponding recorded reply.
 
 Use [Cargo replay tools](../../cargo-boomerang/README.md#replay-tools) to compare two recordings.
 
@@ -210,7 +209,8 @@ Use [Cargo replay tools](../../cargo-boomerang/README.md#replay-tools) to compar
 cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
-For camera recordings, this compares delivered inputs and termination. The files contain no detector results.
+Comparison checks the recorded streams and termination in two compatible files.
+This includes detector replies and tracker decisions when both files contain incident evidence.
 
 The [camera reactor](src/components/camera.rs) opens the device during initialization.
 Its capture thread replaces the latest frame. Only the first pending frame needs a notification.

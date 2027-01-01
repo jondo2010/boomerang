@@ -13,7 +13,8 @@ cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
 Compare two executions or two authored input scenarios.
-A match covers only recorded evidence. For example, camera input recordings contain no detector results.
+A match covers only recorded evidence. An input-only recording can establish that the same frames and commands arrived at the same tags.
+The vision tracker also records detector replies and tracker decisions, so a comparison can check those streams too.
 
 ## Ownership
 

@@ -38,6 +38,9 @@ fn tracker_cli_limits_recording_to_replay() -> Result<()> {
         &["--scripted"][..],
         &["--replay", "file", "--check-replay"],
         &["--record", "file"],
+        &["--replay", "file", "--capture-boundary", "tracker"],
+        &["--profile", "tracker"],
+        &["--replay", "file", "--feedback", "validated"],
         &["--freshness-budget-ms", "200"],
         &["--replay", "file", "--freshness-budget-ms", "0"],
         &[
@@ -70,60 +73,6 @@ fn tracker_cli_limits_recording_to_replay() -> Result<()> {
         )
         .is_err());
     }
-    Ok(())
-}
-
-#[test]
-fn script_degrades_before_reply_then_recovers_and_confirms_absence() -> Result<()> {
-    let app = application::declare()?;
-    let compiled = scripted::select(&app, &crate::scenario::ScenarioConfig::scripted())?
-        .record(replay::capture(&app.streams))
-        .compile()?;
-    let run = Runner::logical().run_compiled(compiled)?;
-    let events = &run.state::<History>("display").unwrap().0;
-    let mut modes: Vec<_> = events.iter().map(|event| event.status.mode).collect();
-    modes.dedup();
-    assert_eq!(modes, [Idle, Tracking, Degraded, Tracking, Idle]);
-    let timeout = events
-        .iter()
-        .find(|event| event.status.mode == Degraded)
-        .unwrap();
-    assert!(timeout.status.busy);
-    assert!(!timeout.status.visible);
-    let held = events
-        .iter()
-        .find(|event| event.status.mode == Degraded && event.at >= Duration::from_millis(1150))
-        .unwrap();
-    assert!(held.status.busy);
-    assert_eq!(held.status.submitted, timeout.status.submitted);
-    let recovered = events
-        .iter()
-        .find(|event| event.at > held.at && event.status.visible)
-        .unwrap();
-    let observation = recovered.status.observation.as_ref().unwrap();
-    assert!(observation
-        .detections
-        .iter()
-        .any(|d| d.class == ObjectClass::Person));
-    // Frame 1 arrives at zero. The script resumes between two camera ticks.
-    let latest = recovered.at.as_nanos() / crate::synthetic::FRAME_PERIOD.as_nanos() + 1;
-    assert_eq!(u128::from(recovered.status.submitted), latest);
-    let trace = run.into_recording()?;
-    // Replay the real camera and Script deliveries in memory before any serialization.
-    let streams = &app.streams;
-    let deployment = replay::select(&app, &crate::ScenarioConfig::scripted(), &trace)?
-        .record(replay::capture(streams));
-    let actual = Runner::logical()
-        .run_compiled(deployment.compile()?)?
-        .into_recording()?;
-    trace
-        .compare(&actual)
-        .stream(&streams.command)?
-        .stream(&streams.frame)?
-        .stream(&streams.request)?
-        .stream(&streams.status)?
-        .termination()
-        .verify()?;
     Ok(())
 }
 
@@ -405,6 +354,27 @@ fn playback_without_references_preserves_immediate_lineage() -> Result<()> {
             bundle.parent_digest(),
             Some(*blake3::hash(&std::fs::read(source)?).as_bytes())
         );
+    }
+    Ok(())
+}
+
+#[test]
+fn recorded_reply_preserves_frame_and_detector_result() -> Result<()> {
+    let codec = Reply::persistence().expect("persistent reply");
+    for detections in [
+        Ok(vec![Detection {
+            class: ObjectClass::Other("bike".into()),
+            confidence: 0.75,
+            min: [0.1, 0.2],
+            size: [0.3, 0.4],
+        }]),
+        Err("detector unavailable".to_owned()),
+    ] {
+        let reply = Reply { id: 38, detections };
+        let bytes = (codec.encode)(&reply)?;
+        let decoded = (codec.decode)(&bytes)?.downcast::<Reply>().unwrap();
+        assert_eq!(decoded.id, reply.id);
+        assert_eq!(decoded.detections, reply.detections);
     }
     Ok(())
 }

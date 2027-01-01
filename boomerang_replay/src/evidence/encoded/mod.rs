@@ -86,9 +86,22 @@ impl Scan {
         completion: FinalEvidence,
         parent: Option<[u8; 32]>,
     ) -> Result<Encoded> {
-        let (history, summaries) =
-            self.validation
-                .finish_evidence(completion, parent, Recording::default())?;
+        self.finish_with_dependencies(completion, parent, None)
+    }
+
+    /// Validate the reference graph without adding it to logical comparison.
+    pub fn finish_with_dependencies(
+        self,
+        completion: FinalEvidence,
+        parent: Option<[u8; 32]>,
+        dependencies: Option<DependencyEvidence>,
+    ) -> Result<Encoded> {
+        let (history, summaries) = self.validation.finish_evidence(
+            completion,
+            parent,
+            Recording::default(),
+            dependencies,
+        )?;
         Ok(Encoded {
             selection: self.selection,
             summaries,

@@ -125,6 +125,15 @@ pub trait Resource {
         None
     }
 
+    /// Project a typed codec factory from an interface without constructing the payload.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    fn capability(_: TypeId) -> Option<PortCapability>
+    where
+        Self: Sized,
+    {
+        None
+    }
     /// Return the stable schema key for a payload type known to this resource.
     /// Resources without payloads use the default implementation.
     fn payload_key(_: TypeId) -> Option<&'static str>
@@ -154,6 +163,10 @@ macro_rules! port {
             }
         }
         impl<T: PortPayload> Resource for $name<T> {
+            #[cfg(feature = "persistence")]
+            fn capability(id: TypeId) -> Option<PortCapability> {
+                (id == TypeId::of::<T>()).then(PortCapability::of::<T>)
+            }
             fn payload_key(id: TypeId) -> Option<&'static str> {
                 schema::key::<T>(id)
             }

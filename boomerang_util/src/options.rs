@@ -14,7 +14,7 @@ pub struct RunnerOptions {
     #[command(flatten)]
     telemetry: telemetry::Options,
 
-    /// Trace reactions to stderr. Optionally specify a tracing filter.
+    /// Trace to stderr. The default filter selects reactions. Use boomerang::replay=debug for replay decisions.
     #[arg(long, num_args = 0..=1, default_missing_value = "boomerang::reaction=trace", value_name = "FILTER")]
     trace: Option<EnvFilter>,
 
@@ -41,7 +41,7 @@ impl RunnerOptions {
     }
 
     /// Start diagnostics for a build without scheduler observation sources.
-    pub fn start(self) -> Result<RunnerDiagnostics> {
+    pub fn start(mut self) -> Result<RunnerDiagnostics> {
         #[cfg(feature = "hosted-telemetry")]
         anyhow::ensure!(
             self.telemetry.telemetry_endpoint.is_none(),
@@ -51,11 +51,15 @@ impl RunnerOptions {
     }
 
     /// Install the selected subscriber before the deployment starts workers.
-    fn start_tracing(self) -> Result<RunnerDiagnostics> {
-        let _trace = self.trace.map(crate::tracing_setup::init_with_filter);
+    pub(crate) fn start_tracing(&mut self) -> Result<RunnerDiagnostics> {
+        let _trace = self
+            .trace
+            .take()
+            .map(crate::tracing_setup::init_with_filter);
         #[cfg(feature = "bounded-tracing")]
         let _capture = self
             .bounded_trace
+            .take()
             .map(|records| {
                 use crate::tracing_setup::{
                     init_bounded_tracing, BoundedTracingConfig, LevelFilter,
@@ -66,6 +70,7 @@ impl RunnerOptions {
                     targets: &[
                         "boomerang::runtime",
                         "boomerang::reaction",
+                        "boomerang::replay",
                         "boomerang::coordination",
                     ],
                     ..Default::default()

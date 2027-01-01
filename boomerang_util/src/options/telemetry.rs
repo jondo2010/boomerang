@@ -35,7 +35,7 @@ impl RunnerOptions {
     /// Start diagnostics for a process with one or more scheduler sources.
     /// Compute the artifact identity only when the user selects an endpoint.
     pub fn start_with_telemetry(
-        self,
+        mut self,
         artifact_id: impl FnOnce() -> std::io::Result<[u8; 32]>,
         process_id: &'static str,
         process_incarnation: u64,

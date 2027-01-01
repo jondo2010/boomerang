@@ -646,3 +646,147 @@ fn parallel_return_case(failing: bool) {
         false,
     );
 }
+
+#[test]
+fn verification_stop_drains_an_independent_callback_without_completing_the_tag() {
+    use core::ops::ControlFlow;
+    struct Probe(bool);
+    impl RetainedResults<()> for Probe {
+        const VERIFY: bool = true;
+        const CAPTURE: bool = true;
+        fn verify(&mut self, event: Verification) -> Result<ControlFlow<()>, ExecutionError> {
+            match event {
+                Verification::BeforeDispatch(reaction, _) if reaction == ReactionIndex::new(1) => {
+                    self.0 = true;
+                    return Ok(ControlFlow::Break(()));
+                }
+                Verification::Complete(_) => panic!("interrupted tag cannot complete"),
+                _ => {}
+            }
+            Ok(ControlFlow::Continue(()))
+        }
+    }
+    fixture(
+        |image| {
+            let mut machine = machine(image.reborrow());
+            let first = dispatch(&mut machine);
+            let signal = crate::execution::failure::DeterministicSignal::default();
+            let mut gate = DeterministicGate::<2, 8>::new(image, profile().epoch).unwrap();
+            let mut probe = Probe(false);
+            let mut outstanding = Some(first);
+            for _ in 0..1024 {
+                let mut output = StepOutput::new();
+                machine
+                    .advance_handoff_with_signal(&mut gate, &signal, &mut output, &mut probe)
+                    .unwrap();
+                match output.take() {
+                    Handoff::Invoke { .. } => panic!("unexpected dispatch after divergence"),
+                    Handoff::Terminal(result) => {
+                        assert!(outstanding.is_none());
+                        assert_eq!(result, Terminal::Aborted);
+                        assert_eq!(machine.active_invocations(), 0);
+                        assert_eq!(
+                            machine
+                                .direct_effects(ReactorIndex::new(0))
+                                .unwrap()
+                                .commitments,
+                            1
+                        );
+                        return;
+                    }
+                    _ => {}
+                }
+                if let Some(invocation) = outstanding.take_if(|_| probe.0) {
+                    machine
+                        .record_return(returned(
+                            invocation,
+                            OutputOutcome::Direct(DirectOutcome::Committed),
+                        ))
+                        .unwrap();
+                }
+            }
+            panic!("verification stop did not drain");
+        },
+        false,
+        false,
+    );
+}
+
+/// The first journal can stop verification while the driver waits to import the second.
+#[test]
+fn verification_discards_the_waiting_batch_journal_in_the_same_turn() {
+    use crate::execution::{
+        driver::{BatchDriver, Bindings as DriverBindings, DriverStep, ExecutionPolicy, NoClock},
+        failure::DeterministicSignal,
+        invocation::CallbackOutcome,
+    };
+    use core::ops::ControlFlow;
+    #[derive(Default)]
+    struct Probe {
+        commands: [Option<Command>; 1],
+        callbacks: usize,
+        accepted: usize,
+        discarded: bool,
+    }
+    impl DriverBindings<()> for Probe {
+        const VERIFY: bool = true;
+        fn invoke<S: SchedulerStorage, E: EffectPolicy<Permits = ()>>(
+            &mut self,
+            _: ReactionIndex,
+            _: crate::execution::driver::CallbackAccess<'_, ()>,
+            _: &Machine<'_, S, E>,
+        ) -> CallbackOutcome {
+            self.callbacks += 1;
+            self.commands[0] = Some(Command::Stop(StopRequest::Graceful {
+                delay: Duration::ZERO,
+            }));
+            CallbackOutcome::unit()
+        }
+        fn verify(&mut self, at: Verification) -> Result<ControlFlow<()>, ExecutionError> {
+            if at == Verification::Accepted {
+                self.accepted += 1;
+                return Ok(ControlFlow::Break(()));
+            }
+            Ok(ControlFlow::Continue(()))
+        }
+        fn discard_batch_results(&mut self) {
+            self.discarded = true;
+        }
+        fn commands(&mut self) -> &mut [Option<Command>] {
+            &mut self.commands
+        }
+        fn release(&mut self, _: PayloadHandle) {
+            panic!("unexpected payload");
+        }
+    }
+    let base = batch();
+    let image = LocalScheduleView::new(
+        base.enclave().reborrow(),
+        LocalScheduleImage {
+            capacities: LocalCapacityImage {
+                work_per_turn: 4,
+                ..base.local().capacities
+            },
+            ..*base.local()
+        },
+    )
+    .unwrap();
+    let mut machine = machine(image.reborrow());
+    let mut gate = DeterministicGate::<2, 8>::new(image, profile().epoch).unwrap();
+    let signal = DeterministicSignal::default();
+    let mut driver = BatchDriver::<_, (), 2, 4>::new(NoClock, 2).unwrap();
+    let mut probe = Probe::default();
+    for _ in 0..256 {
+        if let DriverStep::Terminal(end) = driver
+            .step(&mut machine, &mut gate, &signal, &mut probe)
+            .unwrap()
+        {
+            assert_eq!(end, Terminal::Aborted);
+            assert!(probe.discarded);
+            assert_eq!((probe.callbacks, probe.accepted), (2, 1));
+            assert_eq!(machine.active_invocations(), 0);
+            return;
+        }
+    }
+    panic!("driver did not retire the interrupted batch");
+}

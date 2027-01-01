@@ -10,6 +10,23 @@ pub struct Playback<T> {
     next: usize,
 }
 
+/// A hosted cursor retains the concrete payload's clone operation across type erasure.
+pub trait HostedPlayback: Send + Sync {
+    /// Return the next unconsumed delivery tag.
+    fn next_tag(&self) -> Option<Tag>;
+    /// Transfer a clone of the current occurrence to hosted storage at its exact tag.
+    fn take_boxed(&mut self, tag: Tag) -> Option<Box<dyn Any + Send + Sync>>;
+}
+
+impl<T: Clone + Send + Sync + 'static> HostedPlayback for Playback<T> {
+    fn next_tag(&self) -> Option<Tag> {
+        self.next_tag()
+    }
+    fn take_boxed(&mut self, tag: Tag) -> Option<Box<dyn Any + Send + Sync>> {
+        Some(Box::new(self.take_at(tag)?.clone()))
+    }
+}
+
 impl Recording {
     /// Validate the required delivery and create a fresh cursor at application startup.
     pub fn delivery<T: 'static>(
@@ -17,6 +34,29 @@ impl Recording {
         owner: &Streams,
         destination: &PortId,
     ) -> Result<Playback<T>> {
+        let events = self
+            .delivery_history::<T>(owner, destination)?
+            .events()
+            .downcast_ref::<Arc<Vec<RecordedEvent<T>>>>()
+            .context("wrong delivery type")?;
+        Playback::new(events.clone())
+    }
+
+    /// Check the declared type before handing an erased cursor to a hosted provider.
+    pub fn hosted_delivery<T: 'static>(
+        &self,
+        owner: &Streams,
+        destination: &PortId,
+    ) -> Result<Box<dyn HostedPlayback>> {
+        self.delivery_history::<T>(owner, destination)?.playback()
+    }
+
+    /// Both cursor forms require the same declaration, coverage and shutdown evidence.
+    fn delivery_history<T: 'static>(
+        &self,
+        owner: &Streams,
+        destination: &PortId,
+    ) -> Result<&dyn History> {
         let boundary = self.complete_boundary()?;
         let i = self
             .index
@@ -27,15 +67,12 @@ impl Recording {
             Arc::ptr_eq(&owner.0, origin),
             "incompatible recording for {destination}"
         );
-        let events = stream
-            .events()
-            .downcast_ref::<Arc<Vec<RecordedEvent<T>>>>()
-            .context("wrong delivery type")?;
+        ensure!(stream.payload() == TypeId::of::<T>(), "wrong delivery type");
         ensure!(
-            events.last().is_none_or(|event| event.tag < boundary),
+            stream.last_tag().is_none_or(|tag| tag < boundary),
             "cannot replay a shutdown delivery at {destination} ({boundary})"
         );
-        Playback::new(events.clone())
+        Ok(stream.as_ref())
     }
 }
 

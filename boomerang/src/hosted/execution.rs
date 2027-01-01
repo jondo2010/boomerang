@@ -209,6 +209,18 @@ impl<V: PayloadSet> Lane<V> {
 
 impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<'_, V, C> {
     const CAPTURE: bool = C::ENABLED;
+    const VERIFY: bool = C::VERIFY;
+    #[cfg(feature = "replay")]
+    fn verification_limit(&self) -> core::ops::Bound<Tag> {
+        self.capture.verification_limit()
+    }
+    #[cfg(feature = "replay")]
+    fn verify(
+        &mut self,
+        point: Verification,
+    ) -> Result<core::ops::ControlFlow<()>, ExecutionError> {
+        self.capture.verify(point)
+    }
     fn guard(&self) -> Option<Tag> {
         self.capture.guard()
     }
@@ -404,6 +416,9 @@ pub fn run<V: PayloadSet + Send + Sync>(
 
 /// Terminal outcome and retained reactor states in stable instance order.
 pub struct Run {
+    /// Online verification evidence for isolated playback.
+    #[cfg(feature = "replay")]
+    pub(crate) report: Option<Box<crate::ReplayReport>>,
     /// Histories and completion evidence when this run recorded streams.
     #[cfg(feature = "replay")]
     pub(crate) recording: Option<Box<Recorder>>,
@@ -417,6 +432,12 @@ pub struct Run {
     states: BTreeMap<String, Callback>,
 }
 impl Run {
+    /// Inspect isolated replay outcomes independently of candidate capture.
+    #[cfg(feature = "replay")]
+    pub fn replay_report(&self) -> Option<&crate::ReplayReport> {
+        self.report.as_deref()
+    }
+
     /// Extract sealed evidence from a run that activated recording.
     #[cfg(feature = "replay")]
     pub fn into_recording(self) -> Result<crate::Recording> {
@@ -472,6 +493,9 @@ pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
 }
 /// Connects physical input producers and telemetry to one run.
 pub(crate) struct Inputs<V> {
+    /// Optional isolated replay checker for this image.
+    #[cfg(feature = "replay")]
+    pub(crate) validation: Option<Box<crate::deferred::validation::Monitor>>,
     /// Exact recorded input tags require logical pacing even without output capture.
     #[cfg(feature = "replay")]
     pub(crate) replay: bool,
@@ -490,6 +514,8 @@ impl<V> Default for Inputs<V> {
         Self {
             #[cfg(feature = "replay")]
             replay: false,
+            #[cfg(feature = "replay")]
+            validation: None,
             #[cfg(feature = "replay")]
             recording: None,
             observer: Default::default(),
@@ -515,6 +541,28 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
         #[cfg(feature = "replay")]
         let inputs = {
             let mut inputs = inputs;
+            if let Some(mut monitor) = inputs.validation.take() {
+                #[cfg(feature = "hosted-tracing")]
+                let _attempt = monitor.span.clone().entered();
+                if options.pacing != Pacing::Logical {
+                    let error = anyhow::anyhow!("isolated replay requires logical pacing");
+                    #[cfg(feature = "hosted-tracing")]
+                    crate::deferred::diagnostics::reject(&error);
+                    return Err(error);
+                }
+                let mut options = options;
+                monitor.prepare(inputs.recording.take(), options.timeout.take());
+                let result = execute(
+                    view,
+                    image,
+                    exports,
+                    slots,
+                    options,
+                    inputs,
+                    monitor.as_mut(),
+                );
+                return monitor.outcome(result);
+            }
             if inputs.replay || inputs.recording.is_some() {
                 ensure!(
                     options.pacing == Pacing::Logical && options.timeout.is_none(),
@@ -781,6 +829,8 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
         RunOutcome::Terminal(terminal) => Ok(Run {
             #[cfg(feature = "replay")]
             recording: bindings.capture.finish(),
+            #[cfg(feature = "replay")]
+            report: None,
             identity: None,
             overwrote_present_output: bindings.overwrote_present_output,
             terminal,

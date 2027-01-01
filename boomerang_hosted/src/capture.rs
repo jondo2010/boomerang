@@ -12,6 +12,21 @@ use {
 pub trait CaptureBinding {
     /// Enable accepted occurrence reporting.
     const ENABLED: bool;
+    /// Activate scheduler verification independently of output recording.
+    const VERIFY: bool = false;
+    /// Bound logical execution without requesting application shutdown.
+    #[cfg(feature = "replay")]
+    fn verification_limit(&self) -> core::ops::Bound<Tag> {
+        core::ops::Bound::Unbounded
+    }
+    /// Stop dispatch when validation rejects an accepted event or a silent interval.
+    #[cfg(feature = "replay")]
+    fn verify(
+        &mut self,
+        _: boomerang_runtime::sched::machine::Verification,
+    ) -> Result<core::ops::ControlFlow<()>, ExecutionError> {
+        Ok(core::ops::ControlFlow::Continue(()))
+    }
     /// Return the independent logical verification limit.
     fn guard(&self) -> Option<Tag> {
         None

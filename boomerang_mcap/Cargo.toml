@@ -6,7 +6,11 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+hosted-tracing = ["dep:tracing", "boomerang_replay/hosted-tracing"]
+
 [dependencies]
+tracing = { workspace = true, optional = true }
 anyhow.workspace = true
 blake3.workspace = true
 boomerang_replay = { workspace = true, features = ["persistence"] }

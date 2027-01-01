@@ -130,6 +130,7 @@ fn replay_generated_inputs_in_an_independent_process() -> anyhow::Result<()> {
         );
     }
 
+    check_isolation(temp.path(), &path, reference)?;
     std::fs::rename(&path, temp.path().join("moved.mcap"))?;
     let compare = |budget: &str| {
         Command::new(env!("CARGO_BIN_EXE_vision-tracker-compare"))
@@ -208,6 +209,7 @@ fn missing_quit_reaches_the_guard_without_replacing_the_destination() -> anyhow:
     )?;
     std::fs::write(&destination, b"old")?;
     let guarded = tracker_in(temp.path())
+        .arg("--trace=boomerang::replay=info")
         .arg("--replay")
         .arg(&path)
         .arg("--record")
@@ -216,6 +218,114 @@ fn missing_quit_reaches_the_guard_without_replacing_the_destination() -> anyhow:
     assert!(!guarded.status.success());
     let error = String::from_utf8(guarded.stderr)?;
     assert!(error.contains("verification limit reached"), "{error}");
+    for endpoint in ["vision/command", "vision/frame"] {
+        assert!(
+            error.lines().any(|line| line.contains(endpoint)
+                && line.contains("count=0")
+                && !line.contains("first=")
+                && !line.contains("last=")),
+            "{error}"
+        );
+    }
     assert_eq!(std::fs::read(&destination)?, b"old");
+    Ok(())
+}
+
+fn check_isolation(dir: &Path, scenario: &Path, control: &str) -> anyhow::Result<()> {
+    let saved = tracker_in(dir)
+        .arg("--replay")
+        .arg(scenario)
+        .args(["--record", "boundary.mcap", "--capture-boundary", "tracker"])
+        .output()?;
+    assert!(saved.status.success(), "{saved:?}");
+    let isolated = |args: &[&str]| {
+        tracker_in(dir)
+            .args(["--replay", "boundary.mcap", "--profile", "tracker"])
+            .args(args)
+            .output()
+    };
+    let same = isolated(&["--record", "isolated.mcap"])?;
+    assert!(same.status.success(), "{same:?}");
+    let app = declare()?;
+    let load = |name| Mcap::open(dir.join(name))?.load::<ScenarioConfig>(app.topology());
+    let reference = load("boundary.mcap")?;
+    let repeated = load("isolated.mcap")?;
+    assert_eq!(
+        repeated.history().requested_boundary()?,
+        Tag::new(Duration::from_millis(3700), 1)
+    );
+    let streams = &app.streams;
+    let reply = &reference.history().events(&streams.reply)?[10];
+    assert_eq!(
+        (reply.tag, reply.value.id),
+        (Tag::new(Duration::from_millis(1240), 1), 38)
+    );
+    load(control)?
+        .history()
+        .compare(reference.history())
+        .stream(&streams.command)?
+        .stream(&streams.frame)?
+        .stream(&streams.request)?
+        .stream(&streams.status)?
+        .termination()
+        .verify()?;
+    reference
+        .history()
+        .compare(repeated.history())
+        .stream(&streams.command)?
+        .stream(&streams.frame)?
+        .stream(&streams.reply)?
+        .stream(&streams.settings)?
+        .stream(&streams.request)?
+        .stream(&streams.status)?
+        .termination()
+        .verify()?;
+
+    for policy in [None, Some("validated"), Some("open-loop")] {
+        let mut args = vec!["--freshness-budget-ms", "200"];
+        if let Some(policy) = policy {
+            args.extend(["--feedback", policy]);
+        }
+        let result = isolated(&args)?;
+        let text = String::from_utf8(result.stderr)?;
+        assert!(
+            text.contains(&format!("status #82 at {}", ms(810))),
+            "{text}"
+        );
+        assert!(
+            text.contains("Visibility expected false, actual true"),
+            "{text}"
+        );
+        if policy == Some("open-loop") {
+            assert!(text.contains("OpenLoop replay failed"), "{text}");
+            assert!(!text.contains("vision/reply unverified"), "{text}");
+            assert!(!text.contains("request #11"), "{text}");
+        } else {
+            assert!(
+                text.contains(&format!("vision/reply unverified from {}", ms(1240))),
+                "{text}"
+            );
+            assert!(
+                text.contains(&format!(
+                    "request #11 at {} expected frame 38, actual absent",
+                    ms(1240)
+                )),
+                "{text}"
+            );
+        }
+        if policy.is_none() {
+            assert!(result.status.success(), "{text}");
+            assert!(
+                text.contains(&format!(
+                    "Strict replay stopped by verification. Last completed tag {}",
+                    ms(1240)
+                )) && text.contains("Scheduler terminal Aborted"),
+                "{text}"
+            );
+        } else {
+            assert!(!result.status.success(), "{text}");
+            assert!(text.contains("unexpected inference reply"), "{text}");
+        }
+    }
     Ok(())
 }

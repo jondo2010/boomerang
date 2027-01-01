@@ -163,10 +163,19 @@ fn import_under_fresh_owner() -> Result<()> {
     };
     let (owner, [foreign, empty, _]) = declare()?;
     let port = PortIndex::new(0);
+    let sensor = boomerang_identity::ComponentInstanceId::new("sensor")?;
     let mut recorder = Recording::persistent()
         .capture(&foreign)
         .capture(&empty)
         .finish()
+        .with_dependencies(boomerang_replay::DependencySummary {
+            application: "tests".parse()?,
+            contracts: [(sensor.clone(), ("tests.sensor".into(), 1))].into(),
+            roots: [sensor.clone()].into(),
+            implementations: [(sensor, "sensor.v1".parse()?)].into(),
+            links: vec![],
+            relations: vec![],
+        })?
         .resolve(&owner, None, |_, _| Ok(()))?
         .bind(
             &[
@@ -190,6 +199,17 @@ fn import_under_fresh_owner() -> Result<()> {
     recorder.end(Terminal::Graceful, Some(later));
     let bundle = RecordingBundle::new(42u32, recorder.seal()?);
     let reference = bundle.history();
+    let mut other = Manifest::decode(&bundle.export()?.manifest().encode()?)?;
+    other.configuration = boomerang_codec::encode(&43u32)?;
+    let mut changed = Import::<u32>::new(&owner, &other)?;
+    let (end, evidence) = bundle
+        .export()?
+        .write_with_dependencies(|event| changed.push(event))?;
+    let error = changed
+        .finish_with_dependencies(end, None, evidence)
+        .err()
+        .unwrap();
+    assert!(error.to_string().contains("mismatched dependency evidence"));
     let export = bundle.export()?;
     let manifest = Manifest::decode(&export.manifest().encode()?)?;
     let mut events = vec![];

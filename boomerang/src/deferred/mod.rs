@@ -11,9 +11,19 @@ use anyhow::Result;
 use std::any::{type_name, TypeId};
 
 #[cfg(feature = "replay")]
+mod boundary;
+#[cfg(all(feature = "replay", feature = "hosted-tracing"))]
+pub(crate) mod diagnostics;
+#[cfg(feature = "replay")]
+pub(crate) mod validation;
+#[cfg(feature = "replay")]
+pub use validation::Replay;
+#[cfg(feature = "replay")]
 mod provider;
 #[cfg(feature = "replay")]
 mod replay;
+#[cfg(feature = "replay")]
+pub use boundary::*;
 
 #[cfg(feature = "replay")]
 use replay::Adapter;
@@ -89,9 +99,7 @@ impl DeferredBuilder {
             .draft
             .declare(path, contract::<P>(None)?, None, P::ports)?;
         #[cfg(feature = "persistence")]
-        if let Some(id) = P::interface_contract() {
-            self.streams.root(path, id);
-        }
+        self.project::<P>(path, &instance)?;
         Ok(instance)
     }
 
@@ -112,9 +120,7 @@ impl DeferredBuilder {
             Interface::<I>::ports,
         )?;
         #[cfg(feature = "persistence")]
-        if let Some(id) = Interface::<I>::interface_contract() {
-            self.streams.root(path, id);
-        }
+        self.project::<Interface<I>>(path, &instance)?;
         Ok(instance)
     }
 
@@ -194,6 +200,14 @@ impl Deployment<'_> {
         mut self,
         roots: impl IntoIterator<Item = &'a ComponentInstanceId>,
     ) -> Result<Self> {
+        #[cfg(feature = "replay")]
+        {
+            anyhow::ensure!(
+                self.recording.validation.is_none(),
+                "replay already selected a boundary"
+            );
+            self.recording.selected = true;
+        }
         self.selection.include_only(roots)?;
         Ok(self)
     }

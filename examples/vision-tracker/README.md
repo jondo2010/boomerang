@@ -164,6 +164,64 @@ let report = compare_freshness("reference.mcap", "experiment.mcap", budget)?;
 println!("{report}");
 ```
 
+## Inspect replay and recording metadata
+
+```sh
+cargo run -p vision-tracker -- --replay scenario.mcap --record reference.mcap --trace=boomerang::replay=info
+```
+
+INFO shows each validated input file and each flushed MCAP file. Only `Published recording` confirms that the tracker replaced the destination.
+The scenario horizon excludes its final tag. The execution horizon includes its final tag.
+Each stream shows its role, endpoint, schema key and occurrence count. Nonempty streams also show the first and last tags as `offset+microstep`.
+A zero count identifies a selected stream with no events. Missing streams have no entry.
+DEBUG adds deployment and verification decisions. TRACE also shows individual occurrences.
+
+## Replay the tracker without inference
+
+Use the generated scenario to capture a reference with actual detector replies.
+
+```sh
+cargo run -p vision-tracker -- --replay scenario.mcap --record boundary.mcap --capture-boundary tracker
+cargo run -p vision-tracker -- --replay boundary.mcap --profile tracker --trace=boomerang::replay=debug
+```
+
+The reference uses recorded commands and frames. Camera settings cannot change these frames.
+Simulated inference consumes requests and settings. The capture includes both publications, all three input deliveries and every status before display filtering.
+An ordinary recording lacks reply deliveries. The tracker profile rejects incomplete evidence before reactor initialization.
+
+The profile keeps Controls, Tracker and Visualization inside the vision root.
+It excludes commands, camera, inference and display. It delivers recorded replies at their original tags.
+Unchanged playback reproduces 5 commands, 111 frames, 63 requests and 371 statuses.
+The application shuts down at (3700 ms, 1). Add `--record isolated.mcap` to save all six histories.
+
+Change the freshness budget. Inspect the first event that invalidates feedback.
+
+```sh
+cargo run -p vision-tracker -- --replay boundary.mcap --profile tracker --freshness-budget-ms 200 --trace=boomerang::replay=trace
+```
+
+The profile compares statuses without stopping. At (810 ms, 0), status 82 changes visibility from false to true.
+At (1240 ms, 0), request 11 for frame 38 is absent.
+Strict feedback stops dispatch before the recorded reply at (1240 ms, 1).
+This deliberate stop returns success with scheduler status `Aborted`. The application did not request shutdown.
+A recording request fails for this incomplete execution. The destination stays unchanged.
+
+Try the two continuation policies independently.
+
+```sh
+cargo run -p vision-tracker -- --replay boundary.mcap --profile tracker --feedback validated --freshness-budget-ms 200
+cargo run -p vision-tracker -- --replay boundary.mcap --profile tracker --feedback open-loop --freshness-budget-ms 200
+```
+
+Validated replay marks replies unverified from (1240 ms, 0). Open-loop replay skips feedback verification.
+Both supply the original reply. The tracker has no outstanding frame and rejects it with `unexpected inference reply`.
+Both commands return a nonzero exit code. The partial report retains the earlier status difference.
+
+Tracing defaults to off. DEBUG explains selection and policy defaults. TRACE adds individual checks.
+The [deployment](src/deployments/replay.rs) uses `boomerang::Replay` for isolation.
+See the [framework example](../../boomerang/src/lib.rs) for boundary capture and report access.
+The application entry point `vision_tracker::Replay` keeps ordinary replay available.
+
 ## Run with a live camera
 
 The tracker uses Rerun SDK 0.47.0. Install the matching viewer once.
@@ -234,7 +292,7 @@ Each child keeps its internal interface with its implementation.
 | InferencePorts | Detector | SyntheticDetector | SimulatedInference |
 | DisplayPorts | Viewer | Terminal | History |
 
-Boomerang supplies recorded deliveries at the two input ports of the vision composite during replay.
+Ordinary replay supplies recorded commands and frames. The tracker profile also supplies recorded replies.
 The [in-memory test](src/tests.rs) compares replay with the [Script reactor and synthetic camera](src/deployments/scripted.rs).
 The [process tests](tests/persistence.rs) check recovery times and shutdown.
 
@@ -247,7 +305,7 @@ Both simulated detectors inspect the captured image and report the rectangle as 
 The tracker decides whether a person is present solely from the detections in the reply.
 
 `Detector` and `SyntheticDetector` share the `ThreadedDetector` reactor implementation.
-Both exercise the bounded queue and physical replies. The replay detector schedules replies in logical time.
+Both exercise the bounded queue and physical replies. The ordinary replay detector schedules replies in logical time.
 
 The [camera reactor](src/components/camera.rs) opens the device during initialization.
 Its capture thread replaces the latest frame. Only the first pending frame needs a notification.

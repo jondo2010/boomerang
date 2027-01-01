@@ -426,6 +426,32 @@ impl<T: crate::payload::Transfer> Out<'_, T> {
         )
     }
 }
+#[cfg(feature = "replay")]
+impl<T: 'static> Out<'_, T> {
+    /// Transfer a hosted replay value without boxing its payload a second time.
+    pub(crate) fn set_boxed(&mut self, value: Box<dyn Any + Send + Sync>) -> ReactionResult {
+        /// The hosted adapter consumes the original boxed value.
+        struct Delivery(Option<Box<dyn Any + Send + Sync>>, TypeId);
+        impl Publication for Delivery {
+            fn option(&mut self) -> &mut dyn Any {
+                &mut self.0
+            }
+            fn payload(&self) -> TypeId {
+                self.1
+            }
+            fn boxed(&mut self) -> Result<Box<dyn Any + Send + Sync>, Error> {
+                self.0.take().ok_or("absent output")
+            }
+        }
+        if !value.is::<T>() {
+            return self.frame.retain(Err("wrong delivery type"));
+        }
+        self.frame.retain(self.frame.sink.publish(
+            self.frame.destination(self.i),
+            &mut Delivery(Some(value), TypeId::of::<T>()),
+        ))
+    }
+}
 impl<'a, T: 'static> Param<'a> for Out<'a, T> {
     type Access = check::Write;
     type Value = T;

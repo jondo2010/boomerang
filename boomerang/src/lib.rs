@@ -22,6 +22,41 @@
 //! assert!(run.state::<Hello>("main").unwrap().0);
 //! ```
 //!
+//! ## Isolated replay
+//!
+//! Enable `persistence` to record a controller and its feedback. Select whole roots
+//! from one deferred application. Use the same boundary for capture and isolation.
+//! This example assumes an application with a controller and a typed status stream.
+//!
+//! ```ignore
+//! use boomerang::{CaptureBoundary, Recording, Replay};
+//!
+//! let boundary = app.topology().boundary([app.controller.id()])?;
+//! let capture = Recording::persistent()
+//!     .capture_boundary(&boundary)?
+//!     .capture(&app.streams.status)
+//!     .finish();
+//! let reference = app.deployment(config)?.record(capture).compile()?
+//!     .run_logical(None)?.into_recording()?;
+//!
+//! let replay = Replay::from(&reference)
+//!     .boundary(&boundary)
+//!     .compare(&app.streams.status);
+//! let run = app.deployment(config)?.replay(replay)?.compile()?.run_logical(None)?;
+//! let report = run.replay_report().unwrap();
+//! ```
+//!
+//! The reference supplies incoming deliveries at their original tags. By default,
+//! replay stops at the first feedback difference. Additional comparisons report
+//! differences without stopping. Omit `.compare(...)` to check only feedback.
+//! Select `.feedback(FeedbackPolicy::Validated)` to continue with affected inputs
+//! marked unverified. Open-loop replay skips feedback checks.
+//!
+//! A deliberate stop returns a run. Check the replay report separately from
+//! scheduler termination. On callback failure, `error.downcast_ref::<ReplayReport>()`
+//! gives the partial report. Preserve the error chain for the application cause.
+//! Use `replay_from()` for plain input substitution.
+//!
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 #![deny(unsafe_code, missing_docs)]
@@ -176,8 +211,6 @@ pub mod prelude {
     pub use crate::topology::{
         broadcast, connect, Connection, FlattenPorts, ReactorChildren, ReactorPorts,
     };
-    #[cfg(feature = "persistence")]
-    pub use crate::PersistentPayload;
     pub use crate::{
         builder_only, reactions, BankInfo, Child, Deadline, DeadlineInfo, DirectOutcome,
         EffectContract, Error, Initialize, Input, Inputs, Interface, InvocationResult, Logical,
@@ -187,6 +220,8 @@ pub mod prelude {
     };
     #[cfg(feature = "builder")]
     pub use crate::{config_factory, Bank, ConfiguredGraph, TopologyBuilder};
+    #[cfg(feature = "persistence")]
+    pub use crate::{CaptureBoundary, PersistentPayload};
     #[cfg(feature = "hosted")]
     pub use crate::{
         CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions, StopHandle,
@@ -195,7 +230,8 @@ pub mod prelude {
 
 #[cfg(feature = "replay")]
 pub use boomerang_replay::{
-    Capture, Comparison, Interval, Intervals, RecordedEvent, Recording, Stream,
+    Capture, Comparison, Difference, FeedbackPolicy, Interval, Intervals, Invalidation,
+    OnDifference, RecordedEvent, Recording, ReplayReport, ReplayStop, Stream, Validity,
 };
 
 /// Hosted recording storage.

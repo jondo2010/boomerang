@@ -49,6 +49,13 @@ pub struct RunnerCli {
 }
 
 impl RunnerCli {
+    /// Start the selected trace before source loading and compilation.
+    /// Keep the guard through error handling and completion. The compiled runner
+    /// still owns telemetry setup and does not restart this trace.
+    pub fn start_tracing(&mut self) -> Result<crate::RunnerDiagnostics> {
+        self.runner.diagnostics.start_tracing()
+    }
+
     /// Check before loading resources that only execution needs.
     pub fn graph_only(&self) -> bool {
         self.reaction_graph.is_some()
@@ -118,6 +125,12 @@ impl Runner {
             fast_forward: true,
             ..Self::default()
         }
+    }
+
+    /// Advance logical time without wall-clock waits. Preserve all diagnostics and limits.
+    pub fn with_logical_pacing(mut self) -> Self {
+        self.fast_forward = true;
+        self
     }
 
     /// Set the application timeout unless the caller already supplied an override.

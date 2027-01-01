@@ -31,6 +31,7 @@ impl Mcap {
         path: impl AsRef<Path>,
         bundle: &RecordingBundle<C>,
     ) -> Result<()> {
+        let path = path.as_ref();
         let export = bundle.export()?;
         let manifest = export.manifest();
         let epoch = manifest.epoch;
@@ -66,7 +67,7 @@ impl Mcap {
             channels.insert(stream.point()?, (id, 0u64));
         }
         let mut buffer = Vec::new();
-        let completion = export.write_evidence(|event| {
+        let (completion, dependencies) = export.write_with_dependencies(|event| {
             let (id, count) = channels
                 .get_mut(event.point)
                 .context("missing MCAP channel")?;
@@ -88,6 +89,9 @@ impl Mcap {
             *count += 1;
             Ok(())
         })?;
+        if let Some(evidence) = dependencies {
+            attach(&mut writer, format::DEPENDENCIES, evidence.encode()?)?;
+        }
         match completion {
             FinalEvidence::Execution(end) => {
                 attach(&mut writer, format::COMPLETION, end.encode()?)?
@@ -95,7 +99,16 @@ impl Mcap {
             FinalEvidence::Scenario(end) => attach(&mut writer, format::SCENARIO, end.encode()?)?,
         }
         writer.finish()?;
-        writer.into_inner().flush()?;
+        let mut output = writer.into_inner();
+        output.flush()?;
+        #[cfg(feature = "hosted-tracing")]
+        if tracing::enabled!(target: "boomerang::replay", tracing::Level::INFO) {
+            bundle.trace_summary(
+                "flushed",
+                path,
+                output.get_ref().metadata().ok().map(|m| m.len()),
+            );
+        }
         Ok(())
     }
 }

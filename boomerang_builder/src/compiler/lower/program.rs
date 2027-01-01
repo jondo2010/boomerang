@@ -33,7 +33,18 @@ impl LocalProgram {
         options: &local::PortableOptions,
         ports: Option<&mut std::collections::BTreeMap<crate::compiler::PortId, PortIndex>>,
     ) -> Result<Self, CompileError> {
-        let (deployment, mut schedules) = super::lower_portable(ports, &resolved, options)?;
+        Self::compile_with_providers(resolved, options, ports, None)
+    }
+
+    /// Add same-tag provider prerequisites before conflict ordering and resolve dispatch keys.
+    pub fn compile_with_providers(
+        resolved: DeploymentResolution<'_>,
+        options: &local::PortableOptions,
+        ports: Option<&mut super::LocalPorts>,
+        providers: Option<&mut crate::compiler::deferred::RecordedProviders>,
+    ) -> Result<Self, CompileError> {
+        let (deployment, mut schedules) =
+            super::lower_portable(ports, providers, &resolved, options)?;
         let invalid = || CompileError::InvalidDeployment {
             message:
                 "expected one local enclave with complete reactor declarations and local routes"

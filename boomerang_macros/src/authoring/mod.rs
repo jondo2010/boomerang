@@ -345,6 +345,12 @@ fn resource_impl(
         #(#checks)*
         impl #imp #api::Resource for #name #ty #bounds {
             #api::__builder_items!{#identity #wiring}
+            #api::__persistent_items! {
+                fn capability(id: ::core::any::TypeId)->::core::option::Option<#api::PortCapability>{
+                    #(if let ::core::option::Option::Some(capability)=<#types as #api::Resource>::capability(id){return ::core::option::Option::Some(capability);})*
+                    ::core::option::Option::None
+                }
+            }
             fn payload_key(id: ::core::any::TypeId)->::core::option::Option<&'static str>{
                 #(if let ::core::option::Option::Some(key)=<#types as #api::Resource>::payload_key(id){return ::core::option::Option::Some(key);})*
                 ::core::option::Option::None

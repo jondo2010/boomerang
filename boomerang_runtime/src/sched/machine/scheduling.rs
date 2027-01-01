@@ -326,7 +326,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                         if let (EventTarget::LocalPort(port), Some(binding)) =
                             (target, typed.as_deref_mut())
                         {
-                            binding.accepted(Accepted::Port(port, tag), self)?;
+                            self.observe_accepted(binding, Accepted::Port(port, tag))?;
                         }
                     }
                     let Phase::Propagate(action, triggers) = self.phase else {

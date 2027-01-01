@@ -387,13 +387,14 @@ pub(super) fn lower(
 ) -> Result<OwnedCompiledDeployment, CompileError> {
     validate_policies(deployment)?;
     let slots = descriptor_slots(deployment)?;
-    let analysis = analyze(deployment, None)?;
+    let analysis = analyze(deployment, None, &[])?;
     lower_image(None, deployment, &analysis, &slots)
 }
 
 /// Resolve portable policies before selecting levels and local schedules.
 pub(super) fn lower_portable(
     ports: Option<&mut LocalPorts>,
+    mut providers: Option<&mut super::deferred::RecordedProviders>,
     deployment: &DeploymentResolution<'_>,
     options: &PortableOptions,
 ) -> Result<(OwnedCompiledDeployment, Vec<OwnedLocalSchedule>), CompileError> {
@@ -457,7 +458,8 @@ pub(super) fn lower_portable(
                 message: message.into(),
             }
         })?;
-    let analysis = analyze(deployment, Some(&policies))?;
+    let sources = providers.as_ref().map_or(&[][..], |p| p.sources.as_slice());
+    let analysis = analyze(deployment, Some(&policies), sources)?;
     let mut image = lower_image(ports, deployment, &analysis, &slots)?;
     image.prepare_portable();
     let companions = image
@@ -483,6 +485,13 @@ pub(super) fn lower_portable(
                 .iter()
                 .map(|(key, id)| (*id, key))
                 .collect::<BTreeMap<_, _>>();
+            if let Some(providers) = providers.as_deref_mut() {
+                providers.deliveries = providers
+                    .sources
+                    .iter()
+                    .map(|source| (keys[&source.reaction], source.delivery.clone()))
+                    .collect();
+            }
             let dense = logical
                 .values()
                 .map(|id| policies[*id].image(&keys))
@@ -681,6 +690,7 @@ fn validate_policies(deployment: &DeploymentResolution<'_>) -> Result<(), Compil
 fn analyze(
     deployment: &DeploymentResolution<'_>,
     policies: Option<&policy::Policies>,
+    providers: &[super::deferred::RecordedProvider],
 ) -> Result<GlobalAnalysis, CompileError> {
     let topology = deployment.topology();
     let federation = analyze_federation_graph(
@@ -709,6 +719,7 @@ fn analyze(
             &reactions,
             &port_representatives,
             policies,
+            providers,
         )?);
     }
     Ok(GlobalAnalysis {

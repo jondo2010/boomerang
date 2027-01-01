@@ -6,18 +6,26 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     /// Imports failure and writes a bounded turn into the driver's handoff slot.
     pub(crate) fn advance_handoff_with_signal<
         G: AdmissionGate,
+        R: RetainedResults<E::Permits>,
         F: crate::execution::failure::FailureSignal,
     >(
         &mut self,
         gate: &mut G,
         signal: &F,
         output: &mut StepOutput<E::Permits>,
-        typed: &mut impl RetainedResults<E::Permits>,
+        typed: &mut R,
     ) -> Result<u32, ExecutionError> {
         if let Some(error) = signal.failure() {
             self.fail(error);
         }
-        let result = self.advance_into(gate, output, typed);
+        let result = self
+            .advance_into(gate, output, typed)
+            .and_then(|remaining| {
+                if R::VERIFY {
+                    self.verify_dispatch(output, typed)?;
+                }
+                Ok(remaining)
+            });
         if let Err(error) = result {
             // An invalid route publication can populate the slot before validation fails.
             output.0 = None;
@@ -30,6 +38,120 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         }
         result
     }
+
+    /// Hold the ticket until the binding verifies all immediate predecessors.
+    /// Both drivers receive tickets here, outside the admission gate.
+    fn verify_dispatch(
+        &mut self,
+        output: &mut StepOutput<E::Permits>,
+        typed: &mut impl RetainedResults<E::Permits>,
+    ) -> Result<(), ExecutionError> {
+        let Some(Handoff::Invoke { slot, .. }) = &output.0 else {
+            return Ok(());
+        };
+        let active = self.storage.invocation_values()[*slot].active.unwrap();
+        let point = Verification::BeforeDispatch(active.reaction, self.invocation_tag());
+        let decision = typed.verify(point);
+        if matches!(decision, Ok(core::ops::ControlFlow::Continue(()))) {
+            return Ok(());
+        }
+        let Handoff::Invoke { slot, permits } = output.take() else {
+            unreachable!()
+        };
+        // Keep the original error if permit cleanup also fails.
+        if let Err(error) = decision {
+            self.fail(error);
+        }
+        let canceled = self.cancel_invocation(self.export_ticket(slot, permits));
+        let _ = decision?;
+        canceled?;
+        self.request_stop(StopRequest::Abort)?;
+        output.emit(Handoff::Continue);
+        Ok(())
+    }
+
+    /// Stop at acceptance before a fused publication can select more work.
+    #[inline]
+    pub(super) fn observe_accepted<R: RetainedResults<E::Permits>>(
+        &mut self,
+        typed: &mut R,
+        event: Accepted,
+    ) -> Result<(), ExecutionError> {
+        if R::VERIFY && self.failure.is_some() {
+            return Ok(());
+        }
+        typed.accepted(event, self)?;
+        if R::VERIFY && typed.verify(Verification::Accepted)?.is_break() {
+            self.request_stop(StopRequest::Abort)?;
+        }
+        Ok(())
+    }
+
+    /// Report cleanup of a normal tag only. Abort and failure use separate drain stages.
+    #[inline]
+    pub(super) fn verify_completion<R: RetainedResults<E::Permits>>(
+        &mut self,
+        previous: Option<Tag>,
+        typed: &mut R,
+    ) -> Result<(), ExecutionError> {
+        if R::VERIFY && self.current.is_none() && self.failure.is_none() {
+            if let Some(tag) = previous {
+                if typed.verify(Verification::Complete(tag))?.is_break() {
+                    self.request_stop(StopRequest::Abort)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Closed logical runs have no external arrivals. Only the queue and application
+    /// boundary can end the silent interval, including when the queue becomes empty.
+    fn check_verification<R: RetainedResults<E::Permits>>(
+        &mut self,
+        typed: &mut R,
+    ) -> Result<bool, ExecutionError> {
+        use core::ops::Bound;
+        if self.current.is_some()
+            || self.modal.is_some()
+            || !matches!(self.phase, Phase::Work)
+            || self.failure.is_some()
+            || self.lifecycle.pending.is_some()
+            || self.lifecycle.abort
+            || self.lifecycle.shutdown_started
+            || !matches!(self.lifecycle.stage, ShutdownStage::Normal)
+        {
+            return Ok(false);
+        }
+        let next = self
+            .storage
+            .parts()
+            .events
+            .peek()
+            .filter(|event| event.suspended.is_none())
+            .map(|event| event.tag)
+            .into_iter()
+            .chain(self.lifecycle.stop)
+            .min();
+        let limit = typed.verification_limit();
+        let cutoff = match limit {
+            Bound::Included(tag) => next.is_none_or(|next| next > tag),
+            Bound::Excluded(tag) => next.is_none_or(|next| next >= tag),
+            Bound::Unbounded => false,
+        };
+        let point = if cutoff {
+            Verification::Limit
+        } else if let Some(tag) = next {
+            Verification::BeforeAdvance(tag)
+        } else {
+            return Ok(false);
+        };
+        if typed.verify(point)?.is_break() || cutoff {
+            self.request_stop(StopRequest::Abort)?;
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Bound a closed logical replay only when ordinary work below the limit has drained.
     /// An earlier application boundary always wins. Never suppress shutdown work at its tag.
     #[inline]
@@ -37,6 +159,9 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         &mut self,
         typed: &mut R,
     ) -> Result<bool, ExecutionError> {
+        if R::VERIFY {
+            return self.check_verification(typed);
+        }
         if !R::CAPTURE {
             return Ok(false);
         }

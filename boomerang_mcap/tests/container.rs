@@ -1,14 +1,22 @@
 //! Inspect the storage contract with the independent MCAP reader.
 use anyhow::Result;
-use boomerang_identity::{ObservationPoint, PortId};
+use boomerang_identity::{
+    ApplicationId, ComponentInstanceId, ImplementationId, ObservationPoint, PortId,
+};
 use boomerang_mcap::{ComparisonOutcome, Mcap};
-use boomerang_replay::{PayloadCodec, Recording, RecordingBundle, Streams};
+use boomerang_replay::{
+    DependencyPath, DependencySummary, PayloadCodec, Recording, RecordingBundle, RootLink, Streams,
+};
 use boomerang_runtime::{sched::machine::Terminal, time::Tag};
 use boomerang_runtime_types::image::PortIndex;
 use std::time::Duration;
 
 /// Record two occurrences at one tag and one at the next microstep.
 fn fixture(second: u32) -> Result<(Streams, RecordingBundle<u32>)> {
+    history(second, None)
+}
+
+fn history(second: u32, dependency_input: Option<&str>) -> Result<(Streams, RecordingBundle<u32>)> {
     let mut owner = Streams::default();
     owner.root("sensor", ("tests.sensor", 1));
     let declare = |name| {
@@ -21,18 +29,53 @@ fn fixture(second: u32) -> Result<(Streams, RecordingBundle<u32>)> {
     let frame = declare("sensor/frame")?;
     let request = declare("sensor/request")?;
     let port = PortIndex::new(0);
-    let mut recorder = Recording::persistent()
+    let mut capture = Recording::persistent()
         .capture(&frame)
         .capture(&request)
-        .finish()
-        .resolve(&owner, None, |_, _| Ok(()))?
-        .bind(
-            &[
-                (frame.point().port().clone(), port),
-                (request.point().port().clone(), PortIndex::new(1)),
+        .finish();
+    if let Some(path) = dependency_input {
+        let sensor = ComponentInstanceId::new("sensor")?;
+        let peer = ComponentInstanceId::new("peer")?;
+        let input = PortId::new(path)?;
+        capture = capture.with_dependencies(DependencySummary {
+            application: ApplicationId::new("test")?,
+            contracts: [
+                (sensor.clone(), ("tests.sensor".into(), 1)),
+                (peer.clone(), ("tests.peer".into(), 1)),
             ]
             .into(),
-        )?;
+            roots: [sensor.clone()].into(),
+            implementations: [(sensor.clone(), ImplementationId::new("sensor.v1")?)].into(),
+            links: vec![
+                RootLink {
+                    from: peer.clone(),
+                    to: sensor.clone(),
+                    publication: PortId::new("peer/data")?,
+                    delivery: input.clone(),
+                    delay: Some(Duration::ZERO),
+                },
+                RootLink {
+                    from: sensor,
+                    to: peer,
+                    publication: frame.point().port().clone(),
+                    delivery: PortId::new("peer/frame")?,
+                    delay: None,
+                },
+            ],
+            relations: vec![DependencyPath {
+                source: input,
+                target: frame.point().port().clone(),
+                delays: vec![Duration::from_millis(5), Duration::ZERO],
+            }],
+        })?;
+    }
+    let mut recorder = capture.resolve(&owner, None, |_, _| Ok(()))?.bind(
+        &[
+            (frame.point().port().clone(), port),
+            (request.point().port().clone(), PortIndex::new(1)),
+        ]
+        .into(),
+    )?;
     let tag = |step| Tag::new(Duration::from_nanos(70), step);
     for (step, value) in [(0, 12345), (0, second), (1, 12345)] {
         recorder.capture_port(port, tag(step), &value)?;
@@ -82,8 +125,8 @@ fn indexed_logical_events() -> Result<()> {
 
 #[test]
 fn load_round_trip() -> Result<()> {
-    let (_, bundle) = fixture(12345)?;
-    let (app, _) = fixture(12345)?;
+    let (_, bundle) = history(12345, Some("sensor/input"))?;
+    let (app, legacy) = fixture(12345)?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.mcap");
     Mcap::write(&path, &bundle)?;
@@ -109,6 +152,32 @@ fn load_round_trip() -> Result<()> {
         PayloadCodec::of::<u32>(),
     )?;
     assert_eq!(loaded.history().events(&frame)?.len(), 3);
+    assert_eq!(
+        loaded.history().dependencies(),
+        bundle.history().dependencies()
+    );
+    let silent = app.declare::<u32>(
+        ObservationPoint::Publication(PortId::new("sensor/request")?),
+        "boomerang/u32/v1",
+        PayloadCodec::of::<u32>(),
+    )?;
+    assert!(loaded.history().events(&silent)?.is_empty());
+    Mcap::write(&child, &legacy)?;
+    assert!(Mcap::open(&child)?
+        .load::<u32>(&app)?
+        .history()
+        .dependencies()
+        .is_none());
+    assert!(matches!(
+        Mcap::compare(&path, &child)?,
+        ComparisonOutcome::Equivalent(_)
+    ));
+    let payloads = |file| -> Result<Vec<_>> {
+        Ok(mcap::MessageStream::new(&std::fs::read(file)?)?
+            .map(|event| event.map(|message| message.data.into_owned()))
+            .collect::<Result<_, _>>()?)
+    };
+    assert_eq!(payloads(&path)?, payloads(&child)?);
     assert_eq!(loaded.recorded_override::<u32>()?, Some(200));
     assert!(loaded.recorded_override::<u64>().is_err());
     assert!(loaded.with_override(&201u32).is_err());
@@ -132,6 +201,19 @@ fn repeated_tag_divergence() -> Result<()> {
 
 #[test]
 fn invalid_evidence() -> Result<()> {
+    let (_, contradictory) = history(12345, Some("sensor/request"))?;
+    let error = contradictory
+        .export()?
+        .write_with_dependencies(|_| Ok(()))
+        .err()
+        .expect("recorded publication cannot be a dependency input");
+    assert!(
+        error
+            .to_string()
+            .contains("incompatible dependency direction at sensor/request"),
+        "{error:#}"
+    );
+
     let (app, bundle) = fixture(12345)?;
     let dir = tempfile::tempdir()?;
     let path = dir.path().join("history.mcap");
@@ -151,6 +233,43 @@ fn invalid_evidence() -> Result<()> {
     assert!(Mcap::open(&path)?.load::<u32>(&app).is_err());
 
     let manifest = bundle.export()?.manifest().encode()?;
+    let end = bundle.export()?.write(|_| Ok(()))?.encode()?;
+    let completion = ("boomerang.completion.v1", end.as_slice());
+    let graph = |value| -> Result<_> {
+        history(value, Some("sensor/input"))?
+            .1
+            .export()?
+            .write_with_dependencies(|_| Ok(()))?
+            .1
+            .unwrap()
+            .encode()
+    };
+    let valid = graph(12345)?;
+    let changed = graph(12346)?;
+    let name = "boomerang.dependencies.v1";
+    let dependency = (name, valid.as_slice());
+    for (attachments, reason) in [
+        (
+            vec![(name, changed.as_slice()), completion],
+            "mismatched dependency evidence",
+        ),
+        (
+            vec![dependency, dependency, completion],
+            "requires one execution completion",
+        ),
+        (
+            vec![(name, &valid[..1]), completion],
+            "corrupt recording metadata",
+        ),
+    ] {
+        rewrite(&path, &bytes, &manifest, None, &[], &attachments)?;
+        for error in [
+            Mcap::open(&path)?.load::<u32>(&app).err().unwrap(),
+            Mcap::compare(&path, &path).err().unwrap(),
+        ] {
+            assert!(format!("{error:#}").contains(reason), "{error:#}");
+        }
+    }
     rewrite(&path, &bytes, &manifest, None, &[], &[])?;
     assert!(Mcap::compare(&path, &path).is_err());
     assert!(mcap::Summary::read(&std::fs::read(&path)?)?.is_some());

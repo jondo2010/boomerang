@@ -29,17 +29,25 @@ mod bundle;
 pub use bundle::{Provenance, RecordingBundle};
 mod capture;
 mod comparison;
+mod dependencies;
+pub use dependencies::{DependencyPath, DependencySummary, RootLink};
 mod intervals;
 pub use intervals::{Interval, Intervals};
 #[cfg(feature = "persistence")]
 pub mod evidence;
 mod playback;
 mod policy;
+mod report;
+mod validation;
+pub use report::{
+    Difference, FeedbackPolicy, Invalidation, OnDifference, ReplayReport, ReplayStop, Validity,
+};
+pub use validation::{Checks, Decision, Validation};
 #[cfg(feature = "persistence")]
 mod scenario;
 pub use capture::{Capture, Recorder, Resolved};
 pub use comparison::Comparison;
-pub use playback::Playback;
+pub use playback::{HostedPlayback, Playback};
 pub use policy::validate_schedule;
 #[cfg(feature = "persistence")]
 pub use scenario::Scenario;
@@ -88,12 +96,22 @@ pub struct Stream<T> {
 
 /// Erase one stream, keeping its individual occurrences in typed storage.
 trait History: Send + Sync {
+    /// Count captured values for the canonical payload cache.
+    #[cfg(feature = "persistence")]
+    fn count(&self) -> usize;
+    /// Retain immutable reference evidence after compilation.
+    fn share(&self) -> Box<dyn History>;
+    /// Read one occurrence without copying the payload.
+    fn occurrence(&self, index: usize) -> Option<(Tag, &dyn Any)>;
+    /// Retain a single divergent value in the report.
+    fn snapshot(&self, value: &dyn Any) -> Result<report::Value>;
     /// Visit occurrences in capture order without copying the history.
     #[cfg(feature = "persistence")]
     fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()>;
     /// Last accepted tag for strict input ordering and coverage checks.
-    #[cfg(feature = "persistence")]
     fn last_tag(&self) -> Option<Tag>;
+    /// Keep the concrete clone operation available without a bound on the declared interface.
+    fn playback(&self) -> Result<Box<dyn HostedPlayback>>;
     /// Borrow the typed event vector for the public read API.
     fn events(&self) -> &dyn Any;
     /// Retain the accepted payload while the scheduler still owns it.
@@ -104,10 +122,30 @@ trait History: Send + Sync {
 
 impl<T: Clone + 'static + Send + Sync> History for Arc<Vec<RecordedEvent<T>>> {
     #[cfg(feature = "persistence")]
+    fn count(&self) -> usize {
+        self.len()
+    }
+    fn share(&self) -> Box<dyn History> {
+        Box::new(self.clone())
+    }
+    fn occurrence(&self, index: usize) -> Option<(Tag, &dyn Any)> {
+        self.get(index).map(|e| (e.tag, &e.value as &dyn Any))
+    }
+    fn snapshot(&self, value: &dyn Any) -> Result<report::Value> {
+        Ok(Arc::new(
+            value
+                .downcast_ref::<T>()
+                .context("wrong validation payload")?
+                .clone(),
+        ))
+    }
+    #[cfg(feature = "persistence")]
     fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()> {
         self.iter().try_for_each(|e| f(e.tag, &e.value))
     }
-    #[cfg(feature = "persistence")]
+    fn playback(&self) -> Result<Box<dyn HostedPlayback>> {
+        Ok(Box::new(Playback::new(self.clone())?))
+    }
     fn last_tag(&self) -> Option<Tag> {
         self.last().map(|event| event.tag)
     }
@@ -160,6 +198,8 @@ impl End {
 /// Payloads must clone into independent snapshots or immutable shared values.
 #[derive(Default)]
 pub struct Recording {
+    /// Optional for authored scenarios and legacy recordings.
+    dependencies: Option<Box<DependencySummary>>,
     /// Retain the declaration even for an empty selection.
     owner: Arc<()>,
     /// Stable lookup for point selectors.
@@ -169,6 +209,9 @@ pub struct Recording {
     /// Persistent selections retain codecs through sealing.
     #[cfg(feature = "persistence")]
     bindings: Option<tinymap::TinySecondaryMap<StreamIndex, Binding>>,
+    /// Canonical payloads already encoded during active feedback verification.
+    #[cfg(feature = "persistence")]
+    validated: BTreeMap<StreamIndex, Vec<Option<Arc<[u8]>>>>,
     /// Logical stop requests in acceptance order.
     requests: Vec<(Tag, StopRequest)>,
     /// Shared end evidence. Capture starts at zero and fails the run on any lost occurrence.
@@ -250,5 +293,12 @@ impl Recording {
             "missing application shutdown"
         );
         Ok(boundary)
+    }
+}
+
+impl<T> Stream<T> {
+    /// Stable observation identity without the local owner token.
+    pub fn point(&self) -> &ObservationPoint {
+        &self.point
     }
 }

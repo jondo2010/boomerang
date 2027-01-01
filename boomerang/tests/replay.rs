@@ -10,10 +10,27 @@ use std::{
     time::Duration,
 };
 
+// A manual payload supplies the same single persistence opt-in as a derived payload.
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "persistence", derive(facet::Facet))]
+struct Reading(u32);
+
+impl PortPayload for Reading {
+    const KEY: SchemaKey = SchemaKey::new("test/reading/v1");
+
+    #[cfg(feature = "persistence")]
+    fn persistence() -> Option<boomerang_replay::PayloadCodec> {
+        Some(boomerang::PayloadCodec::of::<Self>())
+    }
+}
+
+#[cfg(feature = "persistence")]
+impl PersistentPayload for Reading {}
+
 #[derive(Default, Interface)]
 #[interface(contract = "test.signal", contract_version = 1)]
 struct Signal {
-    output: Output<u32>,
+    output: Output<Reading>,
 }
 
 #[derive(Reactor)]
@@ -30,15 +47,15 @@ impl Producer {
     }
 
     #[reaction(startup)]
-    fn send(&self, mut output: Out<u32>) -> ReactionResult {
-        output.set(self.0)
+    fn send(&self, mut output: Out<Reading>) -> ReactionResult {
+        output.set(Reading(self.0))
     }
 }
 
 #[derive(Default, Interface)]
 #[interface(contract = "test.ports", contract_version = 3)]
 struct Ports {
-    input: Input<u32>,
+    input: Input<Reading>,
     value: Output<u32>,
 }
 
@@ -58,8 +75,8 @@ impl Sink {
     }
 
     #[reaction]
-    fn update(&mut self, input: &u32) {
-        self.latest = *input;
+    fn update(&mut self, input: &Reading) {
+        self.latest = input.0;
     }
 
     #[reaction(tick)]
@@ -85,9 +102,9 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         connect(&source.ports.output, &sink.ports.input).after(Duration::from_millis(7))
     ])?;
     let publication = app.record_publication(&source.ports.output)?;
-    let by_path = app.record_publication_at::<u32>("source", "output")?;
+    let by_path = app.record_publication_at::<Reading>("source", "output")?;
     let wrong_type = app.record_publication_at::<u64>("source", "output")?;
-    let wrong_direction = app.record_publication_at::<u32>("recorded_0", "input")?;
+    let wrong_direction = app.record_publication_at::<Reading>("recorded_0", "input")?;
     let input = app.record_delivery(&sink.ports.input)?;
     let output = app.record_publication(&sink.ports.value)?;
     let app = app.finish()?;
@@ -194,9 +211,12 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
             .connections([connect(&producer.ports.output, &consumer.ports.input)
                 .after(Duration::from_millis(7))])?;
         fresh.record_publication(&producer.ports.output)?;
-        let delivered = fresh.record_delivery(&consumer.ports.input)?;
         fresh.record_publication(&consumer.ports.value)?;
         let fresh = fresh.finish()?;
+        let boundary = fresh.boundary([consumer.id()])?;
+        let automatic = Recording::persistent()
+            .capture_boundary(&boundary)?
+            .finish();
         Mcap::write(&path, &bundle)?;
         let loaded = Mcap::open(&path)?.load::<u64>(&fresh)?;
         let actual = fresh
@@ -204,11 +224,17 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
             .include_only([consumer.id()])?
             .bind::<Sink>(&consumer, Some(*loaded.configuration()))?
             .replay_from(loaded.history())?
-            .record(Recording::in_memory().capture(&delivered))
+            .record(automatic)
             .compile()?
             .run_logical(None)?
             .into_recording()?;
-        let events = actual.events(&delivered)?;
+        let replay_path = dir.path().join("automatic.mcap");
+        Mcap::write(
+            &replay_path,
+            &boomerang::RecordingBundle::new(20u64, actual),
+        )?;
+        let automatic = Mcap::open(&replay_path)?.load::<u64>(&app)?;
+        let events = automatic.history().events(&input)?;
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].tag, Tag::new(Duration::from_millis(7), 0));
         assert_eq!(count.load(Ordering::SeqCst), 1);
@@ -229,7 +255,7 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         .unwrap_err();
     let detail = error.to_string();
     assert!(
-        detail.contains("7ms+0") && detail.contains("expected 42, actual 43"),
+        detail.contains("7ms+0") && detail.contains("expected Reading(42), actual Reading(43)"),
         "{detail}"
     );
     let missing = app
@@ -258,8 +284,8 @@ struct FinalSource;
 #[reactions]
 impl FinalSource {
     #[reaction(shutdown)]
-    fn publish(&self, mut output: Out<u32>) -> ReactionResult {
-        output.set(7)
+    fn publish(&self, mut output: Out<Reading>) -> ReactionResult {
+        output.set(Reading(7))
     }
 }
 
@@ -277,7 +303,7 @@ fn shutdown_deliveries_cannot_be_ordinary_wakeups() -> Result<()> {
         .compile()?
         .run_logical(None)?
         .into_recording()?;
-    assert_eq!(reference.events(&input)?[0].value, 7);
+    assert_eq!(reference.events(&input)?[0].value, Reading(7));
     let error = app
         .deployment()
         .include_only([sink.id()])?
@@ -318,5 +344,250 @@ fn nested_persistence_uses_root_contract() -> Result<()> {
     assert_eq!(binding.contract, ("test.ports", 3));
     assert_eq!(binding.key, "test/event/v1");
     let _capture = Recording::persistent().capture(&stream).finish();
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn boundary_checks_only_required_indexed_payloads() -> Result<()> {
+    #[derive(Clone, facet::Facet, PortPayload)]
+    #[payload(persistent)]
+    struct Unsupported(std::result::Result<u32, u32>);
+
+    #[derive(Default, Interface)]
+    struct Group {
+        data: [Input<Unsupported>; 2],
+    }
+
+    #[derive(Default, Interface)]
+    #[interface(contract = "test.indexed", contract_version = 1)]
+    struct Indexed {
+        group: Group,
+        source: Output<Unsupported>,
+    }
+
+    let mut app = TopologyBuilder::deferred("indexed")?;
+    let producer = app.contract::<Indexed>("producer")?;
+    let sink = app.contract::<Indexed>("sink")?;
+    app.connections([connect(&producer.ports.source, &sink.ports.group.data[1])])?;
+    let app = app.finish()?;
+    // This publication cannot affect the selected producer.
+    Recording::persistent()
+        .capture_boundary(&app.boundary([producer.id()])?)?
+        .scenario(&app)?;
+    let Err(error) = Recording::persistent()
+        .capture_boundary(&app.boundary([sink.id()])?)?
+        .scenario(&app)
+    else {
+        anyhow::bail!("an unsupported delivery schema reached scenario construction");
+    };
+    let detail = format!("{error:#}");
+    assert!(
+        detail.contains("sink/group.data/#b1") && detail.contains("unsupported"),
+        "{detail}"
+    );
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn capture_follows_actual_feedback_providers() -> Result<()> {
+    #[derive(Default, Interface)]
+    #[interface(contract = "test.return", contract_version = 1)]
+    struct Return {
+        command: Input<u32>,
+        reply: Output<Reading>,
+    }
+
+    #[derive(Default, Reactor)]
+    #[reactor(interface = Return)]
+    #[resources(tick: Timer = Timer::every(Duration::from_millis(5)))]
+    struct Plant(u32);
+
+    #[reactions]
+    impl Plant {
+        #[reaction]
+        fn update(&mut self, command: &u32) {
+            self.0 = *command + 1;
+        }
+
+        #[reaction(tick)]
+        fn publish(&self, mut reply: Out<Reading>) -> ReactionResult {
+            reply.set(Reading(self.0))
+        }
+    }
+
+    let mut app = TopologyBuilder::deferred("feedback")?;
+    let sink = app.component::<Sink>("sink", Some(10))?;
+    let plant = app.component::<Plant>("plant", ())?;
+    app.connections([
+        connect(&sink.ports.value, &plant.ports.command),
+        connect(&plant.ports.reply, &sink.ports.input).after(Duration::from_millis(2)),
+    ])?;
+    let command = app.record_publication(&sink.ports.value)?;
+    let reply = app.record_delivery(&sink.ports.input)?;
+    let app = app.finish()?;
+    let boundary = app.boundary([sink.id()])?;
+    let capture = || Recording::persistent().capture_boundary(&boundary);
+    let full = app
+        .deployment()
+        .record(capture()?.finish())
+        .compile()?
+        .run_logical(None)?
+        .into_recording()?;
+    assert!(full.contains(&command)?);
+    assert_eq!(full.events(&reply)?[0].value, Reading(1));
+    let selected = std::collections::BTreeSet::from([sink.id().clone()]);
+    let evidence = full.dependencies().unwrap();
+    let paths = evidence.feedback(&selected)?;
+    assert_eq!(paths.len(), 1);
+    assert_eq!(&paths[0].source, command.point().port());
+    assert_eq!(&paths[0].target, reply.point().port());
+    assert_eq!(
+        paths[0].minimum_arrival(Tag::new(Duration::ZERO, 4))?,
+        Tag::new(Duration::from_millis(2), 0)
+    );
+
+    // A bound implementation with the same interface can ignore the command entirely.
+    #[derive(Default, Reactor)]
+    #[reactor(interface = Return)]
+    struct Independent;
+
+    #[reactions]
+    impl Independent {
+        #[reaction(startup)]
+        fn initial(&self, mut reply: Out<Reading>) -> ReactionResult {
+            reply.set(Reading(8))
+        }
+    }
+
+    let independent = app
+        .deployment()
+        .bind::<Independent>(&plant, ())?
+        .record(capture()?.finish())
+        .compile()?
+        .run_logical(None)?
+        .into_recording()?;
+    assert!(!independent.contains(&command)?);
+    assert_eq!(independent.events(&reply)?[0].value, Reading(8));
+    assert_ne!(
+        independent.dependencies().unwrap().implementations[plant.id()],
+        evidence.implementations[plant.id()]
+    );
+    for explicit in [false, true] {
+        let mut selection = capture()?;
+        if explicit {
+            selection = selection.capture(&command);
+        }
+        let isolated = app
+            .deployment()
+            .include_only([sink.id()])?
+            .replay_from(&full)?
+            .record(selection.finish())
+            .compile()?
+            .run_logical(None)?
+            .into_recording()?;
+        assert_eq!(isolated.events(&reply)?, full.events(&reply)?);
+        assert_eq!(isolated.contains(&command)?, explicit);
+        let actual = isolated.dependencies().unwrap();
+        assert_eq!(actual.roots, selected);
+        assert_eq!(
+            actual.substitutions().next().unwrap().delivery,
+            *reply.point().port()
+        );
+        assert!(actual.feedback(&selected)?.is_empty());
+    }
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn isolated_silence_and_reference_horizons() -> Result<()> {
+    use boomerang::{Replay, ReplayStop, Validity};
+    let count = Arc::new(AtomicUsize::new(0));
+    let mut app = TopologyBuilder::deferred("silence")?;
+    let source = app.component::<Producer>("source", (count.clone(), 42))?;
+    let sink = app.component::<Sink>("sink", Some(10))?;
+    app.connections([
+        connect(&source.ports.output, &sink.ports.input).after(Duration::from_millis(7))
+    ])?;
+    let input = app.record_delivery(&sink.ports.input)?;
+    let output = app.record_publication(&sink.ports.value)?;
+    let app = app.finish()?;
+    let boundary = app.boundary([sink.id()])?;
+    let horizon = Tag::new(Duration::from_millis(10), 0);
+    let scenario = Recording::persistent()
+        .capture(&input)
+        .scenario(&app)?
+        .finish(horizon)?;
+    let mut foreign = TopologyBuilder::deferred("silence")?;
+    let foreign_sink = foreign.component::<Sink>("sink", None)?;
+    let foreign = foreign.finish()?;
+    let foreign_boundary = foreign.boundary([foreign_sink.id()])?;
+    assert!(app
+        .deployment()
+        .replay(Replay::from(&scenario).boundary(&foreign_boundary))
+        .is_err());
+    let missing = Recording::persistent().scenario(&app)?.finish(horizon)?;
+    let error = app
+        .deployment()
+        .replay(Replay::from(&missing).boundary(&boundary))?
+        .compile()
+        .unwrap_err();
+    assert!(format!("{error:#}").contains("sink/input"));
+    let run = app
+        .deployment()
+        .replay(Replay::from(&scenario).boundary(&boundary))?
+        .record(Recording::in_memory().capture(&output))
+        .compile()?
+        .run_logical(None)?;
+    let report = run.replay_report().unwrap();
+    assert_eq!(report.stop, Some(ReplayStop::Horizon));
+    assert!(!report.inclusive);
+    assert_eq!(
+        report.last_completed,
+        Some(Tag::new(Duration::from_millis(5), 0))
+    );
+    assert_eq!(
+        report.validity(input.point().port(), horizon),
+        Validity::Unchecked
+    );
+    assert!(run
+        .into_recording()
+        .and_then(|r| r.complete_boundary())
+        .is_err());
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    let reference = app
+        .deployment()
+        .record(Recording::in_memory().capture(&input).capture(&output))
+        .compile()?
+        .run_logical(None)?
+        .into_recording()?;
+    let replay = || {
+        app.deployment().bind::<Sink>(&sink, None)?.replay(
+            Replay::from(&reference)
+                .boundary(&boundary)
+                .compare(&input)
+                .compare(&output),
+        )
+    };
+    let run = replay()?.compile()?.run_logical(None)?;
+    let report = run.replay_report().unwrap();
+    assert!(report.inclusive && report.first_difference().is_none());
+    assert_eq!(report.stop, Some(ReplayStop::Horizon));
+    assert_eq!(
+        report.validity(input.point().port(), report.horizon),
+        Validity::Verified
+    );
+    assert_eq!(run.state::<Sink>("sink").unwrap().latest, 42);
+    let limited = replay()?
+        .compile()?
+        .run_logical(Some(Duration::from_millis(5)))?;
+    assert_eq!(
+        limited.replay_report().unwrap().stop,
+        Some(ReplayStop::Limit)
+    );
+    assert_eq!(limited.state::<Sink>("sink").unwrap().latest, 0);
+    assert_eq!(count.load(Ordering::SeqCst), 1);
     Ok(())
 }

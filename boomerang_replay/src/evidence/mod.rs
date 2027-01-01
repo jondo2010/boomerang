@@ -4,6 +4,9 @@ use boomerang_codec::{decode, encode, schema, Schema};
 use facet::Facet;
 use std::time::Duration;
 
+mod dependencies;
+pub use dependencies::DependencyEvidence;
+
 /// Full logical time in the metadata records.
 #[derive(Clone, Copy, Facet, PartialEq)]
 pub struct Instant {
@@ -203,6 +206,7 @@ pub struct OverrideEvidence {
 }
 metadata!(OverrideEvidence);
 metadata!(Manifest);
+metadata!(DependencyEvidence);
 metadata!(Completion);
 metadata!(ScenarioCompletion);
 
@@ -408,8 +412,32 @@ impl Export<'_> {
     /// Feed one canonical value at a time and return final evidence only after success.
     pub fn write_evidence(
         mut self,
-        mut emit: impl FnMut(Event<'_>) -> Result<()>,
+        emit: impl FnMut(Event<'_>) -> Result<()>,
     ) -> Result<FinalEvidence> {
+        self.write_events(emit)?;
+        Ok(self.end)
+    }
+
+    /// Export the same events with optional implementation evidence for subsystem replay.
+    pub fn write_with_dependencies(
+        mut self,
+        emit: impl FnMut(Event<'_>) -> Result<()>,
+    ) -> Result<(FinalEvidence, Option<DependencyEvidence>)> {
+        self.write_events(emit)?;
+        let dependencies = match (self.history.dependencies(), &self.end) {
+            (Some(summary), FinalEvidence::Execution(end)) => {
+                Some(DependencyEvidence::new(summary, &self, end)?)
+            }
+            (Some(_), FinalEvidence::Scenario(_)) => {
+                anyhow::bail!("scenario cannot have dependencies")
+            }
+            (None, _) => None,
+        };
+        Ok((self.end, dependencies))
+    }
+
+    /// Stream each payload once and finalize channel digests.
+    fn write_events(&mut self, mut emit: impl FnMut(Event<'_>) -> Result<()>) -> Result<()> {
         let summaries = match &mut self.end {
             FinalEvidence::Scenario(end) => &mut end.streams,
             FinalEvidence::Execution(end) => &mut end.streams,
@@ -422,25 +450,36 @@ impl Export<'_> {
         for ((point, &i), channel) in history.index.iter().zip(&self.manifest.streams) {
             let mut progress = Progress::new(channel)?;
             let codec = bindings.get(i).context("incompatible missing codec")?.codec;
+            let mut validated = history.validated.get(&i).into_iter().flatten();
             history.streams[i].1.visit(&mut |tag, value| {
-                let payload = (codec.encode)(value)?;
+                let fresh;
+                let payload = if let Some(Some(bytes)) = validated.next() {
+                    bytes.as_ref()
+                } else {
+                    fresh = (codec.encode)(value)?;
+                    &fresh
+                };
                 let event = Event {
                     point,
                     tag,
                     ordinal: progress.ordinal(tag),
-                    payload: &payload,
+                    payload,
                 };
                 progress.accept(event)?;
                 emit(event)
             })?;
             summaries.push(progress.summary(point, history.complete_boundary()?)?);
         }
-        Ok(self.end)
+        Ok(())
     }
 }
 
 /// Logical evidence shared by typed import and encoded comparison.
 struct Validation {
+    /// Reference identity for optional dependency evidence.
+    manifest_digest: blake3::Hash,
+    /// Declared root contracts in the same order as the index.
+    contracts: Vec<(String, u64)>,
     /// Manifest positions in canonical observation order.
     index: BTreeMap<ObservationPoint, StreamIndex>,
     /// Per-channel order and digest evidence.
@@ -476,6 +515,12 @@ impl Validation {
             index.insert(point, progress.insert(Progress::new(channel)?));
         }
         Ok(Self {
+            manifest_digest: blake3::hash(&manifest.encode()?),
+            contracts: manifest
+                .streams
+                .iter()
+                .map(|channel| (channel.contract.clone(), channel.version))
+                .collect(),
             index,
             progress,
             failed: false,
@@ -515,7 +560,11 @@ impl Validation {
         end: FinalEvidence,
         parent: Option<[u8; 32]>,
         mut history: Recording,
+        dependencies: Option<DependencyEvidence>,
     ) -> Result<(Recording, Vec<Summary>)> {
+        if let Some(evidence) = dependencies {
+            history.dependencies = Some(Box::new(evidence.verify(&self, &end)?));
+        }
         match end {
             FinalEvidence::Execution(end) => Ok((self.finish(&end, history)?, end.streams)),
             FinalEvidence::Scenario(end) => {
@@ -646,17 +695,27 @@ impl<C: Facet<'static>> Import<C> {
 
     /// Validate final evidence and preserve optional execution lineage.
     pub fn finish_evidence(
+        self,
+        end: FinalEvidence,
+        parent: Option<[u8; 32]>,
+    ) -> Result<RecordingBundle<C>> {
+        self.finish_with_dependencies(end, parent, None)
+    }
+
+    /// Verify any supplied reference graph before releasing the recording.
+    pub fn finish_with_dependencies(
         mut self,
         end: FinalEvidence,
         parent: Option<[u8; 32]>,
+        dependencies: Option<DependencyEvidence>,
     ) -> Result<RecordingBundle<C>> {
         ensure!(
             self.bundle.change.is_none() || matches!(end, FinalEvidence::Execution(_)),
             "scenario cannot have an override"
         );
-        let (history, _) = self
-            .validation
-            .finish_evidence(end, parent, self.bundle.history)?;
+        let (history, _) =
+            self.validation
+                .finish_evidence(end, parent, self.bundle.history, dependencies)?;
         self.bundle.history = history;
         self.bundle.parent = parent;
         Ok(self.bundle)

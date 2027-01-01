@@ -209,10 +209,38 @@ pub enum Accepted {
     End(Terminal, Option<Tag>),
 }
 
+/// A verification point in a closed logical execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Verification {
+    /// Inspect the decision from the preceding accepted port or stop command.
+    Accepted,
+    /// Check the silent interval strictly before this proposed tag. Proposals can repeat.
+    BeforeAdvance(#[doc = "Proposed tag."] Tag),
+    /// Check statically ordered predecessors before the driver receives a ticket.
+    BeforeDispatch(
+        #[doc = "Selected reaction."] ReactionIndex,
+        #[doc = "Invocation tag."] Tag,
+    ),
+    /// All work and current values at this tag have drained.
+    Complete(#[doc = "Completed tag."] Tag),
+    /// No more work lies inside the verification interval. Check the remaining silence.
+    Limit,
+}
+
 /// Exclusive access to the accepted callback's remaining binding slots.
 pub(crate) trait RetainedResults<P> {
     /// Specialize the active binding before any scheduler work.
     const CAPTURE: bool = false;
+    /// Enable verification points for a closed logical run.
+    const VERIFY: bool = false;
+    /// Bound verification independently of application shutdown and the legacy guard.
+    fn verification_limit(&self) -> core::ops::Bound<Tag> {
+        core::ops::Bound::Unbounded
+    }
+    /// Return a break to cancel unstarted work without an execution failure.
+    fn verify(&mut self, _: Verification) -> Result<core::ops::ControlFlow<()>, ExecutionError> {
+        Ok(core::ops::ControlFlow::Continue(()))
+    }
 
     /// Upper bound for logical verification.
     fn guard(&self) -> Option<Tag> {
@@ -1463,7 +1491,12 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         extra: &mut u32,
     ) -> Result<WorkResult, ExecutionError> {
         if self.modal.is_some() || !matches!(self.phase, Phase::Work | Phase::Propagate(..)) {
-            return self.step_phase(output, extra);
+            let previous = self.current;
+            let result = self.step_phase(output, extra)?;
+            if let Some(binding) = typed {
+                self.verify_completion(previous, binding)?;
+            }
+            return Ok(result);
         }
         let phase = self.phase;
         let step = match phase {

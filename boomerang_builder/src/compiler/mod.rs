@@ -48,6 +48,8 @@ pub use placement_builder::{
     DeploymentBuilder, DeploymentPlan, Destination, EnclaveHandle, FederateHandle,
 };
 pub mod deferred;
+mod dependencies;
+pub use dependencies::{connection_delay, RootRelation};
 /// Backend-neutral federation graph analysis.
 pub mod federation;
 use boomerang_identity as identity;

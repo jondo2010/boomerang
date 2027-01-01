@@ -438,7 +438,10 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
                 && self.lifecycle.authored.is_none()
                 && matches!(self.phase, Phase::CleanActions(_) | Phase::CleanPorts(_))
             {
-                if self.release_current_batch(typed, output, remaining) {
+                let previous = self.current;
+                let released = self.release_current_batch(typed, output, remaining);
+                self.verify_completion(previous, typed)?;
+                if released {
                     break Ok(true);
                 }
                 if *remaining == 0 || self.needs_lifecycle_work() {
@@ -688,7 +691,7 @@ impl<S: SchedulerStorage, E: EffectPolicy> Machine<'_, S, E> {
             }
         }
         if let Some(event) = accepted {
-            typed.accepted(event, self)?;
+            self.observe_accepted(typed, event)?;
         }
         result
     }

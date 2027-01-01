@@ -303,6 +303,21 @@ pub struct BatchCallbackOutcome {
 pub trait Bindings<P> {
     /// Enable accepted occurrence reporting for a closed logical run.
     const CAPTURE: bool = false;
+    /// Enable verification points for a closed logical run with no external arrivals.
+    /// This also enables accepted occurrence reporting and replaces the legacy guard.
+    const VERIFY: bool = false;
+    /// Bound verification independently of application shutdown.
+    /// An included limit permits all work at its tag. An excluded limit permits none.
+    /// At the limit the machine drains as an abort without injecting shutdown reactions.
+    fn verification_limit(&self) -> core::ops::Bound<Tag> {
+        core::ops::Bound::Unbounded
+    }
+    /// Return a break to cancel unstarted work without an execution failure.
+    /// The driver checks the decision outside the admission gate. The binding retains the reason.
+    /// A limit always stops execution, even if the final check returns continue.
+    fn verify(&mut self, _: Verification) -> Result<core::ops::ControlFlow<()>, ExecutionError> {
+        Ok(core::ops::ControlFlow::Continue(()))
+    }
     /// Exclusive verification boundary. An application stop at or before this tag takes precedence.
     fn guard(&self) -> Option<Tag> {
         None
@@ -518,7 +533,17 @@ fn release_binding_commands<P>(bindings: &mut impl Bindings<P>) {
 }
 
 impl<P, B: Bindings<P>, F: FailureSignal> RetainedResults<P> for (&mut B, &F) {
-    const CAPTURE: bool = B::CAPTURE;
+    const CAPTURE: bool = B::CAPTURE || B::VERIFY;
+    const VERIFY: bool = B::VERIFY;
+    fn verification_limit(&self) -> core::ops::Bound<Tag> {
+        self.0.verification_limit()
+    }
+    fn verify(
+        &mut self,
+        event: Verification,
+    ) -> Result<core::ops::ControlFlow<()>, ExecutionError> {
+        self.0.verify(event)
+    }
     fn guard(&self) -> Option<Tag> {
         self.0.guard()
     }
@@ -733,7 +758,11 @@ fn run_owned_body<P, S: SchedulerStorage, E: EffectPolicy<Permits = P>, B: Bindi
             reaction,
             slot,
             // A recording binding retains the leading output until the driver can observe it.
-            remaining: if B::CAPTURE { 0 } else { remaining },
+            remaining: if B::CAPTURE || B::VERIFY {
+                0
+            } else {
+                remaining
+            },
             permits: &mut permits,
             accepted: &mut accepted,
         };
@@ -1077,12 +1106,13 @@ impl<C: Clock, P> Driver<C, P> {
         E: EffectPolicy<Permits = P>,
         G: AdmissionGate,
         F: FailureSignal,
+        B: Bindings<P>,
     >(
         &mut self,
         machine: &mut Machine<'_, S, E>,
         gate: &mut G,
         signal: &F,
-        bindings: &mut impl Bindings<P>,
+        bindings: &mut B,
         entered: &mut bool,
     ) -> Result<DriverStep, ExecutionError> {
         if let Some(error) = signal.failure() {
@@ -1140,7 +1170,13 @@ impl<C: Clock, P> Driver<C, P> {
                 machine.cancel_invocation(self.pending.take().unwrap())?;
             }
         }
-        let (slot, permits, remaining) = if let Some(prepared) = machine.resume_prepared(gate) {
+        // Verification checks every ticket at the common driver handoff.
+        let prepared = if B::VERIFY {
+            None
+        } else {
+            machine.resume_prepared(gate)
+        };
+        let (slot, permits, remaining) = if let Some(prepared) = prepared {
             prepared
         } else {
             let remaining = machine.advance_handoff_with_signal(

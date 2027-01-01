@@ -1,30 +1,36 @@
 //! Replace one cut destination with a finite logical source.
 use crate::{builder::compiler::TopologyOutput, prelude::*};
-use boomerang_replay::Playback;
+use boomerang_replay::HostedPlayback;
+use std::marker::PhantomData;
 
 /// A finite source owns at most one pending logical wakeup.
 #[derive(Reactor)]
 #[interface(out: Output<T>)]
 #[resources(wake: Logical<()>)]
-#[reactor(config = Playback<T>)]
-struct RecordedInput<T: PortPayload + Send + Sync + Clone> {
+#[reactor(config = Box<dyn HostedPlayback>)]
+struct RecordedInput<T: PortPayload> {
     /// Complete, strictly ordered delivery history.
-    events: Playback<T>,
+    events: Box<dyn HostedPlayback>,
+    /// The declaration supplies the port type. The cursor owns the transfer operation.
+    marker: PhantomData<fn() -> T>,
 }
 
 #[reactions]
-impl<T: PortPayload + Send + Sync + Clone> RecordedInput<T> {
+impl<T: PortPayload> RecordedInput<T> {
     /// Start from the beginning for each deployment.
     #[init]
-    fn new(events: Playback<T>) -> Self {
-        Self { events }
+    fn new(events: Box<dyn HostedPlayback>) -> Self {
+        Self {
+            events,
+            marker: PhantomData,
+        }
     }
 
     /// Startup delivers tag zero directly. Exhaustion leaves other sources free to run.
     #[reaction(startup, wake)]
     fn deliver(&mut self, tag: Tag, mut out: Out<T>, wake: Schedule<()>) -> ReactionResult {
-        if let Some(value) = self.events.take_at(tag) {
-            out.set(value.clone())?;
+        if let Some(value) = self.events.take_boxed(tag) {
+            out.set_boxed(value)?;
         }
         if let Some(next) = self.events.next_tag() {
             wake.wake_at(next)?;
@@ -33,11 +39,20 @@ impl<T: PortPayload + Send + Sync + Clone> RecordedInput<T> {
     }
 }
 
+/// Stable identity of the sole delivery reaction declared by RecordedInput.
+pub(super) fn delivery_reaction(
+    name: &str,
+) -> anyhow::Result<crate::builder::compiler::ReactionId> {
+    use crate::builder::compiler::{ReactionId, ReactorDeclaration};
+    let source = ReactorDeclaration::instance_id(name)?;
+    Ok(ReactionId::from_path(source.path().append_name("deliver")?))
+}
+
 /// Bind a validated logical cursor to a typed source reactor.
-pub(crate) fn install<T: PortPayload + Send + Sync + Clone>(
+pub(crate) fn install<T: PortPayload>(
     app: &mut TopologyBuilder,
     name: &str,
-    events: Playback<T>,
+    events: Box<dyn HostedPlayback>,
 ) -> anyhow::Result<TopologyOutput<T>> {
     // The default macro name is identical for every specialization of RecordedInput<T>.
     if !app.is_registered::<RecordedInput<T>>() {
@@ -50,6 +65,7 @@ pub(crate) fn install<T: PortPayload + Send + Sync + Clone>(
 mod tests {
     use super::*;
     use crate::RecordedEvent;
+    use boomerang_replay::Playback;
     use std::{sync::Arc, time::Duration};
 
     #[derive(Default, Reactor)]
@@ -69,17 +85,21 @@ mod tests {
         let late = Tag::new(Duration::from_secs(9), 7);
         let expected = [(Tag::ZERO, 1), (Tag::new(Duration::ZERO, 3), 2), (late, 3)];
         let mut app = TopologyBuilder::new("provider")?;
-        let output = install(
+        let output = install::<u32>(
             &mut app,
             "source",
-            Playback::new(Arc::new(
+            Box::new(Playback::<u32>::new(Arc::new(
                 expected
                     .map(|(tag, value)| RecordedEvent { tag, value })
                     .to_vec(),
-            ))?,
+            ))?),
         )?;
         let sink = app.component::<Sink>("sink", ())?;
-        let silent = install::<u32>(&mut app, "silent", Playback::new(Arc::new(vec![]))?)?;
+        let silent = install::<u32>(
+            &mut app,
+            "silent",
+            Box::new(Playback::<u32>::new(Arc::new(vec![]))?),
+        )?;
         let other = app.component::<Sink>("other", ())?;
         app.connections([
             connect(&output, &sink.ports.input),

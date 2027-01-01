@@ -483,6 +483,8 @@ impl ConfiguredGraph {
         self.compile_observed(
             #[cfg(feature = "replay")]
             None,
+            #[cfg(feature = "replay")]
+            None,
         )
     }
 
@@ -490,6 +492,7 @@ impl ConfiguredGraph {
     pub(crate) fn compile_observed(
         self,
         #[cfg(feature = "replay")] recording: Option<boomerang_replay::Resolved>,
+        #[cfg(feature = "replay")] mut validation: Option<crate::deferred::validation::Setup<'_>>,
     ) -> Result<CompiledApplication> {
         let types = self.implementation_types()?;
         let target = TargetTriple::new(format!(
@@ -506,17 +509,49 @@ impl ConfiguredGraph {
         #[cfg(feature = "replay")]
         let mut ports = BTreeMap::new();
         #[cfg(feature = "replay")]
-        let mappings = recording.as_ref().map(|_| &mut ports);
+        let mappings = (recording.is_some() || validation.is_some()).then_some(&mut ports);
+        #[cfg(feature = "replay")]
+        let providers = validation.as_mut().map(|setup| &mut setup.providers);
         #[cfg(not(feature = "replay"))]
         let mappings = None;
-        let program = LocalProgram::compile_with_ports(
+        #[cfg(not(feature = "replay"))]
+        let providers = None;
+        let program = LocalProgram::compile_with_providers(
             resolved,
             &local::PortableOptions {
                 infer_parallel_lanes: true,
                 ..Default::default()
             },
             mappings,
-        )?;
+            providers,
+        );
+        #[cfg(feature = "replay")]
+        let program = program.map_err(|error| {
+            if let (CompileError::ReactionCycle { dependencies, .. }, Some(providers)) =
+                (&error, validation.as_ref().map(|setup| &setup.providers))
+            {
+                let paths = dependencies
+                    .iter()
+                    .filter_map(|edge| {
+                        let PrecedenceCause::Port(port) = &edge.cause else {
+                            return None;
+                        };
+                        let source = providers.sources.iter().find(|source| {
+                            source.reaction == edge.after && source.prerequisites.contains(port)
+                        })?;
+                        Some(format!("{port} -> {}", source.delivery))
+                    })
+                    .collect::<std::collections::BTreeSet<_>>();
+                if !paths.is_empty() {
+                    return anyhow::Error::new(error).context(format!(
+                        "immediate feedback cycle through {}",
+                        paths.into_iter().collect::<Vec<_>>().join(", ")
+                    ));
+                }
+            }
+            anyhow::Error::new(error)
+        });
+        let program = program?;
         let inputs = self.inputs;
         #[cfg(feature = "replay")]
         let inputs = {
@@ -528,6 +563,9 @@ impl ConfiguredGraph {
                     image.reactions().as_slice(),
                     local.image().reactions.as_slice(),
                 )?;
+            }
+            if let Some(validation) = validation {
+                inputs.validation = Some(Box::new(validation.bind(&ports)?));
             }
             if let Some(recording) = recording {
                 inputs.recording = Some(Box::new(recording.bind(&ports)?));
@@ -709,6 +747,21 @@ impl CompiledSchedule {
             configuration.inputs,
         )?;
         run.identity = Some(identity);
+        #[cfg(feature = "replay")]
+        if run.terminal == Terminal::Aborted
+            && run.replay_report().is_some_and(|report| {
+                matches!(
+                    report.stop,
+                    Some(
+                        crate::ReplayStop::Verification
+                            | crate::ReplayStop::Limit
+                            | crate::ReplayStop::Horizon
+                    )
+                )
+            })
+        {
+            return Ok(run);
+        }
         ensure!(
             matches!(run.terminal, Terminal::Graceful | Terminal::Idle),
             "termination: {:?}",

@@ -665,13 +665,13 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
     }
 
     /// Imports the next lane after all earlier lanes retire.
-    fn import<S: SchedulerStorage, E: EffectPolicy<Permits = P>>(
+    fn import<S: SchedulerStorage, E: EffectPolicy<Permits = P>, B: Bindings<P>>(
         &mut self,
         mut keys: Keys<BatchSlot>,
         machine: &mut Machine<'_, S, E>,
         gate: &mut impl AdmissionGate,
         signal: &impl FailureSignal,
-        bindings: &mut impl Bindings<P>,
+        bindings: &mut B,
     ) -> Result<DriverStep, ExecutionError> {
         if let Some(error) = machine.failure {
             return Err(error);
@@ -727,6 +727,12 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
                 return Ok(step);
             }
             let step = self.advance(machine, gate, signal, bindings)?;
+            // A verification stop can close admission inside the same work grant.
+            // The remaining journals still belong to their lanes.
+            if B::VERIFY && machine.aborting() {
+                self.abort_unaccepted(machine, bindings);
+                return Ok(step);
+            }
             if !matches!(
                 step,
                 DriverStep::Pending {
@@ -806,7 +812,7 @@ impl<C: Clock, P, J: LaneJournal, T: TableStorage<BatchSlot, BatchLane<P, J>>>
     ) -> Result<DriverStep, ExecutionError> {
         // Consume the handoff in place. Only dispatch needs an exported invocation ticket.
         let mut output = StepOutput::new();
-        if B::CAPTURE {
+        if B::CAPTURE || B::VERIFY {
             machine.advance_handoff_with_signal(
                 gate,
                 signal,

@@ -1,6 +1,6 @@
 //! Check final publication when logical execution ends before a regular sample.
 
-use crate::runner::Runner;
+use crate::runner::RunnerCli;
 use boomerang::prelude::*;
 use boomerang_runtime_types::observation::SchedulerLifecycle;
 use boomerang_telemetry::{SourceRole, TelemetryRecord, TelemetryValue, MAX_DATAGRAM_BYTES};
@@ -21,7 +21,7 @@ impl Once {
 fn fast_forward_exports_the_final_scheduler_state() -> anyhow::Result<()> {
     let socket = UdpSocket::bind("127.0.0.1:0")?;
     socket.set_read_timeout(Some(Duration::from_secs(2)))?;
-    let runner = Runner::try_parse_from([
+    let mut runner = RunnerCli::try_parse_from([
         "once",
         "--fast-forward",
         "--telemetry-endpoint",
@@ -31,9 +31,10 @@ fn fast_forward_exports_the_final_scheduler_state() -> anyhow::Result<()> {
         "--telemetry-period-ms",
         "60000",
     ])?;
+    let _early = runner.start_tracing()?;
     let mut graph = TopologyBuilder::new("once")?;
     graph.component::<Once>("main", ())?;
-    runner.run(graph.finish()?)?;
+    runner.runner.run(graph.finish()?)?;
 
     let mut bytes = [0; MAX_DATAGRAM_BYTES];
     loop {

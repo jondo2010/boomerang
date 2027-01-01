@@ -3,7 +3,7 @@ use crate::scenario::ScenarioConfig;
 use crate::{
     components::{tracker::Clock, vision::VisionTracker},
     interfaces::{CameraPorts, CommandPorts, DisplayPorts, InferencePorts, VisionPorts},
-    messages::{Command, Frame, Status},
+    messages::{Command, Frame, Reply, Settings, Status},
 };
 use anyhow::Result;
 use boomerang::{
@@ -36,6 +36,8 @@ pub fn declare() -> Result<Application> {
     let streams = Streams {
         command: app.record_delivery(&vision.ports.command)?,
         frame: app.record_delivery(&vision.ports.frame)?,
+        reply: app.record_delivery(&vision.ports.reply)?,
+        settings: app.record_publication(&vision.ports.settings)?,
         request: app.record_publication(&vision.ports.request)?,
         status: app.record_publication_at("vision/tracker", "status")?,
     };
@@ -79,6 +81,10 @@ impl Application {
 pub struct Streams {
     pub command: Stream<Command>,
     pub frame: Stream<Frame>,
+    /// Detector responses as delivered to the tracker.
+    pub reply: Stream<Reply>,
+    /// Control outputs that configure inference and camera providers.
+    pub settings: Stream<Settings>,
     pub request: Stream<Frame>,
     pub status: Stream<Status>,
 }

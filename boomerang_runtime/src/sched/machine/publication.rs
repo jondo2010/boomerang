@@ -231,7 +231,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             }
         }
         if R::CAPTURE {
-            typed.accepted(Accepted::Port(port, self.invocation_tag()), self)?;
+            self.observe_accepted(typed, Accepted::Port(port, self.invocation_tag()))?;
         }
         Ok(true)
     }
@@ -283,7 +283,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         };
         self.apply_command(slot, command, resolved)?;
         if let (Some(binding), Some(event)) = (typed, event) {
-            binding.accepted(event, self)?;
+            self.observe_accepted(binding, event)?;
         }
         Ok(())
     }

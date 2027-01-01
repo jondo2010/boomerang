@@ -35,7 +35,7 @@ impl DeclarationView<'_> {
 pub struct PayloadCodec {
     /// Rust identity for detecting conflicting declarations within one process.
     pub(crate) ty: TypeId,
-    /// Compute the effective schema only at the storage boundary.
+    /// Compute the effective schema at preflight or storage time.
     pub schema: fn() -> Result<Schema>,
     /// Encode an event value from the typed vector.
     pub encode: fn(&dyn Any) -> Result<Vec<u8>>,
@@ -74,11 +74,46 @@ pub struct Binding {
 pub(super) struct Registry {
     /// Only explicit contract identities qualify for persistence.
     roots: BTreeMap<String, (&'static str, u64)>,
+    /// Concrete operations for static fields, evaluated only for an active stream.
+    fields: BTreeMap<ObservationPoint, Field>,
     /// Conflicting selectors disable import at that point.
     points: Mutex<BTreeMap<ObservationPoint, Option<Binding>>>,
 }
 
+/// Deferred codec lookup for one declared port.
+struct Field {
+    /// Rust payload type and stable key.
+    payload: (TypeId, &'static str),
+    /// Obtain the optional codec without requiring serialization on local types.
+    codec: fn() -> Option<PayloadCodec>,
+}
+
 impl Streams {
+    /// Register an interface field without constructing its codec or history.
+    pub fn field(
+        &mut self,
+        point: ObservationPoint,
+        ty: TypeId,
+        key: &'static str,
+        codec: fn() -> Option<PayloadCodec>,
+    ) {
+        self.1.fields.insert(
+            point,
+            Field {
+                payload: (ty, key),
+                codec,
+            },
+        );
+    }
+
+    /// Identify the published contract of a root or a nested observation.
+    fn contract(&self, point: &ObservationPoint) -> Option<(&'static str, u64)> {
+        let StablePathSegment::Name(name) = point.port().path().segments().first()? else {
+            return None;
+        };
+        self.1.roots.get(name.as_ref()).copied()
+    }
+
     /// Associate a declared root with its explicit contract.
     pub fn root(&mut self, path: &str, contract: (&'static str, u64)) {
         self.1.roots.insert(path.into(), contract);
@@ -93,34 +128,53 @@ impl Streams {
     ) -> Result<Stream<T>> {
         ensure!(codec.ty == TypeId::of::<T>(), "wrong codec at {point}");
         let mut stream = self.stream(point);
-        if let Some(StablePathSegment::Name(name)) = stream.point.port().path().segments().first() {
-            if let Some(&contract) = self.1.roots.get(name.as_ref()) {
-                let binding = Binding {
-                    contract,
-                    key,
-                    codec,
-                };
-                self.1
-                    .points
-                    .lock()
-                    .map_err(|_| anyhow::anyhow!("declaration lock failed"))?
-                    .entry(stream.point.clone())
-                    .and_modify(|old| {
-                        if old.is_some_and(|b| {
-                            b.codec.ty != codec.ty || b.key != key || b.contract != contract
-                        }) {
-                            *old = None;
-                        }
-                    })
-                    .or_insert(Some(binding));
-                stream.binding = Some(binding);
-            }
+        if let Some(contract) = self.contract(&stream.point) {
+            let binding = Binding {
+                contract,
+                key,
+                codec,
+            };
+            self.1
+                .points
+                .lock()
+                .map_err(|_| anyhow::anyhow!("declaration lock failed"))?
+                .entry(stream.point.clone())
+                .and_modify(|old| {
+                    if old.is_some_and(|b| {
+                        b.codec.ty != codec.ty || b.key != key || b.contract != contract
+                    }) {
+                        *old = None;
+                    }
+                })
+                .or_insert(Some(binding));
+            stream.binding = Some(binding);
         }
         Ok(stream)
     }
 
+    /// Reject unsupported wire representations before startup.
+    pub(super) fn capture_binding(&self, point: &ObservationPoint) -> Result<Binding> {
+        let binding = self.binding(point)?;
+        (binding.codec.schema)()
+            .with_context(|| format!("unsupported persistent payload at {point}"))?;
+        Ok(binding)
+    }
+
     /// Resolve an exact role and port against this owner's declarations.
     pub(super) fn binding(&self, point: &ObservationPoint) -> Result<Binding> {
+        if let Some(field) = self.1.fields.get(point) {
+            let contract = self
+                .contract(point)
+                .with_context(|| format!("missing persistent root contract at {point}"))?;
+            let codec = (field.codec)()
+                .with_context(|| format!("unsupported persistent payload at {point}"))?;
+            ensure!(codec.ty == field.payload.0, "wrong codec at {point}");
+            return Ok(Binding {
+                contract,
+                key: field.payload.1,
+                codec,
+            });
+        }
         self.1
             .points
             .lock()
@@ -129,12 +183,5 @@ impl Streams {
             .copied()
             .flatten()
             .with_context(|| format!("missing or ambiguous persistent binding at {point}"))
-    }
-}
-
-impl<T> Stream<T> {
-    /// Stable observation identity without the local owner token.
-    pub fn point(&self) -> &ObservationPoint {
-        &self.point
     }
 }

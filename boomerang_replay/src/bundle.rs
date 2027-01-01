@@ -50,6 +50,45 @@ impl<C> RecordingBundle<C> {
             },
         }
     }
+    /// Emit payload-free diagnostics for a successful storage operation.
+    #[cfg(feature = "hosted-tracing")]
+    #[doc(hidden)]
+    pub fn trace_summary(&self, operation: &str, path: &std::path::Path, bytes: Option<u64>) {
+        if !tracing::enabled!(target: "boomerang::replay", tracing::Level::INFO) {
+            return;
+        }
+        let history = self.history();
+        let (Some(end), Some(bindings)) = (history.end, &history.bindings) else {
+            return;
+        };
+        let kind = match end {
+            End::Scenario(_) => "scenario",
+            End::Execution(..) => "execution",
+        };
+        let parent = self
+            .parent
+            .map(|digest| blake3::Hash::from(digest).to_hex());
+        tracing::info!(target: "boomerang::replay", %operation, path = %path.display(), bytes,
+            %kind, streams = history.index.len(), horizon = %end.boundary(),
+            topology = self.provenance.topology.as_deref(),
+            parent = parent.as_ref().map(|hex| &hex[..12]),
+            has_override = self.change.is_some(), "Recording");
+        for (point, &index) in &history.index {
+            let Some(binding) = bindings.get(index) else {
+                continue;
+            };
+            let data = &history.streams[index].1;
+            let role = match point {
+                ObservationPoint::Delivery(_) => "input",
+                ObservationPoint::Publication(_) => "output",
+            };
+            tracing::info!(target: "boomerang::replay", %operation, %role, endpoint = %point.port(),
+                schema = %binding.key, count = data.count(),
+                first = data.occurrence(0).map(|(tag, _)| tracing::field::display(tag)),
+                last = data.last_tag().map(tracing::field::display), "Stream");
+        }
+    }
+
     /// Record one explicit configuration change for this execution.
     pub fn with_override<T: Facet<'static>>(mut self, value: &T) -> Result<Self> {
         ensure!(

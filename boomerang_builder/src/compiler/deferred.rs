@@ -137,16 +137,38 @@ impl<I, A: Default> Draft<I, A> {
         Ok(instance)
     }
 
+    /// Enumerate the static interface of a root without installation.
+    pub fn fields<P>(
+        &self,
+        instance: &Instance<P>,
+    ) -> Result<&[ReactorField], TopologyAuthoringError> {
+        if !self.application.identity.owns(instance) {
+            return Err(ForeignHandle);
+        }
+        Ok(&self
+            .application
+            .roots
+            .get(instance.id())
+            .ok_or(ForeignHandle)?
+            .contract
+            .fields)
+    }
+
+    /// Find the declaration data for a static field of this draft.
+    pub fn adapter(&self, id: &PortId) -> Result<&A, TopologyAuthoringError> {
+        self.application
+            .directory
+            .get(id)
+            .map(|(_, _, data)| data)
+            .ok_or(ForeignHandle)
+    }
+
     /// Check a typed selector before associating a provider with it.
     pub fn input<T>(&self, port: &TopologyInput<T>) -> Result<&A, TopologyAuthoringError> {
         if !port.belongs_to_draft(&self.topology) {
             return Err(ForeignHandle);
         }
-        self.application
-            .directory
-            .get(port.id())
-            .map(|(_, _, data)| data)
-            .ok_or(ForeignHandle)
+        self.adapter(port.id())
     }
 
     /// Verify the origin of a publication selector.
@@ -181,6 +203,13 @@ pub struct Selection<'a, I, A> {
 }
 
 impl<I, A> Application<I, A> {
+    /// Original root contracts, including providers replaced before expansion.
+    pub fn contracts(&self) -> impl Iterator<Item = (&ComponentInstanceId, (&'static str, u64))> {
+        self.roots
+            .iter()
+            .map(|(id, root)| (id, root.contract.descriptor))
+    }
+
     /// Start a selection with every declared default.
     pub fn select(&self) -> Selection<'_, I, A> {
         Selection {
@@ -189,6 +218,26 @@ impl<I, A> Application<I, A> {
             choices: BTreeMap::new(),
         }
     }
+}
+
+/// Root selection and connections before implementation expansion.
+pub struct Boundary {
+    /// Selected roots include their complete component trees.
+    pub roots: BTreeSet<ComponentInstanceId>,
+    /// Incoming deliveries and outgoing publications with a structural return path.
+    pub observations: BTreeSet<ObservationPoint>,
+    /// All declared edges, including paths through excluded roots.
+    pub edges: Vec<RootEdge>,
+}
+
+/// Stable root endpoints and timing of a declared connection.
+pub struct RootEdge {
+    /// Owner of the publication.
+    pub from: ComponentInstanceId,
+    /// Owner of the delivery.
+    pub to: ComponentInstanceId,
+    /// Original port identities and transfer semantics.
+    pub link: PendingLink,
 }
 
 /// A logical edge whose producer lies outside the execution boundary.
@@ -268,6 +317,87 @@ impl<I, A> Selection<'_, I, A> {
             .is_none_or(|roots| roots.contains(id))
     }
 
+    /// Partition connections before dropping any excluded roots.
+    fn edges(
+        &self,
+    ) -> impl Iterator<
+        Item = Result<
+            (&PendingLink, &ComponentInstanceId, &ComponentInstanceId),
+            TopologyAuthoringError,
+        >,
+    > {
+        let app = self.application;
+        let mut writers = BTreeSet::new();
+        app.links.iter().map(move |edge| {
+            let (to, ..) = app.directory.get(edge.destination()).ok_or(ForeignHandle)?;
+            let (from, ..) = app.directory.get(edge.source()).ok_or(ForeignHandle)?;
+            if self.includes(to) {
+                if !writers.insert(edge.destination()) {
+                    return Err(Wiring(format!(
+                        "ambiguous writers for {}",
+                        edge.destination()
+                    )));
+                }
+                if !self.includes(from)
+                    && !matches!(edge.semantics(), ConnectionSemantics::Logical { .. })
+                {
+                    return Err(Wiring("cannot replace a physical connection".into()));
+                }
+            }
+            Ok((edge, from, to))
+        })
+    }
+
+    /// Trace incoming edges backwards through excluded roots. Stop at the first selected publication.
+    pub fn boundary(&self) -> Result<Boundary, TopologyAuthoringError> {
+        let mut observations = BTreeSet::new();
+        let mut edges = Vec::new();
+        let mut predecessors = BTreeMap::<_, Vec<_>>::new();
+        let mut pending = Vec::new();
+        for edge in self.edges() {
+            let (link, from, to) = edge?;
+            edges.push(RootEdge {
+                from: from.clone(),
+                to: to.clone(),
+                link: link.clone(),
+            });
+            if !self.includes(to) {
+                predecessors
+                    .entry(to)
+                    .or_default()
+                    .push((from, link.source()));
+            } else if !self.includes(from) {
+                observations.insert(ObservationPoint::Delivery(link.destination().clone()));
+                pending.push(from);
+            }
+        }
+        while let Some(root) = pending.pop() {
+            // Removing the entry also terminates cycles among excluded roots.
+            for (from, source) in predecessors.remove(root).into_iter().flatten() {
+                if self.includes(from) {
+                    observations.insert(ObservationPoint::Publication(source.clone()));
+                } else {
+                    pending.push(from);
+                }
+            }
+        }
+        let roots: BTreeSet<_> = self
+            .application
+            .roots
+            .keys()
+            .filter(|id| self.includes(id))
+            .cloned()
+            .collect();
+        if roots.is_empty() {
+            return Err(Wiring("expected at least one boundary root".into()));
+        }
+        Ok(Boundary {
+            roots,
+            observations,
+            edges,
+        })
+    }
+
     /// Instantiate only selected roots. Rebind retained links and replace incoming deliveries.
     pub fn expand<B, E: From<TopologyAuthoringError>>(
         mut self,
@@ -292,17 +422,13 @@ impl<I, A> Selection<'_, I, A> {
             }
         }
         let mut links = Vec::new();
-        let mut writers = BTreeSet::new();
-        for edge in &app.links {
-            let (to, input, adapter) =
-                app.directory.get(edge.destination()).ok_or(ForeignHandle)?;
+        for edge in self.edges() {
+            let (edge, from, to) = edge?;
             if !self.includes(to) {
                 continue;
             }
-            if !writers.insert(edge.destination()) {
-                return Err(Wiring(format!("ambiguous writers for {}", edge.destination())).into());
-            }
-            let (from, output, _) = app.directory.get(edge.source()).ok_or(ForeignHandle)?;
+            let (_, input, adapter) = &app.directory[edge.destination()];
+            let (_, output, _) = &app.directory[edge.source()];
             let path = &app.roots[to].path;
             if self.includes(from) {
                 let source = ports(builder, &app.roots[from].path)?;
@@ -313,9 +439,6 @@ impl<I, A> Selection<'_, I, A> {
                         .map_err(TopologyAuthoringError::from)?,
                 );
             } else {
-                if !matches!(edge.semantics(), ConnectionSemantics::Logical { .. }) {
-                    return Err(Wiring("cannot replace a physical connection".into()).into());
-                }
                 replace(
                     builder,
                     Incoming {
@@ -329,4 +452,23 @@ impl<I, A> Selection<'_, I, A> {
         }
         Ok(links)
     }
+}
+
+/// A recorded delivery and the publications that can affect it in the same tag.
+pub struct RecordedProvider {
+    /// Stable reaction that releases the recorded value.
+    pub reaction: ReactionId,
+    /// Original destination of the replaced connection.
+    pub delivery: PortId,
+    /// Retained publications whose possible writers must finish first.
+    pub prerequisites: Vec<PortId>,
+}
+
+/// Local provider ordering inputs and their image-specific dispatch keys.
+#[derive(Default)]
+pub struct RecordedProviders {
+    /// One provider per substituted delivery.
+    pub sources: Vec<RecordedProvider>,
+    /// Destination to validate before dispatch. Read only after successful compilation.
+    pub deliveries: BTreeMap<boomerang_runtime_types::image::ReactionIndex, PortId>,
 }

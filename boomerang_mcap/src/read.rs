@@ -3,8 +3,8 @@ use crate::{format, Mcap};
 use anyhow::{bail, ensure, Context, Result};
 use boomerang_replay::{
     evidence::{
-        Completion, Encoded, Event, FinalEvidence, Import, Manifest, OverrideEvidence, Scan,
-        ScenarioCompletion,
+        Completion, DependencyEvidence, Encoded, Event, FinalEvidence, Import, Manifest,
+        OverrideEvidence, Scan, ScenarioCompletion,
     },
     Declarations, RecordingBundle,
 };
@@ -20,12 +20,24 @@ use std::{
 };
 
 /// An open file. Only a successful load establishes complete recording evidence.
-pub struct Reader(BufReader<File>);
+pub struct Reader {
+    /// Open input for sequential validation.
+    input: BufReader<File>,
+    /// Retain the supplied name only when the subscriber requests metadata.
+    #[cfg(feature = "hosted-tracing")]
+    path: Option<std::path::PathBuf>,
+}
 
 impl Mcap {
     /// Open a recording for sequential validation.
     pub fn open(path: impl AsRef<Path>) -> Result<Reader> {
-        Ok(Reader(BufReader::new(File::open(path)?)))
+        let path = path.as_ref();
+        Ok(Reader {
+            input: BufReader::new(File::open(path)?),
+            #[cfg(feature = "hosted-tracing")]
+            path: tracing::enabled!(target: "boomerang::replay", tracing::Level::INFO)
+                .then(|| path.to_owned()),
+        })
     }
 }
 
@@ -258,12 +270,12 @@ impl Section {
 }
 
 /// Hash only bytes consumed by the validator.
-struct DigestReader {
-    input: BufReader<File>,
+struct DigestReader<'a> {
+    input: &'a mut BufReader<File>,
     hash: blake3::Hasher,
 }
 
-impl Read for DigestReader {
+impl Read for DigestReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         let count = self.input.read(buf)?;
         self.hash.update(&buf[..count]);
@@ -277,36 +289,57 @@ impl Reader {
         mut self,
         app: &impl Declarations,
     ) -> Result<RecordingBundle<C>> {
-        Self::import(&mut self.0, app).context("invalid MCAP recording evidence")
+        let bundle =
+            Self::import(&mut self.input, app).context("invalid MCAP recording evidence")?;
+        #[cfg(feature = "hosted-tracing")]
+        self.trace_load(&bundle);
+        Ok(bundle)
     }
 
     /// Load evidence and return the BLAKE3 digest of the entire validated file.
     pub fn load_with_digest<C: Facet<'static>>(
-        self,
+        mut self,
         app: &impl Declarations,
     ) -> Result<(RecordingBundle<C>, [u8; 32])> {
-        self.with_digest(|file| Self::import(file, app))
+        let (bundle, digest) = self.with_digest(|file| Self::import(file, app))?;
+        #[cfg(feature = "hosted-tracing")]
+        self.trace_load(&bundle);
+        Ok((bundle, digest))
+    }
+
+    /// Inspect the validated file descriptor even if the path now refers to another file.
+    #[cfg(feature = "hosted-tracing")]
+    fn trace_load<C>(&self, bundle: &RecordingBundle<C>) {
+        if let Some(path) = &self.path {
+            bundle.trace_summary(
+                "read",
+                path,
+                self.input.get_ref().metadata().ok().map(|m| m.len()),
+            );
+        }
     }
 
     /// Collect encoded evidence and the digest of the same validated bytes.
-    pub(crate) fn scan(self, retain: &[usize]) -> Result<(Encoded, [u8; 32])> {
+    pub(crate) fn scan(mut self, retain: &[usize]) -> Result<(Encoded, [u8; 32])> {
         self.with_digest(|file| {
             Self::validate(
                 file,
                 |manifest| Scan::new(manifest, retain),
                 Scan::push,
-                |scan, end, parent, _| scan.finish_evidence(end, parent),
+                |scan, end, parent, _, dependencies| {
+                    scan.finish_with_dependencies(end, parent, dependencies)
+                },
             )
         })
     }
 
     /// Hash the entire file while the validator consumes it through EOF.
     fn with_digest<T>(
-        self,
-        validate: impl FnOnce(&mut DigestReader) -> Result<T>,
+        &mut self,
+        validate: impl FnOnce(&mut DigestReader<'_>) -> Result<T>,
     ) -> Result<(T, [u8; 32])> {
         let mut file = DigestReader {
-            input: self.0,
+            input: &mut self.input,
             hash: blake3::Hasher::new(),
         };
         let evidence = validate(&mut file).context("invalid MCAP recording evidence")?;
@@ -322,10 +355,10 @@ impl Reader {
             file,
             |manifest| Import::<C>::new(app, manifest),
             Import::push,
-            |import, end, parent, change| {
+            |import, end, parent, change, dependencies| {
                 import
                     .with_override_evidence(change)
-                    .finish_evidence(end, parent)
+                    .finish_with_dependencies(end, parent, dependencies)
             },
         )
     }
@@ -335,7 +368,13 @@ impl Reader {
         file: &mut impl Read,
         start: impl FnOnce(&Manifest) -> Result<S>,
         push: impl Fn(&mut S, Event<'_>) -> Result<()>,
-        finish: impl FnOnce(S, FinalEvidence, Option<[u8; 32]>, Option<OverrideEvidence>) -> Result<T>,
+        finish: impl FnOnce(
+            S,
+            FinalEvidence,
+            Option<[u8; 32]>,
+            Option<OverrideEvidence>,
+            Option<DependencyEvidence>,
+        ) -> Result<T>,
     ) -> Result<T> {
         let mut magic = [0; 8];
         file.read_exact(&mut magic)?;
@@ -380,11 +419,22 @@ impl Reader {
             change = Some(evidence);
             opcode = section.next(file)?;
         }
+        let mut dependencies = None;
         let completion = loop {
             let body = &section.body;
             match opcode {
                 op::ATTACHMENT => {
                     let name = attachment_name(body)?;
+                    if name == format::DEPENDENCIES {
+                        dependencies = Some(DependencyEvidence::decode(attachment(body, name)?)?);
+                        opcode = section.next(file)?;
+                        ensure!(
+                            opcode == op::ATTACHMENT
+                                && attachment_name(&section.body)? == format::COMPLETION,
+                            "dependency evidence requires one execution completion"
+                        );
+                        continue;
+                    }
                     break match name {
                         format::COMPLETION => {
                             FinalEvidence::Execution(Completion::decode(attachment(body, name)?)?)
@@ -449,6 +499,6 @@ impl Reader {
             change.is_none() || matches!(completion, FinalEvidence::Execution(_)),
             "scenario cannot have an override"
         );
-        finish(state, completion, parent, change)
+        finish(state, completion, parent, change, dependencies)
     }
 }

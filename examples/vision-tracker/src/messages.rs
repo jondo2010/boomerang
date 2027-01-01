@@ -55,14 +55,49 @@ pub struct Detection {
     pub size: [f32; 2],
 }
 
-#[derive(Clone, Debug)]
+/// Detector result for the outstanding frame.
+#[derive(Facet, Clone, Debug, PartialEq)]
 pub struct Reply {
+    /// Requested frame identifier.
     pub id: u64,
+    /// Detections or the detector error.
     pub detections: Result<Vec<Detection>, String>,
 }
 
+// Canonical Postcard supports tagged enums. Keep Result at the application boundary.
+#[derive(Facet)]
+#[repr(u8)]
+enum RecordedReply {
+    Success(u64, Vec<Detection>),
+    Failure(u64, String),
+}
+
+impl boomerang::PersistentPayload for Reply {}
+
 impl PortPayload for Reply {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/reply/v1");
+
+    fn persistence() -> Option<boomerang::PayloadCodec> {
+        let mut codec = boomerang::PayloadCodec::of::<Self>();
+        codec.schema = boomerang_codec::schema::<RecordedReply>;
+        codec.encode = |value| {
+            let reply = value
+                .downcast_ref::<Reply>()
+                .ok_or_else(|| anyhow::anyhow!("expected detector reply"))?;
+            boomerang_codec::encode(&match &reply.detections {
+                Ok(items) => RecordedReply::Success(reply.id, items.clone()),
+                Err(error) => RecordedReply::Failure(reply.id, error.clone()),
+            })
+        };
+        codec.decode = |bytes| {
+            let (id, detections) = match boomerang_codec::decode(bytes)? {
+                RecordedReply::Success(id, items) => (id, Ok(items)),
+                RecordedReply::Failure(id, error) => (id, Err(error)),
+            };
+            Ok(Box::new(Reply { id, detections }))
+        };
+        Some(codec)
+    }
 }
 
 #[derive(Facet, Debug, PartialEq)]
@@ -113,14 +148,15 @@ pub enum Command {
     Quit,
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq)]
+/// Control settings for the active camera and detector.
+#[derive(Facet, PortPayload, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[payload(persistent, key = "vision-tracker/settings/v1")]
 pub struct Settings {
+    /// Show a person in the synthetic scene.
     pub person: bool,
+    /// Added inference latency.
+    #[facet(proxy = boomerang_codec::DurationProxy)]
     pub delay: Duration,
-}
-
-impl PortPayload for Settings {
-    const KEY: SchemaKey = SchemaKey::new("vision-tracker/settings/v1");
 }
 
 #[derive(Clone)]

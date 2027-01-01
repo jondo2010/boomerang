@@ -51,7 +51,7 @@ pub fn mode_entered() {}
 pub mod node;
 
 #[cfg(feature = "resource-manifest")]
-type Application = generated::Application<
+type Application = generated::GeneratedApplication<
     generated_runtime::layout_probe::ProbeClock,
     generated_runtime::layout_probe::ProbeSignal,
 >;

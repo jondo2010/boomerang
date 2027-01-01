@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
     error::ExecutionError,
-    execution::application::Application,
+    execution::application::Steppable,
     sched::{
         lifecycle::{IdlePolicy, StopRequest},
         machine::Terminal,

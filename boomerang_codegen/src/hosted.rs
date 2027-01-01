@@ -3,9 +3,9 @@
 use crate::{CompilationError, DeploymentConfiguration};
 use boomerang_builder::compiler::{
     ApplicationTopology, BoundaryBinding, BoundaryPolicies, CodecCapabilityId, CoordinationBackend,
-    CoordinationSelection, DeploymentPlan, FederateConfig, FederateId, FlowId, InvalidStableId,
-    PhysicalBoundaryMetadata, PlacementPlan, RuntimeBackendId, StableEnclaveId, TargetTriple,
-    TransportCapabilityId,
+    CoordinationSelection, FederateConfig, FederateId, FlowId, InvalidStableId,
+    PhysicalBoundaryMetadata, Placement, PlacementPlan, RuntimeBackendId, StableEnclaveId,
+    TargetTriple, TransportCapabilityId,
 };
 use boomerang_runtime_types::image::{
     BoundaryFailurePolicy, CodecPolicy, RecoveryPolicy, SecurityPolicy, TimingPolicy,
@@ -85,7 +85,7 @@ impl<'a> HostedDeployment<'a> {
 
 /// Apply member-specific targets before the compiler constructs the image.
 pub(crate) fn typed_configuration(
-    plan: &DeploymentPlan,
+    plan: &Placement,
     default: &TargetTriple,
 ) -> Result<DeploymentConfiguration, CompilationError> {
     configuration(plan.placement(), None, |id| {

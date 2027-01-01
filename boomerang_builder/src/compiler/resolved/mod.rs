@@ -396,7 +396,7 @@ impl<'app> DeploymentResolution<'app> {
         bindings: Selections<'app>,
         target: super::TargetTriple,
     ) -> Result<Self, ResolveError> {
-        let (topology, plan) = super::DeploymentBuilder::local(graph)?.into_parts();
+        let (topology, plan) = super::PlacementBuilder::local(graph)?.into_parts();
         let host = FederateConfig::new(
             FederateId::new("host")?,
             target,

@@ -28,7 +28,7 @@ pub(super) type Adapter = std::sync::OnceLock<DeliveryInstaller>;
 /// Typed replacement for an incoming logical connection.
 pub(super) type DeliveryInstaller = fn(
     &mut TopologyBuilder,
-    &dyn ReplaySource,
+    &dyn boomerang_replay::DeliverySource,
     &Streams,
     &str,
     &str,
@@ -38,7 +38,7 @@ pub(super) type DeliveryInstaller = fn(
 /// Adapt a declared payload to the hosted input provider.
 pub(super) fn install_delivery<T: PortPayload>(
     builder: &mut TopologyBuilder,
-    reference: &dyn ReplaySource,
+    reference: &dyn boomerang_replay::DeliverySource,
     streams: &Streams,
     source: &str,
     path: &str,
@@ -56,36 +56,21 @@ pub(super) fn install_delivery<T: PortPayload>(
     Ok(prefetch)
 }
 
-/// Optional per-deployment recording choices.
-#[derive(Default)]
-pub(super) struct Selection<'a> {
-    /// Required inputs from a completed run.
-    pub(super) input: Option<&'a dyn ReplaySource>,
-    /// Selected output histories.
-    output: Option<crate::Capture>,
-    /// Independent exclusive verification limit.
-    pub(super) guard: Option<crate::Tag>,
-    /// An explicit legacy root selection conflicts with isolated replay.
-    pub(super) selected: bool,
-    /// Validation and provider ordering for the new builder.
-    pub(super) validation: Option<validation::Setup<'a>>,
-}
-
 #[cfg(feature = "persistence")]
-impl boomerang_replay::Declarations for DeferredApplication {
+impl boomerang_replay::Declarations for Application {
     fn declarations(&self) -> boomerang_replay::DeclarationView<'_> {
         self.streams.declarations()
     }
 }
 
-impl DeferredBuilder {
+impl ApplicationBuilder {
     /// Retain typed persistence only when the payload opts in.
     fn observation<T: PortPayload>(&self, point: ObservationPoint) -> Result<Stream<T>> {
         #[cfg(feature = "persistence")]
         if let Some(codec) = T::persistence() {
-            return self.streams.declare(point, T::KEY.as_str(), codec);
+            return self.mode.streams.declare(point, T::KEY.as_str(), codec);
         }
-        Ok(self.streams.stream(point))
+        Ok(self.mode.streams.stream(point))
     }
 
     /// Select accepted deliveries after the incoming connection delay.
@@ -93,7 +78,8 @@ impl DeferredBuilder {
         &self,
         port: &TopologyInput<T>,
     ) -> Result<Stream<T>> {
-        self.draft
+        self.mode
+            .draft
             .input(port)?
             .get_or_init(|| install_delivery::<T>);
         self.observation(ObservationPoint::Delivery(port.id().clone()))
@@ -104,7 +90,7 @@ impl DeferredBuilder {
         &self,
         port: &TopologyOutput<T>,
     ) -> Result<Stream<T>> {
-        self.draft.output(port)?;
+        self.mode.draft.output(port)?;
         self.observation(ObservationPoint::Publication(port.id().clone()))
     }
 
@@ -122,7 +108,7 @@ impl DeferredBuilder {
 impl<'a> Deployment<'a> {
     /// Select capture capabilities for this run only.
     pub fn record(mut self, recording: crate::Capture) -> Self {
-        self.recording.output = Some(recording);
+        self.capture = Some(recording);
         self
     }
 
@@ -132,40 +118,25 @@ impl<'a> Deployment<'a> {
     /// deliveries retain their recorded values and logical tags. Logical pacing
     /// and termination verification require a schedule without physical influences.
     pub fn replay_from(mut self, reference: &'a dyn ReplaySource) -> Result<Self> {
-        reference.check()?;
-        ensure!(
-            self.recording.input.replace(reference).is_none(),
-            "duplicate replay source"
-        );
+        self.playback = self.playback.deliveries(reference)?;
         Ok(self)
     }
 
     /// Guard replay at the scenario horizon or the recorded application shutdown.
     pub fn guard_termination(mut self, reference: &Recording) -> Result<Self> {
-        ensure!(
-            self.recording.validation.is_none(),
-            "replay already selected a horizon"
-        );
-        let boundary = reference
-            .scenario_horizon()
-            .map_or_else(|| reference.requested_boundary(), Ok)?;
-        ensure!(
-            self.recording.guard.replace(boundary).is_none(),
-            "duplicate verification limit"
-        );
+        self.playback = self.playback.guard(reference)?;
         Ok(self)
     }
 
     /// Resolve all selected roots and input providers before compiling a new static program.
     pub fn compile(self) -> Result<CompiledApplication> {
         #[cfg(feature = "hosted-tracing")]
-        if self.recording.input.is_some() || self.recording.output.is_some() {
-            let _attempt = self
-                .recording
-                .validation
-                .as_ref()
-                .map_or_else(diagnostics::attempt, |setup| setup.span.clone())
-                .entered();
+        if !matches!(self.playback, PlaybackPlan::Off) || self.capture.is_some() {
+            let _attempt = match &self.playback {
+                PlaybackPlan::Isolated(_, setup) => setup.span.clone(),
+                _ => diagnostics::attempt(),
+            }
+            .entered();
             return self.compile_selection().inspect_err(diagnostics::reject);
         }
         self.compile_selection()
@@ -174,57 +145,62 @@ impl<'a> Deployment<'a> {
     /// Bind observations and replay providers to the resolved image.
     fn compile_selection(mut self) -> Result<CompiledApplication> {
         let application = self.application;
-        let selection = std::mem::take(&mut self.recording);
-        let reference = selection
-            .output
+        let output = self.capture.take();
+        let mode = self.playback.mode(output.is_some())?;
+        let input = self.playback.source();
+        let reference = output
             .as_ref()
             .map(|_| self.selection.boundary())
             .transpose()?;
-        let mut validation = selection.validation;
+        let mut validation = match std::mem::take(&mut self.playback) {
+            PlaybackPlan::Isolated(_, setup) => Some(*setup),
+            _ => None,
+        };
         let mut providers = 0;
         let mut workers = Vec::new();
-        let mut builder = self.expand(|builder, edge| {
-            let reference = selection
-                .input
-                .with_context(|| format!("missing delivery for {}", edge.destination))?;
-            let install = edge
-                .adapter
-                .get()
-                .with_context(|| format!("missing recorded delivery at {}", edge.destination))?;
-            let source = application
-                .roots
-                .available_name(format!("recorded_{providers}"))?;
-            providers += 1;
-            if let Some(setup) = &mut validation {
-                let prerequisites = setup
-                    .paths
-                    .iter()
-                    .filter(|path| path.delays.is_empty() && &path.target == edge.destination)
-                    .map(|path| path.source.clone())
-                    .collect();
-                setup.providers.sources.push(deferred::RecordedProvider {
-                    reaction: provider::delivery_reaction(&source)?,
-                    delivery: edge.destination.clone(),
-                    prerequisites,
-                });
-            }
-            if let Some(worker) = install(
-                builder,
-                reference,
-                &application.streams,
-                &source,
-                edge.path,
-                edge.input,
-            )? {
-                workers.push(worker);
-            }
-            Ok(())
-        })?;
+        let mut builder = self.expand(
+            TopologyBuilder::immediate(&application.name)?,
+            |builder, edge| {
+                let reference =
+                    input.with_context(|| format!("missing delivery for {}", edge.destination))?;
+                let install = edge.adapter.get().with_context(|| {
+                    format!("missing recorded delivery at {}", edge.destination)
+                })?;
+                let source = application
+                    .roots
+                    .available_name(format!("recorded_{providers}"))?;
+                providers += 1;
+                if let Some(setup) = &mut validation {
+                    let prerequisites = setup
+                        .paths
+                        .iter()
+                        .filter(|path| path.delays.is_empty() && &path.target == edge.destination)
+                        .map(|path| path.source.clone())
+                        .collect();
+                    setup.providers.sources.push(deferred::RecordedProvider {
+                        reaction: provider::delivery_reaction(&source)?,
+                        delivery: edge.destination.clone(),
+                        prerequisites,
+                    });
+                }
+                if let Some(worker) = install(
+                    builder,
+                    reference,
+                    &application.streams,
+                    &source,
+                    edge.path,
+                    edge.input,
+                )? {
+                    workers.push(worker);
+                }
+                Ok(())
+            },
+        )?;
         ensure!(
-            selection.input.is_none() || providers > 0,
+            input.is_none() || providers > 0,
             "replay requires an incoming delivery boundary"
         );
-        let instances = std::mem::take(&mut builder.instances_by_path);
+        let instances = std::mem::take(&mut builder.mode.instances_by_path);
         let mut graph = builder.finish()?;
         let check = |point: &ObservationPoint, ty| {
             ensure!(
@@ -240,42 +216,25 @@ impl<'a> Deployment<'a> {
                 check(point, *ty)?;
             }
         }
-        let capture = match selection.output.zip(reference) {
+        let capture = match output.zip(reference) {
             Some((recording, reference)) => {
                 let recording =
                     recording.with_dependencies(application.dependencies(&graph, reference)?)?;
-                Some(recording.resolve(&application.streams, selection.guard, check)?)
+                Some(recording.resolve(&application.streams, mode.guard(), check)?)
             }
-            None => {
-                ensure!(
-                    selection.guard.is_none(),
-                    "termination verification requires capture"
-                );
-                None
-            }
+            None => None,
         };
-        use crate::hosted::Playback;
-        ensure!(
-            workers.is_empty() || selection.guard.is_none(),
-            "streaming input does not support termination verification"
-        );
         graph.inputs.workers = workers;
-        graph.inputs.replay = if selection.guard.is_some() {
-            Playback::Guarded
-        } else if selection.input.is_some() {
-            Playback::Deliveries
-        } else {
-            Playback::Off
-        };
+        graph.inputs.replay = mode;
         graph.compile_observed(capture, validation)
     }
 }
 
-impl DeferredApplication {
+impl Application {
     /// Preserve original cuts alongside the graph that supplied this execution.
     fn dependencies(
         &self,
-        graph: &crate::ConfiguredGraph,
+        graph: &crate::ConfiguredTopology,
         reference: deferred::Boundary,
     ) -> Result<boomerang_replay::DependencySummary> {
         use boomerang_replay::{DependencyPath, DependencySummary};

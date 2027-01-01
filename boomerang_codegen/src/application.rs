@@ -13,7 +13,7 @@ use std::collections::{btree_map::Entry, BTreeMap};
 
 /// Topology and component registrations shared across deployment configurations.
 #[derive(Debug)]
-pub struct Application {
+pub struct CodegenInput {
     /// Owned target-neutral application structure supplied to builder resolution.
     topology: ApplicationTopology,
     /// Owned canonical host descriptors keyed by implementation identity.
@@ -28,7 +28,7 @@ pub struct Application {
     pub(crate) fingerprints: BTreeMap<ImplementationId, DescriptorFingerprint>,
 }
 
-impl Application {
+impl CodegenInput {
     /// Take ownership of the authored topology before selecting any placement.
     pub fn new(topology: ApplicationTopology) -> Self {
         Self {
@@ -42,7 +42,7 @@ impl Application {
     }
 
     /// Attach resolved membership without replacing the selected implementations.
-    pub(crate) fn place(&mut self, plan: DeploymentPlan) -> Result<(), CompilationError> {
+    pub(crate) fn place(&mut self, plan: Placement) -> Result<(), CompilationError> {
         if !plan.belongs_to(&self.topology) {
             return Err(CompilationError::resolve(
                 ResolveError::ForeignHandle,
@@ -81,7 +81,7 @@ impl Application {
             let id = selection.component();
             let implementation = selection.implementation();
             let Some(binding) = bindings.remove(id) else {
-                anyhow::bail!("missing target initializer for {id}. Use #[init] and collect target metadata with TopologyBuilder::with_bounds")
+                anyhow::bail!("missing target initializer for {id}. Use #[init] and collect target metadata with ApplicationBuilder::with_bounds")
             };
             let value = render::authored::config_expression(binding.config, root, id)?;
             let path = render::authored::state_path(root, binding.module, binding.state);
@@ -305,7 +305,7 @@ impl Application {
     /// Compile a typed placement with the Cargo target as the fallback for each member.
     pub fn compile_deployment<'a>(
         &'a self,
-        plan: &'a DeploymentPlan,
+        plan: &'a Placement,
         target: &TargetTriple,
         options: &'a PortableOptions,
     ) -> Result<PortableDeployment<'a>, CompilationError> {
@@ -325,7 +325,7 @@ impl Application {
     /// Resolve an omitted selection only when one registered export matches the contract and target.
     fn defaults(
         &self,
-        plan: &DeploymentPlan,
+        plan: &Placement,
         config: &DeploymentConfiguration,
     ) -> Result<ImplementationBindings, CompilationError> {
         let mut selected = self.selections.clone();
@@ -393,7 +393,7 @@ impl Application {
     fn lower<'a>(
         &'a self,
         config: DeploymentConfiguration,
-        plan: Option<&'a DeploymentPlan>,
+        plan: Option<&'a Placement>,
         options: &'a PortableOptions,
     ) -> Result<PortableDeployment<'a>, CompilationError> {
         options
@@ -424,7 +424,7 @@ impl Application {
 /// One validated deployment with a schedule for every Enclave in canonical order.
 pub struct PortableDeployment<'a> {
     /// Original owner for typed member selection.
-    plan: Option<&'a DeploymentPlan>,
+    plan: Option<&'a Placement>,
     /// Deployment label for diagnostics.
     name: String,
     /// Validated image shared by all members and the coordinator.
@@ -432,7 +432,7 @@ pub struct PortableDeployment<'a> {
     /// One schedule per Enclave, indexed by the global image.
     pub(crate) companions: Vec<OwnedLocalSchedule>,
     /// Payload exports and fingerprints for the selected components.
-    application: &'a Application,
+    application: &'a CodegenInput,
     /// Policies used to construct the matching schedules.
     options: &'a PortableOptions,
 }

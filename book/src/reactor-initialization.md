@@ -97,7 +97,7 @@ impl Counter {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("counters")?;
+    let mut app = ApplicationBuilder::immediate("counters")?;
     app.component::<Counter>("first", 41)?;
     app.component::<Counter>("second", 0)?;
 
@@ -116,7 +116,7 @@ Follow the value 41 through the program.
 
 1. The builder uses the configuration to determine the interface and private resources.
    A custom `Reactor::configure` borrows the configuration.
-2. The live executor validates the application before it calls the initializers.
+2. The executor validates the application before it calls the initializers.
    The initializer takes ownership of 41 and returns `Counter(41)`.
 3. After all initializers succeed, the scheduler dispatches startup reactions.
    The first counter changes its value to 42.
@@ -143,7 +143,7 @@ fn new(initial: u32) -> Result<Self, Error> {
 ```
 
 The prelude defines `Error` as `&'static str`.
-The live run returns an error through `run_logical`.
+For a runtime-compiled application, `run_logical` returns an error.
 The `?` operator in `main` propagates that error before the assertions.
 
 Keep resources that need cleanup in the state that owns them.
@@ -170,7 +170,7 @@ It checks that the action and sender have the same payload type.
 The `#[trigger(sample)]` parameter gives the reaction access to the submitted value.
 Request each action once. Clone the sender for additional producers.
 
-In a live application, move the sender into the worker thread.
+In a runtime-compiled application, move the sender into the worker thread.
 The camera in `examples/vision-tracker/src/components/camera.rs` uses this pattern to signal that a frame is ready.
 Its worker guard interrupts blocked device reads before it joins the thread in `Drop`.
 
@@ -181,7 +181,7 @@ For a required sample at startup, use the separate input path below.
 ## Supply a physical input during initialization
 
 A driver can already have a sample when the application starts.
-The live runner accepts one required sample through `ConfiguredGraph::initial_input`.
+The runner for a runtime-compiled application accepts one required sample through `ConfiguredTopology::initial_input`.
 Run the example from the workspace root with native pacing.
 
 ```sh

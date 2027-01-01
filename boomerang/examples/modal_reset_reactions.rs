@@ -77,8 +77,8 @@ impl Reset {
     }
 }
 
-fn build(enter: bool) -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("reset")?;
+fn build(enter: bool) -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("reset")?;
     app.component::<Reset>("main", enter)?;
     app.finish()
 }

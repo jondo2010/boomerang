@@ -64,7 +64,7 @@ struct Root<I> {
 }
 
 /// A validated application with opaque installation data I and per-port authoring data A.
-pub struct Application<I, A> {
+pub struct ApplicationDeclaration<I, A> {
     /// Original draft identity for rejecting foreign handles.
     identity: TopologyIdentity,
     /// All declared roots, including excluded providers.
@@ -80,14 +80,14 @@ pub struct Draft<I, A> {
     /// Issuer of typed handles.
     topology: TopologyDraft,
     /// Pending application until all edges pass validation.
-    application: Application<I, A>,
+    application: ApplicationDeclaration<I, A>,
 }
 
 impl<I, A: Default> Draft<I, A> {
     /// Start one reusable application.
     pub fn new(name: &str) -> Result<Self, TopologyAuthoringError> {
         let topology = TopologyDraft::new(name)?;
-        let application = Application {
+        let application = ApplicationDeclaration {
             identity: topology.identity(),
             roots: BTreeMap::new(),
             links: Vec::new(),
@@ -186,7 +186,7 @@ impl<I, A: Default> Draft<I, A> {
     }
 
     /// Freeze requirements after ordinary topology validation.
-    pub fn finish(self) -> Result<Application<I, A>, TopologyAuthoringError> {
+    pub fn finish(self) -> Result<ApplicationDeclaration<I, A>, TopologyAuthoringError> {
         self.topology.finish_configured()?;
         Ok(self.application)
     }
@@ -195,14 +195,19 @@ impl<I, A: Default> Draft<I, A> {
 /// Per-execution overrides and root inclusion.
 pub struct Selection<'a, I, A> {
     /// Shared declaration.
-    application: &'a Application<I, A>,
+    application: &'a ApplicationDeclaration<I, A>,
     /// Absent means include every root.
     included: Option<BTreeSet<ComponentInstanceId>>,
     /// One-shot implementation choices.
     choices: BTreeMap<ComponentInstanceId, I>,
 }
 
-impl<I, A> Application<I, A> {
+impl<I, A> ApplicationDeclaration<I, A> {
+    /// Identify the declaration that issued the root handles.
+    pub fn identity(&self) -> TopologyIdentity {
+        self.identity
+    }
+
     /// Original root contracts, including providers replaced before expansion.
     pub fn contracts(&self) -> impl Iterator<Item = (&ComponentInstanceId, (&'static str, u64))> {
         self.roots
@@ -252,7 +257,7 @@ pub struct Incoming<'a, A> {
     pub adapter: &'a A,
 }
 
-impl<I, A> Application<I, A> {
+impl<I, A> ApplicationDeclaration<I, A> {
     /// Allocate an auxiliary source path without shadowing a declared root.
     pub fn available_name(&self, mut name: String) -> Result<String, TopologyAuthoringError> {
         while self
@@ -266,6 +271,11 @@ impl<I, A> Application<I, A> {
 }
 
 impl<I, A> Selection<'_, I, A> {
+    /// An explicit selection can include every root.
+    pub fn has_explicit_roots(&self) -> bool {
+        self.included.is_some()
+    }
+
     /// Check identity, shape and duplicate bindings before expanding any tree.
     pub fn bind<P>(
         &mut self,

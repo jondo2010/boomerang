@@ -80,9 +80,9 @@ pub(crate) fn receive(received: &mut u32, value: u32, tag: Tag, stop: Stop) -> R
     Ok(())
 }
 
-pub(crate) fn build() -> anyhow::Result<(ConfiguredGraph, mpsc::Receiver<u32>)> {
+pub(crate) fn build() -> anyhow::Result<(ConfiguredTopology, mpsc::Receiver<u32>)> {
     let (requests, worker) = mpsc::channel();
-    let mut app = TopologyBuilder::new("async_callback")?;
+    let mut app = ApplicationBuilder::immediate("async_callback")?;
     app.component::<AsyncCallback>("main", requests)?;
     app.component::<Receiver>("receiver", ())?;
     Ok((app.finish()?, worker))

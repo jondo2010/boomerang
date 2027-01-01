@@ -615,23 +615,23 @@ fn portable_selection_rejects_invalid_capacities() {
 fn portable_rejection_never_evaluates_authored_initializers() {
     use boomerang_builder::compiler::*;
     use boomerang_builder::{DescriptorBound::Known, DescriptorBounds};
-    use boomerang_codegen::{Application, Compilation};
+    use boomerang_codegen::{CodegenInput, Compilation};
     let bounds = DescriptorBounds {
         queue_capacity: Known(4),
         payload_bytes: Known(64),
         state_bytes: Known(64),
         scratch_bytes: Known(64),
     };
-    let mut topology = boomerang::TopologyBuilder::with_bounds("counted", bounds).unwrap();
+    let mut topology = boomerang::ApplicationBuilder::with_bounds("counted", bounds).unwrap();
     topology.component::<Counted>("first", ()).unwrap();
     let graph = topology.finish().unwrap();
-    let mut plan = DeploymentBuilder::new(graph.topology());
+    let mut plan = PlacementBuilder::new(graph.topology());
     let local = plan.federate("local").unwrap();
     let first = plan.named_enclave(&local, "first").unwrap();
     plan.default_destination(&first).unwrap();
     let plan = plan.finish().unwrap();
     let c = Compilation::local_application(
-        Application::from_authored(graph).unwrap(),
+        CodegenInput::from_authored(graph).unwrap(),
         plan,
         common::target(),
     )

@@ -1,28 +1,22 @@
 //! The build script and each application use the same reactor declarations.
-use boomerang::prelude::*;
-
-/// Source publishes one value per timer release.
-#[derive(Interface, Default)]
-pub struct SourcePorts {
-    /// Send the next sequence number.
-    pub output: Output<u32>,
-}
+use boomerang::{prelude::*, topology::ComponentHandle, Application, ApplicationBuilder};
+use core::time::Duration;
 
 /// A periodic timer starts at logical time zero.
-#[derive(Resources)]
-pub struct Clock {
-    /// Release the source every 250 milliseconds.
-    #[default(Timer::every(core::time::Duration::from_millis(250)))]
-    tick: Timer,
-}
-
 /// Publish five values while the receiver controls shutdown.
 #[derive(Reactor)]
-#[reactor(interface = SourcePorts, resources = Clock)]
+#[interface(
+    /// Sends the next sequence number.
+    output: Output<u32>,
+)]
+#[resources(
+    /// Releases the source every 250 milliseconds.
+    tick: Timer = Timer::every(Duration::from_millis(250))
+)]
 pub struct Source {
     /// Value for the next publication.
     #[default(1)]
-    pub(crate) next: u32,
+    pub next: u32,
 }
 
 #[reactions]
@@ -40,15 +34,12 @@ impl Source {
 }
 
 /// Sink reads one value at its delivery tag.
-#[derive(Interface, Default)]
-pub struct SinkPorts {
-    /// Receive a sequence number from Source.
-    pub input: Input<u32>,
-}
-
 /// Print each delivery and request shutdown after the fifth value.
 #[derive(Default, Reactor)]
-#[reactor(interface = SinkPorts)]
+#[interface(
+    /// Receives a sequence number from Source.
+    input: Input<u32>,
+)]
 pub struct Sink;
 
 #[reactions]
@@ -67,4 +58,24 @@ impl Sink {
         }
         DirectOutcome::Committed
     }
+}
+
+/// The component handles and their reusable application.
+pub type Assembly = (ComponentHandle<Source>, ComponentHandle<Sink>, Application);
+
+/// Assemble application components and return their handles for deployment selection.
+pub fn assemble() -> Result<Assembly, Box<dyn std::error::Error>> {
+    let mut app = ApplicationBuilder::new("source-sink")?;
+    let (source, sink) = declare(&mut app)?;
+    Ok((source, sink, app.finish()?))
+}
+
+/// Declare the connected pair so larger applications can add components before placement.
+pub fn declare(
+    app: &mut ApplicationBuilder,
+) -> Result<(ComponentHandle<Source>, ComponentHandle<Sink>), Box<dyn std::error::Error>> {
+    let source = app.component::<Source>("source", ())?;
+    let sink = app.component::<Sink>("sink", ())?;
+    app.connections([connect(&source.ports.output, &sink.ports.input)])?;
+    Ok((source, sink))
 }

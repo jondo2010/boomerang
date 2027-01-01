@@ -1,9 +1,9 @@
-use rx::TopologyBuilder;
+use rx::ApplicationBuilder;
 #[path = "../../shared/src/edges.rs"]
 mod edges;
 #[test]
 fn overlapping_edges() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("edges")?;
+    let mut app = ApplicationBuilder::immediate("edges")?;
     let source =
         app.component_with::<edges::Source>("source", rx::config_factory!(crate::edges::burst))?;
     let sink = app.component::<edges::Sink>("sink", ())?;

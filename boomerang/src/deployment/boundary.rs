@@ -31,7 +31,7 @@ impl PortCapability {
 }
 
 #[cfg(feature = "persistence")]
-impl DeferredBuilder {
+impl ApplicationBuilder {
     /// Associate typed capabilities with the exact names assigned by static declaration.
     pub(super) fn project<P: Resource>(
         &mut self,
@@ -39,9 +39,9 @@ impl DeferredBuilder {
         instance: &Instance<impl Sized>,
     ) -> Result<()> {
         if let Some(contract) = P::interface_contract() {
-            self.streams.root(path, contract);
+            self.mode.streams.root(path, contract);
         }
-        for field in self.draft.fields(instance)? {
+        for field in self.mode.draft.fields(instance)? {
             let (point, schema) = match field {
                 ReactorField::Input(name, schema) => (
                     ObservationPoint::Delivery(ReactorDeclaration::port_id(path, name)?),
@@ -55,9 +55,13 @@ impl DeferredBuilder {
             };
             if let Some(capability) = P::capability(schema.local) {
                 if let ObservationPoint::Delivery(id) = &point {
-                    self.draft.adapter(id)?.get_or_init(|| capability.installer);
+                    self.mode
+                        .draft
+                        .adapter(id)?
+                        .get_or_init(|| capability.installer);
                 }
-                self.streams
+                self.mode
+                    .streams
                     .field(point, schema.local, schema.key, capability.codec);
             }
         }
@@ -73,7 +77,7 @@ pub struct Boundary<'app> {
     pub(super) cut: deferred::Boundary,
 }
 
-impl DeferredApplication {
+impl Application {
     /// Select entire root trees without configuring any implementation.
     pub fn boundary<'a>(
         &self,

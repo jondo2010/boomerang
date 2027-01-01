@@ -36,8 +36,8 @@ impl Main {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("starve")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("starve")?;
     app.component::<Main>("main", ())?;
     app.finish()
 }

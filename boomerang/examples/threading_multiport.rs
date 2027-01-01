@@ -88,7 +88,7 @@ impl Pipeline {}
 
 fn main() -> anyhow::Result<()> {
     // The pipeline owns the source, the worker bank and the destination.
-    let mut app = TopologyBuilder::new("threading_multiport")?;
+    let mut app = ApplicationBuilder::immediate("threading_multiport")?;
     app.component::<Pipeline>("main", ())?;
     Runner::from_cli()
         .with_timeout(Duration::from_secs(2))

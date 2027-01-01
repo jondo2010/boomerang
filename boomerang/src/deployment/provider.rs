@@ -54,7 +54,7 @@ pub(super) fn delivery_reaction(
 
 /// Bind a validated logical cursor to a typed source reactor.
 pub(crate) fn install<T: PortPayload>(
-    app: &mut TopologyBuilder,
+    app: &mut crate::TopologyBuilder,
     name: &str,
     events: Box<dyn HostedPlayback>,
 ) -> anyhow::Result<TopologyOutput<T>> {
@@ -88,7 +88,7 @@ mod tests {
     fn preserves_startup_and_sparse_microsteps() -> anyhow::Result<()> {
         let late = Tag::new(Duration::from_secs(9), 7);
         let expected = [(Tag::ZERO, 1), (Tag::new(Duration::ZERO, 3), 2), (late, 3)];
-        let mut app = TopologyBuilder::new("provider")?;
+        let mut app = ApplicationBuilder::immediate("provider")?;
         let output = install::<u32>(
             &mut app,
             "source",

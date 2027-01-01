@@ -41,8 +41,8 @@ impl ActionIsPresent {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("action_is_present")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("action_is_present")?;
     app.component::<ActionIsPresent>("main", ())?;
     app.finish()
 }

@@ -8,7 +8,7 @@ mod generated {
 
 use boomerang_runtime::{
     execution::{
-        application::Application,
+        application::Steppable,
         setup::{ExecutionProfile, Pacing},
     },
     time::ExecutionEpoch,
@@ -33,7 +33,7 @@ fn enqueue(epoch: ExecutionEpoch, action: ActionIndex, value: u32) -> Result<(),
 #[test]
 fn generated_sender_delivers_and_preserves_rejected_values() {
     let epoch = ExecutionEpoch(7);
-    let mut app = generated::Application::new(
+    let mut app = generated::GeneratedApplication::new(
         ExecutionProfile {
             epoch,
             pacing: Pacing::Native,

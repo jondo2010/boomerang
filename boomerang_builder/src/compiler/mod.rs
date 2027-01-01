@@ -4,7 +4,7 @@
 //!
 //! 1. Resolve each [`ReactorDeclaration`] into a [`ConfiguredComponent`].
 //!    Several instances can share a component descriptor.
-//! 2. Use [`DeploymentBuilder`] to assign instances in an [`ApplicationTopology`]
+//! 2. Use [`PlacementBuilder`] to assign instances in an [`ApplicationTopology`]
 //!    to Enclaves and Federates.
 //! 3. Resolve the implementation selections, placements, and boundary policies.
 //!    [`DeploymentResolution`] can borrow application data. [`ResolvedDeployment`] owns it.
@@ -45,7 +45,7 @@ mod diagram;
 pub use diagram::{LiniDiagram, LiniLayout};
 mod placement_builder;
 pub use placement_builder::{
-    DeploymentBuilder, DeploymentPlan, Destination, EnclaveHandle, FederateHandle,
+    Destination, EnclaveHandle, FederateHandle, Placement, PlacementBuilder,
 };
 pub mod deferred;
 mod dependencies;
@@ -64,7 +64,7 @@ mod packed;
 mod resolved;
 
 // The facade uses this transaction across the crate boundary. Application code
-// declares components through boomerang::TopologyBuilder.
+// declares components through boomerang::ApplicationBuilder.
 #[doc(hidden)]
 pub use authoring::TopologyDraft;
 pub use authoring::{

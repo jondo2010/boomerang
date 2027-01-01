@@ -84,8 +84,8 @@ impl Destination {
     }
 }
 
-pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("microsteps")?;
+pub(crate) fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("microsteps")?;
     app.component::<Microsteps>("main", ())?;
     app.finish()
 }

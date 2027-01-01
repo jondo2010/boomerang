@@ -64,7 +64,7 @@ impl Reactor for HelloWorld {
 impl HelloWorld {}
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("hello_world")?;
+    let mut app = ApplicationBuilder::immediate("hello_world")?;
     app.component::<HelloWorld>("main", ())?;
     Runner::from_cli().dispatch(app.finish()?, |run| {
         println!("Application stopped with {:?}", run.terminal);

@@ -68,6 +68,8 @@ jobs:
         with:
           targets: ${{ env.TARGET }}
       - uses: swatinem/rust-cache@v2
+      - name: Check application selection without hosted features
+        run: cargo check -p boomerang --lib --no-default-features --features builder
       - name: Test without hosted workspace features
         run: cargo test --no-default-features -p boomerang_runtime_types -p boomerang_runtime -p boomerang_federated
       - name: Check standalone no_std consumers on Arm

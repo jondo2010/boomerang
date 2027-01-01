@@ -59,12 +59,61 @@ impl Sink {
 
 #[test]
 fn deployment_rebinds_links_and_keeps_defaults() -> anyhow::Result<()> {
-    let mut builder = TopologyBuilder::deferred("defaults")?;
+    let mut builder = ApplicationBuilder::new("defaults")?;
     let source = builder.component::<DefaultSource>("source", ())?;
-    builder.component::<Composite>("composite", ())?;
+    let composite = builder.component::<Composite>("composite", ())?;
     let sink = builder.component::<Sink>("sink", ())?;
     builder.connections([connect(&source.ports.value, &sink.ports.value)])?;
     let application = builder.finish()?;
+    use boomerang::builder::compiler::{PlacementBuilder, ResolveError};
+    let resolve = || {
+        application
+            .deployment()
+            .include_only([source.id(), sink.id()])?
+            .bind::<Replacement>(&source, Config(42))?
+            .resolve_with_bounds(Default::default())
+    };
+    let resolved = resolve()?;
+    let other = application
+        .deployment()
+        .resolve_with_bounds(Default::default())?;
+    let nested = boomerang::builder::compiler::ReactorDeclaration::instance_id("composite/source")?;
+    assert_eq!(
+        other
+            .graph()
+            .topology()
+            .component(&nested)
+            .unwrap()
+            .contract_version(),
+        7
+    );
+    let mut foreign = ApplicationBuilder::new("defaults")?;
+    let duplicate = foreign.contract::<Required>("source")?;
+    assert!(resolved.instance(&duplicate).is_err());
+    assert!(resolved.instance(&composite).is_err());
+    let topology = resolved.topology();
+    assert_eq!(
+        topology.component(source.id()).unwrap().contract_version(),
+        7
+    );
+    let mut placement = PlacementBuilder::new(topology);
+    let host = placement.federate("host")?;
+    let local = placement.enclave(&host, "local")?;
+    assert!(matches!(
+        placement.assign(other.instance(&source)?, &local),
+        Err(ResolveError::ForeignHandle)
+    ));
+    placement.assign(resolved.instance(&source)?, &local)?;
+    placement.assign(resolved.instance(&sink)?, &local)?;
+    placement.finish()?;
+    // Hosted installation has no target bindings, even when its ports match.
+    let authored = boomerang::builder::authoring::AuthoredApplication::from(resolved.into_graph());
+    assert_eq!(authored.bindings[source.id()].state, "Replacement");
+    assert!(application
+        .deployment()
+        .include_only([sink.id()])?
+        .resolve_with_bounds(Default::default())
+        .is_err());
     let selected = application
         .deployment()
         .bind::<Replacement>(&source, Config(42))?
@@ -98,11 +147,11 @@ struct Incompatible {
 
 #[test]
 fn validates_choices_at_the_deployment_boundary() -> anyhow::Result<()> {
-    let mut builder = TopologyBuilder::deferred("selection")?;
+    let mut builder = ApplicationBuilder::new("selection")?;
     let source = builder.contract::<Required>("source")?;
     let previous = builder.contract::<Previous>("previous")?;
     let incompatible = builder.contract::<Incompatible>("incompatible")?;
-    let mut other = TopologyBuilder::deferred("other")?;
+    let mut other = ApplicationBuilder::new("other")?;
     let foreign = other.contract::<Required>("source")?;
     let unknown = other.contract::<Required>("unknown")?;
     let application = builder.finish()?;

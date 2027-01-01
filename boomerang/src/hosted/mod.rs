@@ -22,17 +22,8 @@ pub(crate) use execution::Inputs;
 mod execution;
 pub use execution::{run, Run};
 
-/// Select the schedule checks for recorded input and termination verification.
 #[cfg(feature = "replay")]
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Playback {
-    /// No recorded inputs or termination guard.
-    Off,
-    /// Check physical influences once the runner selects pacing.
-    Deliveries,
-    /// Validate the schedule at compile time and require logical pacing.
-    Guarded,
-}
+pub(crate) use boomerang_replay::PlaybackMode as Playback;
 
 /// Rejects unsupported initializer capabilities before state construction.
 fn check_requirements<I: Initialize>(

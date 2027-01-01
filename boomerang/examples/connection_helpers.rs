@@ -60,7 +60,7 @@ impl Sink {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("broadcast")?;
+    let mut app = ApplicationBuilder::immediate("broadcast")?;
     let source = app.component::<Source>("source", 7)?;
     let sink = app.component::<Sink>("sink", 7)?;
     app.connections([broadcast(&source.ports.y, &sink.ports.input)])?;

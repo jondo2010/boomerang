@@ -72,7 +72,7 @@ impl Pong {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("enclave_cycle")?;
+    let mut app = ApplicationBuilder::immediate("enclave_cycle")?;
     let ping = app.component::<Ping>("ping", ())?;
     let pong = app.component::<Pong>("pong", ())?;
     app.connections([

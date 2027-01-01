@@ -381,13 +381,13 @@ fn direct_child_inherits_placement_and_rejects_a_split() -> anyhow::Result<()> {
     let parent = graph.instance("outer", &declaration.resolve()?)?;
     let child = graph.child(&parent, "inner", &gain(6).resolve()?)?;
     let graph = graph.finish()?;
-    let mut builder = DeploymentBuilder::new(&graph);
+    let mut builder = PlacementBuilder::new(&graph);
     let host = builder.federate("host")?;
     let worker = builder.enclave(&host, "worker")?;
     builder.assign(&parent, &worker)?;
     builder.assign(&child, &host)?;
     assert!(builder.finish().is_err());
-    let local = DeploymentBuilder::local(&graph)?;
+    let local = PlacementBuilder::local(&graph)?;
     assert_eq!(local.topology().reactors().count(), 2);
     assert_eq!(local.topology().enclaves().count(), 1);
     Ok(())

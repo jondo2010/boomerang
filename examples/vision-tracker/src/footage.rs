@@ -1,6 +1,6 @@
 //! Validate a complete camera session before opening the physical detector.
 use crate::{
-    application::{Application, Display},
+    application::{Display, VisionTrackerApp},
     components::{
         controls::Controls,
         inference::DetectorLoop,
@@ -113,7 +113,11 @@ pub(crate) struct Footage {
 }
 
 impl Footage {
-    pub(crate) fn open(app: &Application, reader: Reader, budget_ms: Option<u64>) -> Result<Self> {
+    pub(crate) fn open(
+        app: &VisionTrackerApp,
+        reader: Reader,
+        budget_ms: Option<u64>,
+    ) -> Result<Self> {
         let mut inputs = Inputs::default();
         let recording = reader.stream_with::<LiveConfig>(app.topology(), |path, tag, value| {
             inputs.check(path, tag, value)
@@ -157,7 +161,7 @@ impl Footage {
 
     pub(crate) fn compile(
         &self,
-        app: &Application,
+        app: &VisionTrackerApp,
         detector: DetectorLoop,
         display: Display,
     ) -> Result<CompiledApplication> {

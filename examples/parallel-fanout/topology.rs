@@ -5,7 +5,9 @@ use crate::components::{Destination, Fanout, Source};
 use boomerang::prelude::*;
 
 /// Connect all four workers to the source and the destination.
-pub(super) fn assemble(topology: &mut TopologyBuilder) -> Result<(), Box<dyn std::error::Error>> {
+pub(super) fn assemble(
+    topology: &mut ApplicationBuilder<Immediate>,
+) -> Result<(), Box<dyn std::error::Error>> {
     let source = topology.component::<Source>("source", ())?;
     let destination = topology.component::<Destination>("destination", ())?;
     let fanout = topology.component::<Fanout>("fanout", ())?;

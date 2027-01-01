@@ -165,6 +165,11 @@ Replay rejects missing inputs. Select a silent input even when it receives no va
 `Recording::scenario_horizon` returns the authored limit. Only executions can supply `Recording::requested_boundary`.
 `Deployment::guard_termination` uses the scenario horizon or the execution's requested boundary.
 The application must stop by that limit. The guard itself supplies no shutdown evidence.
+A guard requires capture. It can limit a full application or a deployment with in-memory input substitution.
+You can select the guard before or after the input source. Indexed streaming inputs do not support guards.
+Isolated replay selects its own boundary and horizon. It rejects separate root, guard and input selections.
+Use hosted compilation for all recording and playback operations.
+Physical inputs and effects preclude full-system determinism. Replay preserves each substituted delivery at its recorded tag.
 
 ## Persistent evidence
 

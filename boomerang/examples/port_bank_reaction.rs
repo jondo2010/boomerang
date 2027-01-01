@@ -83,7 +83,7 @@ impl Sink {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("port_bank_reaction")?;
+    let mut app = ApplicationBuilder::immediate("port_bank_reaction")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", 12)?;
     let inputs = [0, 2, 10].map(|i| &sink.ports.input[i]);

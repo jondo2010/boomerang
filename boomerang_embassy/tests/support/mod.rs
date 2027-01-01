@@ -6,7 +6,7 @@ use boomerang_embassy::{EmbassyClock, EmbassySignal};
 use boomerang_runtime::{
     error::ExecutionError,
     execution::{
-        application::Application,
+        application::Steppable,
         driver::{Bindings, Driver, DriverStep, ExecutionPolicy},
         failure::{FailureSignal, WaitRegistration, WakeToken},
         invocation::{CallbackOutcome, Command},
@@ -244,7 +244,7 @@ pub fn application<'a>(
     }
 }
 
-impl<'a> Application for TimerApplication<'a> {
+impl<'a> Steppable for TimerApplication<'a> {
     type Clock = RecordingClock<'a>;
     type Signal = RecordingSignal<'a>;
     fn step(&mut self) -> Result<DriverStep, ExecutionError> {

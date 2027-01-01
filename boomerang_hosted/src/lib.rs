@@ -9,7 +9,7 @@
 //! # Execution choices
 //!
 //! Use [`run`] to drive one application on the calling thread.
-//! Its application implements the shared `Application` trait with [`NativeClock`].
+//! Its application implements the shared `Steppable` trait with [`NativeClock`].
 //! Compiler-generated application wrappers already implement that shared trait.
 //! A physical-time wait blocks the calling thread; other unresolved prerequisites return as [`RunOutcome::Pending`].
 //!
@@ -73,7 +73,12 @@
 #![doc = document_features::document_features!()]
 
 mod capture;
+#[cfg(feature = "replay")]
+mod monitor;
 pub use capture::CaptureBinding;
+#[cfg(feature = "replay")]
+#[doc(hidden)]
+pub use monitor::ReplayMonitor;
 mod clock;
 mod diagnostics;
 pub use diagnostics::diagnostics;

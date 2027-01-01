@@ -71,7 +71,7 @@ impl Destination {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("determinism")?;
+    let mut app = ApplicationBuilder::immediate("determinism")?;
     let s = app.component::<Source>("s", 1)?;
     let p1 = app.component::<Pass>("p1", ())?;
     let p2 = app.component::<Pass>("p2", ())?;

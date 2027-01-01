@@ -13,6 +13,11 @@ pub struct Playback<T> {
 /// Internal adapter for the hosted deployment builder.
 #[doc(hidden)]
 pub trait DeliverySource {
+    /// Indexed sources require prefetch and cannot support a termination guard.
+    fn is_indexed(&self) -> bool {
+        false
+    }
+
     /// Validate completion before projecting a deployment.
     fn check(&self) -> Result<()>;
     /// Bind an independent cursor to the destination declaration.

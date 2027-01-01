@@ -5,10 +5,8 @@ use boomerang::{
     builder::{DescriptorBound::Known, DescriptorBounds},
     prelude::*,
 };
-use boomerang_builder::compiler::{
-    DeploymentBuilder, DeploymentPlan, FederateHandle, TargetTriple,
-};
-use boomerang_codegen::Application;
+use boomerang_builder::compiler::{FederateHandle, Placement, PlacementBuilder, TargetTriple};
+use boomerang_codegen::CodegenInput;
 
 #[path = "../../vehicle-controller/src/reactor.rs"]
 mod control;
@@ -21,9 +19,9 @@ pub const COMMAND_DELAY: time::Duration = time::Duration::milliseconds(1);
 /// Application and member handles shared by the participant builds.
 pub struct Vehicle {
     /// Registered vehicle components.
-    pub application: Application,
+    pub application: CodegenInput,
     /// Validated placement and target overrides.
-    pub plan: DeploymentPlan,
+    pub plan: Placement,
     /// Controller artifact selector.
     pub controller: FederateHandle,
     /// Sensor artifact selector.
@@ -48,7 +46,7 @@ fn vehicle(
     sensor_target: &TargetTriple,
     delay: time::Duration,
 ) -> Result<Vehicle, Box<dyn std::error::Error>> {
-    let mut topology = TopologyBuilder::new("vehicle")?;
+    let mut topology = ApplicationBuilder::immediate("vehicle")?;
     let control = topology.component_with_bounds::<control::Controller>(
         "controller",
         (),
@@ -75,7 +73,7 @@ fn vehicle(
         delay.try_into()?,
     )?;
     let topology = topology.finish()?;
-    let mut placement = DeploymentBuilder::new(topology.topology());
+    let mut placement = PlacementBuilder::new(topology.topology());
     let controller = placement.federate("controller")?;
     let sensor = placement.federate("sensor")?;
     placement.assign(&control, &controller)?;
@@ -84,7 +82,7 @@ fn vehicle(
     placement.target(&sensor, sensor_target.clone())?;
     let plan = placement.finish()?;
     Ok(Vehicle {
-        application: Application::from_authored(topology)?,
+        application: CodegenInput::from_authored(topology)?,
         plan,
         controller,
         sensor,

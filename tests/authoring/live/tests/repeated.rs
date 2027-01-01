@@ -4,7 +4,7 @@ mod diagnostics;
 mod repeated;
 #[test]
 fn repeated_actions() -> anyhow::Result<()> {
-    let mut app = rx::TopologyBuilder::new("repeat")?;
+    let mut app = rx::ApplicationBuilder::immediate("repeat")?;
     let handle = app.component::<repeated::Source>("main", ())?;
     let graph = app.finish()?;
     let (schedule, first) = graph.compile()?.into_parts();
@@ -14,7 +14,7 @@ fn repeated_actions() -> anyhow::Result<()> {
     };
     let mut run = diagnostics::capture(|| schedule.run(first, options))?;
     repeated::check(run.state("main").unwrap(), run.state("main/sink").unwrap());
-    let mut other = rx::TopologyBuilder::new("repeat")?;
+    let mut other = rx::ApplicationBuilder::immediate("repeat")?;
     let foreign = other.component::<repeated::Source>("main", ())?;
     assert!(run.take_state::<repeated::Source>(&foreign).is_none());
     assert!(run.take_state::<repeated::Receiver>(&handle).is_none());

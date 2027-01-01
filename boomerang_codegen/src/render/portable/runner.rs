@@ -177,7 +177,7 @@ fn render_schedule(
             drive(config,timeout,clock,native,observer,Default::default(),wait)
         }
         fn drive<C:runtime::execution::timing::Clock>(config:Config,timeout:Option<core::time::Duration>,clock:C,native:bool,observer:runtime::telemetry::Observer,diagnostics:runtime::diagnostics::Diagnostics,mut wait:impl FnMut(&C,runtime::time::ClockSample)->Result<(),api::Error>)->Result<(runtime::sched::machine::Terminal,States),api::Error> {
-            use runtime::execution::{application::Application as _, driver::DriverStep, failure::WaitRegistration};
+            use runtime::execution::{application::Steppable as _, driver::DriverStep, failure::WaitRegistration};
             // Keep both tables in the caller's frame to avoid copies of large fixed arrays.
             let mut storage=new_storage().map_err(|_|"invalid storage")?;
             let mut gate=None;

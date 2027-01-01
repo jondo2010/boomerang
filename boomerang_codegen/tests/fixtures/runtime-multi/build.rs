@@ -8,7 +8,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     cargo.track_file("build.rs")?;
     cargo.track_file("contracts.rs")?;
     cargo.track_file("../../common/explicit.rs")?;
-    let mut topology = boomerang::TopologyBuilder::new("multi")?;
+    let mut topology = boomerang::ApplicationBuilder::immediate("multi")?;
     let route_less = cfg!(feature = "route-less") && !cfg!(feature = "single-enclave");
     // Exercise an authored name that also matches the generated runtime import.
     let source_enclave = if route_less { "runtime" } else { "source" };
@@ -43,7 +43,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         None
     };
     let graph = topology.finish()?;
-    let mut plan = DeploymentBuilder::new(graph.topology());
+    let mut plan = PlacementBuilder::new(graph.topology());
     let local = plan.federate("local")?;
     let input = plan.named_enclave(&local, source_enclave)?;
     plan.default_destination(&input)?;

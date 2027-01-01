@@ -361,14 +361,14 @@ fn typed_publication_requires_the_original_graph_and_placement(
     let mut graph = TopologyDraft::new("app")?;
     let first = graph.instance("first", controller::definition())?;
     let graph = graph.finish()?;
-    let plan = DeploymentBuilder::local(&graph)?;
+    let plan = PlacementBuilder::local(&graph)?;
     let host = plan.local_member().unwrap();
-    let mut other = DeploymentBuilder::new(&graph);
+    let mut other = PlacementBuilder::new(&graph);
     let foreign = other.federate("host")?;
     let mut other_graph = TopologyDraft::new("app")?;
     let other_first = other_graph.instance("first", controller::definition())?;
-    let wrong = DeploymentBuilder::local(&other_graph.finish()?)?;
-    let mut app = Application::new(graph);
+    let wrong = PlacementBuilder::local(&other_graph.finish()?)?;
+    let mut app = CodegenInput::new(graph);
     let implementation = ImplementationId::new("control")?;
     app.register(
         implementation.clone(),
@@ -408,12 +408,12 @@ fn member_target_selects_exports_before_explicit_overrides_are_checked(
         let mut graph = TopologyDraft::new("selection")?;
         let instance = graph.instance("first", controller::definition())?;
         let graph = graph.finish()?;
-        let mut builder = DeploymentBuilder::new(&graph);
+        let mut builder = PlacementBuilder::new(&graph);
         let member = builder.federate("device")?;
         builder.target(&member, device.clone())?;
         builder.assign(&instance, &member)?;
         let plan = builder.finish()?;
-        Ok((Application::new(graph), instance, member, plan))
+        Ok((CodegenInput::new(graph), instance, member, plan))
     };
     let options = PortableOptions::default();
     let (mut unavailable, instance, _, plan) = application()?;

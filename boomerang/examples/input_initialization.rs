@@ -57,7 +57,7 @@ impl InputState {
     }
 }
 
-fn build(supplied: bool, count: Arc<AtomicUsize>) -> anyhow::Result<ConfiguredGraph> {
+fn build(supplied: bool, count: Arc<AtomicUsize>) -> anyhow::Result<ConfiguredTopology> {
     let (sample, initial) = mpsc::sync_channel(1);
     let setup = if supplied {
         Setup::Supplied(InputState {
@@ -67,7 +67,7 @@ fn build(supplied: bool, count: Arc<AtomicUsize>) -> anyhow::Result<ConfiguredGr
     } else {
         Setup::Factory(sample, count, Instant::now())
     };
-    let mut app = TopologyBuilder::new("input")?;
+    let mut app = ApplicationBuilder::immediate("input")?;
     app.component::<InputState>("main", setup)?;
     let mut graph = app.finish()?;
     if !supplied {

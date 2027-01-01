@@ -8,7 +8,7 @@ use anyhow::{Context, Result};
 use boomerang::{
     builder::compiler::LiniLayout,
     runtime::{Pacing, Run},
-    CompiledApplication, ConfiguredGraph, RunOptions,
+    CompiledApplication, ConfiguredTopology, RunOptions,
 };
 use clap::Parser;
 use std::{path::PathBuf, time::Duration};
@@ -77,7 +77,7 @@ impl RunnerCli {
     /// Export the topology or run the graph and pass its final state to the caller.
     pub fn dispatch(
         self,
-        graph: ConfiguredGraph,
+        graph: ConfiguredTopology,
         complete: impl FnOnce(Run) -> Result<()>,
     ) -> Result<()> {
         self.dispatch_compiled(graph.compile()?, |runner, compiled| {
@@ -145,7 +145,7 @@ impl Runner {
     }
 
     /// Compile the graph once and execute it with the selected options.
-    pub fn run(self, graph: ConfiguredGraph) -> Result<Run> {
+    pub fn run(self, graph: ConfiguredTopology) -> Result<Run> {
         self.run_compiled(graph.compile()?)
     }
 
@@ -195,6 +195,6 @@ fn diagram_output_path(name: &str) -> PathBuf {
 }
 
 /// Export or run a configured graph according to the command line.
-pub fn run(graph: ConfiguredGraph) -> Result<()> {
+pub fn run(graph: ConfiguredTopology) -> Result<()> {
     Runner::from_cli().dispatch(graph, |_| Ok(()))
 }

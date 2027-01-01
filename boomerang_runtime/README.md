@@ -123,7 +123,7 @@ The `Permits = P` constraint connects the machine's effect policy to the driver'
 It reads inputs through machine views and uses the binding's own concrete reactor state.
 Compiled images still supply the reactor topology and scheduling declarations.
 
-## Application ownership
+## Steppable ownership
 
 The binding strategy determines where the schedule and reactor factories come from.
 The runner determines who advances the application.
@@ -148,7 +148,7 @@ A turn returns pending work to the runner. Only the runner waits for native time
 Host tooling owns resource budgets and reports.
 `Compilation::with_resource_manifest("crate::Application")` selects target layout metadata.
 The application defines that alias with its concrete clock and signal types.
-Application construction uses the same alias.
+Steppable construction uses the same alias.
 `CargoBuild::compile_portable` retains ELF measurements in a non-loadable information section.
 The metadata adds no firmware flash or RAM use.
 

@@ -4,21 +4,6 @@
     reason = "Included examples expose CLI entry points that tests bypass."
 )]
 
-include!("../examples/deployment.rs");
-
-use boomerang::runtime::Terminal;
-#[test]
-fn shared_source_stops_after_five_publications() -> Result<(), Box<dyn std::error::Error>> {
-    let (graph, source) = build()?;
-    let mut run = Runner::default().run(graph)?;
-    assert_eq!(run.terminal, Terminal::Graceful);
-    assert_eq!(
-        run.take_state::<components::Source>(&source).unwrap().next,
-        6
-    );
-    Ok(())
-}
-
 mod initialization {
     // Reject unsupported capabilities before an initializer can touch the device.
     use boomerang::{
@@ -72,7 +57,7 @@ mod initialization {
             (false, false, Some("sensor"), false),
             (true, true, Some("sensor"), false),
         ] {
-            let mut app = TopologyBuilder::new("output")?;
+            let mut app = ApplicationBuilder::immediate("output")?;
             app.register::<Driver>("Driver")?;
             let requirements = InitializerCapabilities {
                 source: source.map(str::to_owned),
@@ -121,7 +106,7 @@ mod outcomes {
     #[test]
     fn output_proof_survives_shutdown_for_the_exact_instance() -> anyhow::Result<()> {
         use boomerang_runtime::time::ProgressBound;
-        let mut app = TopologyBuilder::new("pair")?;
+        let mut app = ApplicationBuilder::immediate("pair")?;
         app.register::<Bound<true>>("Bound")?;
         app.component::<Bound<true>>("right", (Calls::default(), DirectOutcome::Unchanged.into()))?;
         app.component::<Bound<true>>("left", (Calls::default(), DirectOutcome::Committed.into()))?;
@@ -180,7 +165,7 @@ mod outcomes {
     #[test]
     fn failed_effect_stops_before_shutdown_callbacks() -> anyhow::Result<()> {
         let calls = Calls::default();
-        let mut app = TopologyBuilder::new("failure")?;
+        let mut app = ApplicationBuilder::immediate("failure")?;
         app.component::<Failing>("device", calls.clone())?;
         assert!(Runner::default().run(app.finish()?).is_err());
         assert_eq!(*calls.lock().unwrap(), ["partial"]);
@@ -189,11 +174,11 @@ mod outcomes {
     #[test]
     fn fast_forward_rejects_before_physical_side_effect() -> anyhow::Result<()> {
         let calls = Calls::default();
-        let mut app = TopologyBuilder::new("early")?;
+        let mut app = ApplicationBuilder::immediate("early")?;
         app.component::<Driver>("device", calls.clone())?;
         assert!(Runner::logical().run(app.finish()?).is_err());
         assert!(calls.lock().unwrap().is_empty());
-        let mut app = TopologyBuilder::new("early_display")?;
+        let mut app = ApplicationBuilder::immediate("early_display")?;
         app.component::<Display>("display", calls.clone())?;
         assert!(Runner::logical().run(app.finish()?).is_err());
         assert!(calls.lock().unwrap().is_empty());
@@ -241,7 +226,7 @@ mod outcomes {
     }
     fn check<const DECLARED: bool>(output: OutputOutcome, valid: bool) -> anyhow::Result<()> {
         let calls = Calls::default();
-        let mut app = TopologyBuilder::new("bound")?;
+        let mut app = ApplicationBuilder::immediate("bound")?;
         app.register::<Bound<DECLARED>>("Bound")?;
         app.component::<Bound<DECLARED>>("main", (calls.clone(), output))?;
         let graph = app.finish()?;

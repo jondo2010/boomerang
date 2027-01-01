@@ -68,7 +68,7 @@ mod hierarchy {
 
     #[test]
     fn forwarded_child_output_reaches_both_receivers() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("hierarchy")?;
+        let mut app = ApplicationBuilder::immediate("hierarchy")?;
         app.component::<Root>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         for path in ["main/left", "main/right"] {
@@ -127,7 +127,7 @@ mod children {
 
     #[test]
     fn parent_writes_both_inputs_of_one_child() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("children")?;
+        let mut app = ApplicationBuilder::immediate("children")?;
         app.component::<Parent>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         assert_eq!(
@@ -160,7 +160,7 @@ mod feedback {
 
     #[test]
     fn startup_only_write_breaks_the_reaction_cycle() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("feedback")?;
+        let mut app = ApplicationBuilder::immediate("feedback")?;
         let a = app.component::<Start>("a", ())?;
         let b = app.component::<Increment>("b", ())?;
         app.connections([
@@ -222,7 +222,7 @@ mod delayed_feedback {
 
     #[test]
     fn delayed_feedback_preserves_the_offset() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("delayed")?;
+        let mut app = ApplicationBuilder::immediate("delayed")?;
         let ping = app.component::<Ping>("ping", ())?;
         let pong = app.component::<Pong>("pong", ())?;
         app.connections([
@@ -259,7 +259,7 @@ mod ordering {
 
     #[test]
     fn direct_and_transitive_inputs_arrive_together() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("ordering")?;
+        let mut app = ApplicationBuilder::immediate("ordering")?;
         let source = app.component::<Source>("source", ())?;
         let first = app.component::<Increment>("first", ())?;
         let second = app.component::<Increment>("second", ())?;
@@ -306,7 +306,7 @@ impl<const N: usize> BankSink<N> {
 
 #[test]
 fn connect_broadcast() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("broadcast")?;
+    let mut app = ApplicationBuilder::immediate("broadcast")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<BankSink<3>>("sink", ())?;
     app.connections([broadcast(&source.ports.out, &sink.ports.input)])?;
@@ -334,7 +334,7 @@ mod parallel {
 
     #[test]
     fn parallel_outputs_join_at_one_tag() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("parallel")?;
+        let mut app = ApplicationBuilder::immediate("parallel")?;
         app.component::<Pipeline>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         assert_eq!(
@@ -407,7 +407,7 @@ mod loopback {
 
     #[test]
     fn bank_members_loop_back_to_matching_indices() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("loopback")?;
+        let mut app = ApplicationBuilder::immediate("loopback")?;
         let values = std::array::from_fn(|i| std::array::from_fn(|j| Some((i * WIDTH + j) as i32)));
         app.component::<Loopback>("main", values)?;
         let run = Runner::logical().run(app.finish()?)?;
@@ -473,7 +473,7 @@ mod addressing {
 
     #[test]
     fn selected_lanes_reach_both_destination_banks() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("addressing")?;
+        let mut app = ApplicationBuilder::immediate("addressing")?;
         app.component::<Network>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         for bank in ["nodes", "peers"] {
@@ -541,7 +541,7 @@ mod sparse {
 
     #[test]
     fn sparse_inputs_keep_their_indices() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("sparse")?;
+        let mut app = ApplicationBuilder::immediate("sparse")?;
         let source = app.component::<BankSource<3>>("source", ())?;
         let sink = app.component::<Sink>("sink", 12)?;
         let inputs = [0, 2, 10].map(|i| &sink.ports.input[i]);
@@ -660,7 +660,7 @@ mod dynamic {
 
     #[test]
     fn width_mismatch_leaves_the_instance_name_available() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("retry")?;
+        let mut app = ApplicationBuilder::immediate("retry")?;
         let error = app
             .component::<Router>("router", 3)
             .err()

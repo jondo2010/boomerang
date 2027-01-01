@@ -80,8 +80,8 @@ impl ModalBasic {
     }
 }
 
-pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_basic")?;
+pub(crate) fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_basic")?;
     app.component::<ModalBasic>("main", ())?;
     app.finish()
 }

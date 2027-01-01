@@ -27,8 +27,8 @@ impl Driver {
     }
 }
 
-fn build(left: Calls, right: Calls) -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("pair")?;
+fn build(left: Calls, right: Calls) -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("pair")?;
     app.component::<Driver>("left", left)?;
     app.component::<Driver>("right", right)?;
     app.finish()

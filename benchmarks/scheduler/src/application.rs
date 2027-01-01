@@ -1,11 +1,11 @@
 // Included inside each generated application module.
-use runtime::execution::application::Application as _;
+use runtime::execution::application::Steppable as _;
 
-type App = Application<runtime::execution::driver::NoClock>;
+type App = GeneratedApplication<runtime::execution::driver::NoClock>;
 
 /// Constructs the generated owner outside the execution timer.
 pub fn new() -> App {
-    Application::new(
+    GeneratedApplication::new(
         runtime::execution::setup::ExecutionProfile {
             epoch: runtime::time::ExecutionEpoch(1),
             pacing: runtime::execution::setup::Pacing::Logical,

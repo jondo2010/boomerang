@@ -63,7 +63,7 @@ impl Forward {
 
 #[test]
 fn immediate_feedback_blocks_consumption_and_reversed_precedence() -> Result<()> {
-    let mut app = TopologyBuilder::deferred("feedback")?;
+    let mut app = ApplicationBuilder::new("feedback")?;
     let client = app.component::<Request>("client", Some(1))?;
     let server = app.contract::<Ports>("server")?;
     app.connections([
@@ -177,6 +177,12 @@ fn immediate_feedback_blocks_consumption_and_reversed_precedence() -> Result<()>
             && detail.contains("client/input"),
         "{detail}"
     );
+    assert!(isolated()?.include_only([client.id()]).is_err());
+    assert!(app
+        .deployment()
+        .include_only([client.id(), server.id()])?
+        .replay(Replay::from(&reference).boundary(&boundary))
+        .is_err());
     assert!(isolated()?.guard_termination(&reference).is_err());
     assert!(app
         .deployment()
@@ -198,7 +204,7 @@ fn immediate_feedback_blocks_consumption_and_reversed_precedence() -> Result<()>
 
 #[test]
 fn delayed_feedback_and_callback_error_keep_the_verified_prefix() -> Result<()> {
-    let mut app = TopologyBuilder::deferred("feedback")?;
+    let mut app = ApplicationBuilder::new("feedback")?;
     let client = app.component::<Request>("client", Some(1))?;
     let server = app.component::<Forward>("server", ())?;
     let delay = Duration::from_millis(5);
@@ -328,7 +334,7 @@ fn delayed_feedback_and_callback_error_keep_the_verified_prefix() -> Result<()> 
 
 #[test]
 fn compare_parallel_startup_and_a_retained_delayed_connection() -> Result<()> {
-    let mut app = TopologyBuilder::deferred("parallel")?;
+    let mut app = ApplicationBuilder::new("parallel")?;
     let source = app.component::<Request>("source", Some(7))?;
     let relay = app.component::<Forward>("relay", ())?;
     let sink = app.component::<Request>("sink", Some(1))?;
@@ -381,7 +387,7 @@ fn compare_parallel_startup_and_a_retained_delayed_connection() -> Result<()> {
 #[test]
 fn reference_wiring_survives_reordering_but_cannot_be_inferred_from_legacy_inputs() -> Result<()> {
     use boomerang_replay::{evidence::Import, RecordingBundle};
-    let mut app = TopologyBuilder::deferred("feedback")?;
+    let mut app = ApplicationBuilder::new("feedback")?;
     let client = app.component::<Request>("client", Some(1))?;
     let server = app.component::<Forward>("server", ())?;
     app.connections([
@@ -404,7 +410,7 @@ fn reference_wiring_survives_reordering_but_cannot_be_inferred_from_legacy_input
         .into_recording()?;
     let bundle = RecordingBundle::new(0u32, recording);
     for legacy in [false, true] {
-        let mut app = TopologyBuilder::deferred("feedback")?;
+        let mut app = ApplicationBuilder::new("feedback")?;
         let client = app.component::<Request>("client", Some(2))?;
         let server = app.component::<Forward>("server", ())?;
         app.connections([connect(&server.ports.output, &client.ports.input)])?;

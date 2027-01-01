@@ -115,7 +115,7 @@ impl PhysicalSink {
 #[test]
 fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
     let count = Arc::new(AtomicUsize::new(0));
-    let mut app = TopologyBuilder::deferred("delay")?;
+    let mut app = ApplicationBuilder::new("delay")?;
     let source = app.component::<Producer>("source", (count.clone(), 42))?;
     let sink = app.component::<Sink>("recorded_0", Some(20))?;
     app.connections([
@@ -248,7 +248,7 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         use boomerang::replay::Mcap;
         let dir = tempfile::tempdir()?;
         let path = dir.path().join("delay.mcap");
-        let mut fresh = TopologyBuilder::deferred("delay")?;
+        let mut fresh = ApplicationBuilder::new("delay")?;
         let producer = fresh.component::<Producer>("source", (count.clone(), 42))?;
         let consumer = fresh.component::<Sink>("recorded_0", Some(20))?;
         fresh
@@ -323,6 +323,37 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         detail.contains("7ms+0") && detail.contains("expected Reading(42), actual Reading(43)"),
         "{detail}"
     );
+    #[cfg(not(feature = "mcap"))]
+    let reference = &reference;
+    // A guard can limit a complete application independently of input substitution.
+    assert!(app
+        .deployment()
+        .guard_termination(reference)?
+        .compile()
+        .is_err());
+    assert!(app
+        .deployment()
+        .record(capture())
+        .resolve_with_bounds(Default::default())
+        .is_err());
+    for deployment in [
+        app.deployment().guard_termination(reference)?,
+        app.deployment()
+            .guard_termination(reference)?
+            .include_only([sink.id()])?
+            .replay_from(reference)?,
+    ] {
+        let guarded = deployment
+            .record(capture())
+            .compile()?
+            .run_logical(None)?
+            .into_recording()?;
+        reference
+            .compare(&guarded)
+            .stream(&input)?
+            .termination()
+            .verify()?;
+    }
     let missing = app
         .deployment()
         .record(Recording::in_memory().capture(&output))
@@ -356,7 +387,7 @@ impl FinalSource {
 
 #[test]
 fn shutdown_deliveries_cannot_be_ordinary_wakeups() -> Result<()> {
-    let mut app = TopologyBuilder::deferred("shutdown")?;
+    let mut app = ApplicationBuilder::new("shutdown")?;
     let source = app.component::<FinalSource>("source", ())?;
     let sink = app.component::<Sink>("sink", Some(5))?;
     app.connections([connect(&source.ports.output, &sink.ports.input)])?;
@@ -384,7 +415,7 @@ struct Local;
 
 #[test]
 fn local_capture() -> Result<()> {
-    let app = TopologyBuilder::deferred("local")?;
+    let app = ApplicationBuilder::new("local")?;
     let local = app.record_publication_at::<Local>("root", "value")?;
     let _capture = Recording::in_memory().capture(&local);
     assert_eq!(
@@ -401,7 +432,7 @@ fn nested_persistence_uses_root_contract() -> Result<()> {
     #[derive(Clone, facet::Facet, PortPayload)]
     #[payload(persistent, key = "test/event/v1")]
     struct Event(u32);
-    let mut app = TopologyBuilder::deferred("nested")?;
+    let mut app = ApplicationBuilder::new("nested")?;
     app.contract::<Ports>("root")?;
     let stream = app.record_publication_at::<Event>("root/child", "event")?;
     let app = app.finish()?;
@@ -431,7 +462,7 @@ fn boundary_checks_only_required_indexed_payloads() -> Result<()> {
         source: Output<Unsupported>,
     }
 
-    let mut app = TopologyBuilder::deferred("indexed")?;
+    let mut app = ApplicationBuilder::new("indexed")?;
     let producer = app.contract::<Indexed>("producer")?;
     let sink = app.contract::<Indexed>("sink")?;
     app.connections([connect(&producer.ports.source, &sink.ports.group.data[1])])?;
@@ -482,7 +513,7 @@ fn capture_follows_actual_feedback_providers() -> Result<()> {
         }
     }
 
-    let mut app = TopologyBuilder::deferred("feedback")?;
+    let mut app = ApplicationBuilder::new("feedback")?;
     let sink = app.component::<Sink>("sink", Some(10))?;
     let plant = app.component::<Plant>("plant", ())?;
     app.connections([
@@ -570,7 +601,7 @@ fn capture_follows_actual_feedback_providers() -> Result<()> {
 fn isolated_silence_and_reference_horizons() -> Result<()> {
     use boomerang::{Replay, ReplayStop, Validity};
     let count = Arc::new(AtomicUsize::new(0));
-    let mut app = TopologyBuilder::deferred("silence")?;
+    let mut app = ApplicationBuilder::new("silence")?;
     let source = app.component::<Producer>("source", (count.clone(), 42))?;
     let sink = app.component::<Sink>("sink", Some(10))?;
     app.connections([
@@ -585,7 +616,7 @@ fn isolated_silence_and_reference_horizons() -> Result<()> {
         .capture(&input)
         .scenario(&app)?
         .finish(horizon)?;
-    let mut foreign = TopologyBuilder::deferred("silence")?;
+    let mut foreign = ApplicationBuilder::new("silence")?;
     let foreign_sink = foreign.component::<Sink>("sink", None)?;
     let foreign = foreign.finish()?;
     let foreign_boundary = foreign.boundary([foreign_sink.id()])?;
@@ -683,7 +714,7 @@ fn writer_failure_reaches_logical_execution_after_the_only_publication() -> Resu
             panic!("failed writer cannot publish")
         }
     }
-    let mut app = TopologyBuilder::deferred("failure")?;
+    let mut app = ApplicationBuilder::new("failure")?;
     let source = app.component::<Producer>("source", (Arc::default(), 42))?;
     let sink = app.component::<Sink>("sink", Some(100_000))?;
     app.connections([connect(&source.ports.output, &sink.ports.input)])?;
@@ -708,7 +739,7 @@ fn writer_failure_reaches_logical_execution_after_the_only_publication() -> Resu
 #[test]
 fn indexed_input_refills_while_streaming_the_candidate() -> Result<()> {
     use boomerang::replay::Mcap;
-    let mut builder = TopologyBuilder::deferred("refill")?;
+    let mut builder = ApplicationBuilder::new("refill")?;
     let source = builder.component::<Producer>("source", (Arc::default(), 0))?;
     let sink = builder.component::<Sink>("sink", Some(5))?;
     builder.connections([connect(&source.ports.output, &sink.ports.input)])?;
@@ -727,6 +758,14 @@ fn indexed_input_refills_while_streaming_the_candidate() -> Result<()> {
     let candidate = dir.path().join("candidate.mcap");
     Mcap::write(&path, &bundle)?;
     let indexed = Mcap::open(&path)?.buffer_bytes(128).stream::<u32>(&app)?;
+    let guarded = app
+        .deployment()
+        .include_only([sink.id()])?
+        .replay_from(&indexed)?
+        .guard_termination(bundle.history())?
+        .record(Recording::in_memory().capture(&input));
+    let error = guarded.compile().unwrap_err();
+    assert!(error.to_string().contains("streaming input"), "{error}");
     let run = || -> Result<_> {
         app.deployment()
             .include_only([sink.id()])?

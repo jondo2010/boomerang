@@ -8,14 +8,14 @@
 //!
 //! Import `boomerang::prelude::*` in the shared component module.
 //! Use the same reactor declarations, reaction methods and topology function in both builds.
-//! The hosted executable enables `boomerang/hosted` and starts with `TopologyBuilder::new`.
-//! The build script enables `boomerang/builder` and starts with `TopologyBuilder::with_bounds`.
-//! Pass the finished graph to [`Application::from_authored`] for components in the target crate.
-//! Use [`Application::from_authored_in`] for components in a separate library.
+//! The hosted executable enables `boomerang/hosted` and starts with `ApplicationBuilder::immediate`.
+//! The build script enables `boomerang/builder` and starts with `ApplicationBuilder::with_bounds`.
+//! Pass the finished graph to [`CodegenInput::from_authored`] for components in the target crate.
+//! Use [`CodegenInput::from_authored_in`] for components in a separate library.
 //! Both paths retain the selected implementations and child configurations.
 //!
 //! Use [`Compilation::local_application`] for a local schedule.
-//! Use [`Application::compile_deployment`] for explicit placements.
+//! Use [`CodegenInput::compile_deployment`] for explicit placements.
 //! Enable `cargo-build` on the build dependency to publish artifacts in Cargo's `OUT_DIR`.
 //! Use Cargo resolver 2 or newer to isolate build dependencies.
 //! On portable targets, disable the default features of `boomerang` and enable `portable`.
@@ -131,10 +131,10 @@
 //!
 //! # Portable distributed artifacts
 //!
-//! [`Application::from_authored`] imports registrations and selections from the shared graph.
-//! For explicit descriptors, register components on one [`Application`] and use [`Application::select_instance`].
-//! Use [`Application::compile_deployment`] for a typed plan. Pass its Federate handles to member generation.
-//! Use [`Application::compile_portable`] for low-level configurations with named members.
+//! [`CodegenInput::from_authored`] imports registrations and selections from the shared graph.
+//! For explicit descriptors, register components on one [`CodegenInput`] and use [`CodegenInput::select_instance`].
+//! Use [`CodegenInput::compile_deployment`] for a typed plan. Pass its Federate handles to member generation.
+//! Use [`CodegenInput::compile_portable`] for low-level configurations with named members.
 //! Borrow the resulting [`PortableDeployment`] for each member and the coordinator.
 //! Select the `postcard` payload codec.
 //! Each member includes its own Enclave schedules and typed endpoints. All three artifact
@@ -163,7 +163,7 @@ pub mod coordination;
 mod diagnostic;
 mod hosted;
 pub mod render;
-pub use application::{Application, Member, PortableDeployment};
+pub use application::{CodegenInput, Member, PortableDeployment};
 pub use compilation::*;
 pub use diagnostic::*;
 pub use hosted::HostedDeployment;

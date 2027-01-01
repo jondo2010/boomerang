@@ -2,7 +2,7 @@
 //!
 //! Each generated `Definition` selects concrete scheduler storage, admission backing, callback bindings, and identity checks.
 //! Deployment definitions also provide route type evidence for startup validation.
-//! A standalone route-less definition retains its existing `Application` wrapper and constructors.
+//! A standalone route-less definition retains its existing `GeneratedApplication` wrapper and constructors.
 //! Deployment composition exposes prepared resources for the application crate to move into its platform adapter.
 use crate::{PayloadExports, PortableOptions};
 use boomerang_builder::compiler::{ImplementationId, OwnedEnclaveImage};
@@ -204,16 +204,16 @@ fn standalone_application(
         #input_bindings
         /// Named application interface over the shared runtime owner.
         #[repr(transparent)]
-        pub struct Application<C, F = runtime::execution::failure::DeterministicSignal> {
+        pub struct GeneratedApplication<C, F = runtime::execution::failure::DeterministicSignal> {
             inner: runtime::execution::application::DefinedInstance<Definition, C, F>,
         }
-        impl<C: runtime::execution::timing::Clock> Application<C> {
+        impl<C: runtime::execution::timing::Clock> GeneratedApplication<C> {
             /// Construct application state after runtime profile validation.
             pub fn new(profile: runtime::execution::setup::ExecutionProfile, clock: C) -> Result<Self, runtime::error::SetupError<'static>> {
                 Self::with_platform(profile, clock, Default::default(), StateFactories::default())
             }
         }
-        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> Application<C, F> {
+        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> GeneratedApplication<C, F> {
             /// Construct validated runtime ownership with named state factories.
             pub fn with_platform<#(#factory_generics),*>(profile: runtime::execution::setup::ExecutionProfile, clock: C, signal: F, factories: StateFactories<#(#factory_generics),*>) -> Result<Self, runtime::error::SetupError<'static>>
             where #(#factory_bounds),* {
@@ -237,7 +237,7 @@ fn standalone_application(
             /// Borrow the caller's clock for deterministic advancement between turns.
             pub fn clock_mut(&mut self) -> &mut C { self.inner.clock_mut() }
         }
-        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> runtime::execution::application::Application for Application<C, F> {
+        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> runtime::execution::application::Steppable for GeneratedApplication<C, F> {
             type Clock = C;
             type Signal = F;
             fn diagnostic_scope(&self)->runtime::diagnostics::Scope<'_>{self.inner.platform_scope()}

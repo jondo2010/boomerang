@@ -76,7 +76,7 @@ impl Sink {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("delay_int")?;
+    let mut app = ApplicationBuilder::immediate("delay_int")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
     let delay = app.component::<Delay>("delay", ())?;

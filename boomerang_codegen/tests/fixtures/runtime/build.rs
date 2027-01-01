@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         contracts::scenario(case)
     };
     let descriptor = definition.descriptor();
-    let mut topology = boomerang::TopologyBuilder::new(case)?;
+    let mut topology = boomerang::ApplicationBuilder::immediate(case)?;
     let first = topology.declare("first", definition)?;
     if case == "node" {
         let second = topology.declare("second", contracts::node())?;
@@ -45,7 +45,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         )?;
     }
     let graph = topology.finish()?;
-    let mut plan = DeploymentBuilder::new(graph.topology());
+    let mut plan = PlacementBuilder::new(graph.topology());
     let local = plan.federate("local")?;
     let enclave = plan.named_enclave(&local, "first")?;
     plan.default_destination(&enclave)?;

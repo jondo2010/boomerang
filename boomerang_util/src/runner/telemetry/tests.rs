@@ -32,7 +32,7 @@ fn fast_forward_exports_the_final_scheduler_state() -> anyhow::Result<()> {
         "60000",
     ])?;
     let _early = runner.start_tracing()?;
-    let mut graph = TopologyBuilder::new("once")?;
+    let mut graph = ApplicationBuilder::immediate("once")?;
     graph.component::<Once>("main", ())?;
     runner.runner.run(graph.finish()?)?;
 

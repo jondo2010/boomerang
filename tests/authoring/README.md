@@ -10,7 +10,7 @@ The build script collects descriptions without calling state initializers.
 The target uses the same module paths and constructs each state after validation.
 For unit configuration, the target uses `Default` if the state omits `#[init]`.
 
-Use `TopologyBuilder::with_bounds` for generated storage limits.
+Use `ApplicationBuilder::with_bounds` for generated storage limits.
 Pass the finished graph and Cargo target to `boomerang_codegen::render::authored_schedule` for one local Enclave.
 This renderer supports unit, boolean and integer root configurations directly.
 For other root values, use a deterministic function available at the same path in both crates.
@@ -38,7 +38,7 @@ Hello checks state continuity between startup and shutdown.
 
 ## Reaction dispatch
 
-The [deployment example](../../boomerang/examples/deployment.rs) and [build script](../../examples/deployment/build.rs) share one [component module](../../examples/deployment/src/components.rs).
+The [deployment example](../../examples/deployment/src/bin/runtime.rs) and [build script](../../examples/deployment/build.rs) share one [component module](../../examples/deployment/src/components.rs).
 Both use `#[reactions]` and the same topology function.
 
 - Live execution resolves each name once when it builds the plan. It uses the local signature index for each callback.
@@ -92,12 +92,12 @@ Composite keys encode nesting, element order and array length. A key has a 256-b
 The compiler uses local `TypeId` values to check handles and detect conflicting keys.
 Only stable keys enter descriptor fingerprints. A key cannot prove equivalent representations across builds.
 
-Use `boomerang::TopologyBuilder` for live and generated execution.
+Use `boomerang::ApplicationBuilder` for live and generated execution.
 Call `component::<T>(name, config)` to obtain typed ports. Connect the ports before calling `finish()`.
-The frozen graph supports independent deployment plans through `DeploymentBuilder::new(graph.topology())`.
-For live execution, use `TopologyBuilder::new` with the hosted feature.
+The frozen graph supports independent deployment plans through `PlacementBuilder::new(graph.topology())`.
+For live execution, use `ApplicationBuilder::immediate` with the hosted feature.
 A manual implementation without a generated initializer registration needs `register::<T>` before its first use.
-Build scripts use `TopologyBuilder::with_bounds` for target metadata without host factories.
+Build scripts use `ApplicationBuilder::with_bounds` for target metadata without host factories.
 Call `graph.compile_for(target)` to obtain the schedule for `render::local_runner`.
 This call borrows the graph and leaves live factories available for subsequent execution.
 The [Snake build script](../../examples/snake/build.rs) shows explicit placement of generated component definitions.
@@ -187,12 +187,12 @@ Each [public example](../../boomerang/examples) uses the shared CLI runner.
 Run one example with `cargo run -p boomerang --example gain -- --trace`.
 The [integration tests](../../boomerang/tests) group distinct behaviours across the examples.
 Use the [suite guide](../../boomerang/examples/README.md#regression-suites) to select a target.
-[Gain](../../boomerang/examples/gain.rs) uses the shared [TopologyBuilder](../../boomerang/src/topology.rs).
+[Gain](../../boomerang/examples/gain.rs) uses the shared [ApplicationBuilder](../../boomerang/src/topology.rs).
 Use `component::<I>(path, config)` to declare an implementation with an initializer.
 Connect typed handles through `instance.ports`. Retrieve nested handles through `app.ports(path)`.
 Hosted storage grows from initial sizing hints. Use `RunOptions::storage` for hard ceilings.
-Use `TopologyBuilder::register` for explicit child registrations.
-The build script supplies target bounds through `TopologyBuilder::with_bounds`. Each reactor declaration identifies its contract.
+Use `ApplicationBuilder::register` for explicit child registrations.
+The build script supplies target bounds through `ApplicationBuilder::with_bounds`. Each reactor declaration identifies its contract.
 The target reconstructs child configurations from parent resources before initialization.
 The hosted examples run without generated scheduler tables.
 
@@ -306,7 +306,7 @@ Sibling instances of the same type remain independent.
 
 ### Native execution and application timeouts
 
-`ConfiguredGraph::run` uses a monotonic clock. It has no default timeout.
+`ConfiguredTopology::run` uses a monotonic clock. It has no default timeout.
 Use `CompiledApplication::run` with `RunOptions` to set the timeout, worker limit and storage ceilings.
 The host limits parallel callbacks to the available processors and the compiled schedule width.
 Worker limit one uses the same scheduler and transfer requirements.
@@ -443,13 +443,13 @@ They check wiring, timing, mode transitions, inputs and effects.
 The [repeated action fixture](shared/src/repeated.rs) checks payload order and move-only ownership across both execution paths.
 The [native input tests](live/tests/native.rs) check idle keepalive and split-reactor replies.
 The [input suite](../../boomerang/tests/inputs.rs) checks late replies and a reactor that handles its own replies.
-The [deployment example](../../boomerang/examples/deployment.rs) shares the [generated application declarations](../../examples/deployment/src/components.rs).
+The [deployment example](../../examples/deployment/src/bin/runtime.rs) shares the [generated application declarations](../../examples/deployment/src/components.rs).
 
 Run `cargo test -p boomerang_runtime --all-features --test steady_allocation -- --test-threads=1` for allocation stability.
 
 ## Initializer authority and failure
 
-Call `TopologyBuilder::stop_handle()` before the graph freezes.
+Call `ApplicationBuilder::stop_handle()` before the graph freezes.
 Pass the handle through the initializer configuration to a worker.
 The handle keeps idle execution alive until the worker drops it or requests a graceful stop.
 A request after termination fails. Reactions use `Stop` for ordered commands.

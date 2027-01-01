@@ -18,11 +18,11 @@ Enable `boomerang_util/runner` in a native application. This feature enables hos
 The [examples](../boomerang/examples) use this dependency only for development.
 
 ```rust,no_run
-use boomerang::ConfiguredGraph;
+use boomerang::ConfiguredTopology;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
 
-fn execute(graph: ConfiguredGraph) -> anyhow::Result<()> {
+fn execute(graph: ConfiguredTopology) -> anyhow::Result<()> {
     Runner::from_cli()
         .with_timeout(Duration::from_secs(10))
         .dispatch(graph, |run| {
@@ -126,7 +126,7 @@ Missing records can prevent a unique match.
 Enable `boomerang_hosted/bounded-tracing` for native capture. Install the subscriber before you construct the application.
 Retain the guard until all workers stop. The native adapter also supports streaming with `boomerang_hosted/diagnostics`.
 
-- Pass `boomerang_hosted::diagnostics()` as the last argument to `Application::with_platform_and_diagnostics` for caller-driven execution.
+- Pass `boomerang_hosted::diagnostics()` as the last argument to `GeneratedApplication::with_platform_and_diagnostics` for caller-driven execution.
 - Use `generated::run_with_diagnostics(config, boomerang_hosted::diagnostics())` for a closed application.
 - Hosted deployments select the sink when you construct the runner. All Enclaves in that deployment share a run ID.
 

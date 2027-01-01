@@ -1,5 +1,9 @@
 #![doc=include_str!("../README.md")]
 //!
+//! With `builder`, use [ApplicationBuilder::new] for reusable root declarations.
+//! Resolve each selection with [Deployment::resolve_with_bounds] in a build script.
+//! The `hosted` feature adds runtime compilation. Recording and replay require hosted compilation.
+//!
 //! ## Hosted execution
 //!
 //! Enable the `hosted` feature to run a topology on the host.
@@ -16,7 +20,7 @@
 //!     fn start(&mut self) { self.0 = true; }
 //! }
 //!
-//! let mut app = TopologyBuilder::new("hello").unwrap();
+//! let mut app = ApplicationBuilder::immediate("hello").unwrap();
 //! app.component::<Hello>("main", ()).unwrap();
 //! let run = app.finish().unwrap().run_logical(None).unwrap();
 //! assert!(run.state::<Hello>("main").unwrap().0);
@@ -25,7 +29,7 @@
 //! ## Isolated replay
 //!
 //! Enable `persistence` to record a controller and its feedback. Select whole roots
-//! from one deferred application. Use the same boundary for capture and isolation.
+//! from one selectable application. Use the same boundary for capture and isolation.
 //! This example assumes an application with a controller and a typed status stream.
 //!
 //! ```ignore
@@ -100,7 +104,9 @@ mod metadata;
 #[cfg(feature = "builder")]
 pub mod topology;
 #[cfg(feature = "builder")]
-pub use topology::{ConfiguredGraph, TopologyBuilder};
+use topology::TopologyBuilder;
+#[cfg(feature = "builder")]
+pub use topology::{ConfiguredTopology, Immediate};
 
 /// Emit builder items when the facade includes the builder.
 #[doc(hidden)]
@@ -116,12 +122,12 @@ macro_rules! __builder_items {
 }
 
 // Expand against facade features, which can differ from the consumer's features.
-/// Emit factory registration code when the facade supports live execution.
+/// Emit factory registration code when the facade supports runtime compilation.
 #[doc(hidden)]
 #[cfg(feature = "hosted")]
 #[macro_export]
 macro_rules! __hosted_items { ($($items:item)*) => { $($items)* }; }
-/// Omit live factory registration from other targets.
+/// Omit hosted factory registration from other targets.
 #[doc(hidden)]
 #[cfg(not(feature = "hosted"))]
 #[macro_export]
@@ -205,7 +211,7 @@ macro_rules! __persistent_items {
 /// Common declarations and reaction capabilities.
 ///
 /// Import `boomerang::prelude::*` in a module that declares reactors.
-/// The `builder` feature adds topology construction. The `hosted` feature adds live compilation and run options.
+/// The `builder` feature adds topology construction. The `hosted` feature adds runtime compilation and run options.
 /// Use [`crate::runtime`] for platform types and execution status.
 pub mod prelude {
     pub use crate::runtime::PhysicalSender;
@@ -221,7 +227,7 @@ pub mod prelude {
         Timer, Transition,
     };
     #[cfg(feature = "builder")]
-    pub use crate::{config_factory, Bank, ConfiguredGraph, TopologyBuilder};
+    pub use crate::{config_factory, ApplicationBuilder, Bank, ConfiguredTopology, Immediate};
     #[cfg(feature = "persistence")]
     pub use crate::{CaptureBoundary, PersistentPayload};
     #[cfg(feature = "hosted")]
@@ -242,7 +248,7 @@ pub use boomerang_replay::{
 pub mod replay {
     pub use boomerang_mcap::{Mcap, Reader, StreamingRecording};
 }
-#[cfg(feature = "hosted")]
-mod deferred;
-#[cfg(feature = "hosted")]
-pub use deferred::*;
+#[cfg(feature = "builder")]
+mod deployment;
+#[cfg(feature = "builder")]
+pub use deployment::*;

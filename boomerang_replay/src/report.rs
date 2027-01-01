@@ -125,6 +125,19 @@ pub struct ReplayReport {
 }
 
 impl ReplayReport {
+    /// An earlier timeout is inclusive. A scenario horizon remains exclusive.
+    pub fn verification_limit(
+        &self,
+        timeout: Option<std::time::Duration>,
+    ) -> (std::ops::Bound<Tag>, ReplayStop) {
+        use std::ops::Bound;
+        match timeout.map(|t| Tag::new(t, 0)) {
+            Some(tag) if tag < self.horizon => (Bound::Included(tag), ReplayStop::Limit),
+            _ if self.inclusive => (Bound::Included(self.horizon), ReplayStop::Horizon),
+            _ => (Bound::Excluded(self.horizon), ReplayStop::Horizon),
+        }
+    }
+
     /// Return the first mismatch using stable identity to break ties across streams.
     pub fn first_difference(&self) -> Option<&Difference> {
         self.differences

@@ -2,7 +2,7 @@
 use crate::{run, NativeClock, RunOutcome};
 use boomerang_runtime::{
     error::ExecutionError,
-    execution::{application::Application, driver::DriverStep, failure::WaitRegistration},
+    execution::{application::Steppable, driver::DriverStep, failure::WaitRegistration},
     sched::machine::{Terminal, WaitSet},
 };
 use boomerang_runtime::{
@@ -19,7 +19,7 @@ struct Script {
     /// Remaining bounded scripted platform results.
     turns: std::collections::VecDeque<DriverStep>,
 }
-impl Application for Script {
+impl Steppable for Script {
     type Clock = NativeClock;
     type Signal = DeterministicSignal;
     fn stop(&mut self, _: StopRequest) -> Result<(), ExecutionError> {

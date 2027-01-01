@@ -71,7 +71,6 @@ pub(crate) fn expand(
             quote! {
                 #api::__hosted_items! {
                     impl #imp #api::HostedInitialize for #state #bounds {
-                        const REQUIRES_CLOCK: bool = true;
                         fn bind(inputs: &mut #api::SenderBindings<'_>) -> ::core::result::Result<
                             impl FnOnce(#config, ::core::option::Option<#api::ExecutionClock>) -> ::core::result::Result<Self,#api::Error> + 'static, #api::Error> {
                             #(let #args: #sender_types = inputs.sender(#paths)?;)*
@@ -129,11 +128,13 @@ pub(crate) fn expand(
         quote! {}
     };
     let source = explicit.then(|| {
+        let requires_clock = model.init.as_ref().is_some_and(|init| init.clock.is_some());
         quote! {
+            const REQUIRES_CLOCK: bool = #requires_clock;
             const SENDERS: &'static [(&'static str, ::core::any::TypeId)] =
                 &[#((#paths, <#sender_types>::payload_type()),)*];
             fn initializer_source() -> ::core::option::Option<(&'static str, &'static str)> {
-                ::core::option::Option::Some((::core::module_path!(), ::core::stringify!(#api)))
+                (!Self::REQUIRES_CLOCK).then_some((::core::module_path!(), ::core::stringify!(#api)))
             }
         }
     });

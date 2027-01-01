@@ -2,22 +2,13 @@
 use super::*;
 use crate::{
     builder::compiler::{ApplicationId, ObservationPoint, PortId},
-    FeedbackPolicy, OnDifference, Recording, ReplayStop, Stream, Tag,
+    FeedbackPolicy, OnDifference, Recording, Stream,
 };
 use anyhow::{ensure, Context};
-use boomerang_hosted::CaptureBinding;
-use boomerang_replay::{Checks, Decision, DependencyPath, Recorder, RootLink, Streams, Validation};
-use boomerang_runtime::{
-    error::ExecutionError,
-    sched::machine::{Accepted, Terminal, Verification},
-};
-use boomerang_runtime_types::image::{PortIndex, ReactionIndex};
-use std::{
-    any::Any,
-    collections::BTreeMap,
-    ops::{Bound, ControlFlow},
-    time::Duration,
-};
+use boomerang_hosted::ReplayMonitor;
+use boomerang_replay::{Checks, DependencyPath, RootLink, Streams};
+use boomerang_runtime_types::image::PortIndex;
+use std::collections::BTreeMap;
 
 /// Replay a whole-root boundary through the reference horizon with strict feedback by default.
 pub struct Replay<'a> {
@@ -96,7 +87,7 @@ pub(super) fn links(cut: &deferred::Boundary) -> Vec<RootLink> {
         .collect()
 }
 
-impl DeferredApplication {
+impl Application {
     /// Project the declared root graph into stable identities for replay preflight.
     fn paths(
         &self,
@@ -144,8 +135,8 @@ impl<'a> Deployment<'a> {
         replay: Replay<'a>,
         #[cfg(feature = "hosted-tracing")] span: tracing::Span,
     ) -> Result<Self> {
-        let policy = replay.policy.unwrap_or_default();
-        let on_difference = replay.on_difference.unwrap_or_default();
+        let (policy, on_difference) =
+            boomerang_replay::verification_policy(replay.policy, replay.on_difference);
         #[cfg(feature = "hosted-tracing")]
         if tracing::enabled!(target: "boomerang::replay", tracing::Level::DEBUG) {
             tracing::debug!(target: "boomerang::replay", ?policy, feedback_source = diagnostics::origin(replay.policy.is_none()),
@@ -161,9 +152,7 @@ impl<'a> Deployment<'a> {
             }
         }
         ensure!(
-            !self.recording.selected
-                && self.recording.input.is_none()
-                && self.recording.guard.is_none(),
+            !self.selection.has_explicit_roots() && matches!(self.playback, PlaybackPlan::Off),
             "replay conflicts with a previous root, source or horizon selection"
         );
         let boundary = replay.boundary.context("missing replay boundary")?;
@@ -191,18 +180,20 @@ impl<'a> Deployment<'a> {
             }
         }
         self.selection.include_only(&boundary.cut.roots)?;
-        self.recording.input = Some(replay.reference);
-        self.recording.validation = Some(Setup {
-            owner: boundary.streams,
-            checks: replay.checks?,
-            observations: replay.observations,
-            paths,
-            providers: Default::default(),
-            policy,
-            on_difference,
-            #[cfg(feature = "hosted-tracing")]
-            span,
-        });
+        self.playback = PlaybackPlan::Isolated(
+            replay.reference,
+            Box::new(Setup {
+                owner: boundary.streams,
+                checks: replay.checks?,
+                observations: replay.observations,
+                paths,
+                providers: Default::default(),
+                policy,
+                on_difference,
+                #[cfg(feature = "hosted-tracing")]
+                span,
+            }),
+        );
         Ok(self)
     }
 }
@@ -230,7 +221,7 @@ pub(crate) struct Setup<'a> {
 
 impl Setup<'_> {
     /// Resolve every check against the accepted ports of this image.
-    pub(crate) fn bind(self, ports: &BTreeMap<PortId, PortIndex>) -> Result<Monitor> {
+    pub(crate) fn bind(self, ports: &BTreeMap<PortId, PortIndex>) -> Result<ReplayMonitor> {
         let deliveries = self.providers.deliveries;
         let validation = self.checks.bind(
             self.owner,
@@ -240,172 +231,6 @@ impl Setup<'_> {
             self.policy,
             self.on_difference,
         )?;
-        Ok(Monitor {
-            #[cfg(feature = "hosted-tracing")]
-            span: self.span,
-            #[cfg(feature = "hosted-tracing")]
-            trace: diagnostics::Deliveries::bind(ports, deliveries.values()),
-            validation,
-            deliveries,
-            recording: None,
-            decision: Decision::Continue,
-            stop: ReplayStop::Incomplete,
-            limit: None,
-            error: None,
-        })
-    }
-}
-
-/// Borrowed by execution so a callback failure cannot drop partial evidence.
-pub(crate) struct Monitor {
-    /// Correlate scheduler decisions with preflight.
-    #[cfg(feature = "hosted-tracing")]
-    pub(crate) span: tracing::Span,
-    /// Optional delivery occurrence counters.
-    #[cfg(feature = "hosted-tracing")]
-    trace: diagnostics::Deliveries,
-    /// Bound histories and partial diagnostics.
-    validation: Validation,
-    /// Provider dispatch points after all possible immediate producers.
-    deliveries: BTreeMap<ReactionIndex, PortId>,
-    /// Independent candidate recording.
-    recording: Option<Box<Recorder>>,
-    /// Decision for the latest accepted event.
-    decision: Decision,
-    /// Verification or application terminal reason.
-    stop: ReplayStop,
-    /// Earlier explicit execution cutoff.
-    limit: Option<Tag>,
-    /// Preserve validation diagnostics across the scheduler error interface.
-    error: Option<anyhow::Error>,
-}
-
-impl Monitor {
-    /// Keep application timeouts separate from the reference horizon and shutdown.
-    pub(crate) fn prepare(&mut self, recording: Option<Box<Recorder>>, timeout: Option<Duration>) {
-        self.recording = recording;
-        self.limit = timeout
-            .map(|t| Tag::new(t, 0))
-            .filter(|t| *t < self.validation.report().horizon);
-        #[cfg(feature = "hosted-tracing")]
-        tracing::debug!(target: "boomerang::replay", effective_limit = ?self.verification_limit(), ?timeout,
-            capture = self.recording.is_some(), "{}", if self.limit.is_some() { "Earlier explicit timeout limits verification" } else { "Verify through reference coverage" });
-    }
-    /// Attach typed diagnostics even when execution drops its bindings on error.
-    pub(crate) fn outcome(
-        self,
-        result: Result<crate::runtime::Run>,
-    ) -> Result<crate::runtime::Run> {
-        match result {
-            Ok(mut run) => {
-                run.recording = self.recording;
-                run.report = Some(Box::new(self.validation.finish(self.stop)));
-                Ok(run)
-            }
-            Err(error) => Err(self
-                .error
-                .unwrap_or(error)
-                .context(self.validation.finish(ReplayStop::Failure))),
-        }
-    }
-
-    /// Include a silent terminal tag without claiming that a callback ran there.
-    fn through(&mut self, tag: Tag) -> Result<Decision> {
-        match tag.shutdown_successor() {
-            Ok(next) => self.validation.before_advance(next),
-            Err(_) => self.validation.complete_tag(tag),
-        }
-    }
-
-    /// Check silence at proven boundaries only.
-    fn check(&mut self, point: Verification) -> Result<Decision> {
-        match point {
-            Verification::Accepted => Ok(self.decision),
-            Verification::BeforeAdvance(tag) => self.validation.before_advance(tag),
-            Verification::BeforeDispatch(reaction, tag) => match self.deliveries.get(&reaction) {
-                Some(port) => {
-                    let decision = self.validation.complete_producers(port, tag)?;
-                    #[cfg(feature = "hosted-tracing")]
-                    tracing::trace!(target: "boomerang::replay", delivery = %port, %tag, ?decision,
-                        "Checked for absent immediate prerequisites before provider dispatch");
-                    Ok(decision)
-                }
-                None => Ok(Decision::Continue),
-            },
-            Verification::Complete(tag) => self.validation.complete_tag(tag),
-            Verification::Limit => {
-                self.stop = if self.limit.is_some() {
-                    ReplayStop::Limit
-                } else {
-                    ReplayStop::Horizon
-                };
-                match self.verification_limit() {
-                    Bound::Included(tag) => self.through(tag),
-                    Bound::Excluded(tag) => self.validation.before_advance(tag),
-                    Bound::Unbounded => unreachable!(),
-                }
-            }
-        }
-    }
-    /// Resolve the earlier explicit limit or the complete source interval.
-    fn verification_limit(&self) -> Bound<Tag> {
-        let report = self.validation.report();
-        if let Some(t) = self.limit {
-            Bound::Included(t)
-        } else if report.inclusive {
-            Bound::Included(report.horizon)
-        } else {
-            Bound::Excluded(report.horizon)
-        }
-    }
-    /// Preserve the specific verification failure for the hosted error.
-    fn failure(&mut self, error: anyhow::Error) -> ExecutionError {
-        self.error.get_or_insert(error);
-        ExecutionError::Invocation
-    }
-}
-
-impl CaptureBinding for &mut Monitor {
-    const ENABLED: bool = true;
-    const VERIFY: bool = true;
-    fn verification_limit(&self) -> Bound<Tag> {
-        Monitor::verification_limit(self)
-    }
-    fn accepted<'a>(
-        &mut self,
-        event: Accepted,
-        value: impl FnOnce(PortIndex) -> Result<&'a dyn Any, ExecutionError>,
-    ) -> Result<(), ExecutionError> {
-        if let Accepted::Port(port, tag) = event {
-            #[cfg(feature = "hosted-tracing")]
-            if self.decision == Decision::Continue {
-                self.trace.accepted(port, tag);
-            }
-            self.decision = self
-                .validation
-                .accept_and_capture(port, tag, value(port)?, self.recording.as_deref_mut())
-                .map_err(|e| self.failure(e))?;
-            return Ok(());
-        }
-        if let Accepted::End(Terminal::Graceful, Some(tag)) = event {
-            self.stop = if self.through(tag).map_err(|e| self.failure(e))? == Decision::Stop {
-                ReplayStop::Verification
-            } else {
-                ReplayStop::Shutdown
-            };
-        }
-        if let Some(recording) = &mut self.recording {
-            recording.accepted(event, value)?;
-        }
-        Ok(())
-    }
-    fn verify(&mut self, point: Verification) -> Result<ControlFlow<()>, ExecutionError> {
-        match self.check(point).map_err(|e| self.failure(e))? {
-            Decision::Continue => Ok(ControlFlow::Continue(())),
-            Decision::Stop => {
-                self.stop = ReplayStop::Verification;
-                Ok(ControlFlow::Break(()))
-            }
-        }
+        Ok(ReplayMonitor::new(validation, deliveries, ports))
     }
 }

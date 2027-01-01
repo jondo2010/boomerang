@@ -344,7 +344,7 @@ fn live_capture_records_only_delivered_inputs_and_preserves_stale_frame_identity
 #[test]
 fn lost_camera_fails_the_run_and_releases_the_device() -> Result<()> {
     let (released, release) = mpsc::channel();
-    let mut app = boomerang::TopologyBuilder::new("capture")?;
+    let mut app = boomerang::ApplicationBuilder::immediate("capture")?;
     let open: OpenDevice<ReadFrame> = Box::new(move || {
         Ok(Device {
             operation: Box::new(|_| anyhow::bail!("camera disconnected")),

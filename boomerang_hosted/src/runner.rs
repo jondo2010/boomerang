@@ -9,7 +9,7 @@
 use crate::NativeClock;
 use boomerang_runtime::{
     error::ExecutionError,
-    execution::{application::Application, driver::DriverStep, failure::WaitRegistration},
+    execution::{application::Steppable, driver::DriverStep, failure::WaitRegistration},
     sched::machine::{Terminal, WaitSet},
 };
 
@@ -39,7 +39,7 @@ pub enum RunOutcome {
 /// Returns the original error from application stepping or the native physical wait.
 /// Application stepping retains its failure evidence through the shared driver contract.
 pub fn run(
-    application: &mut impl Application<Clock = NativeClock>,
+    application: &mut impl Steppable<Clock = NativeClock>,
 ) -> Result<RunOutcome, ExecutionError> {
     loop {
         match application.step()? {

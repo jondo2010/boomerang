@@ -19,7 +19,7 @@ fn failed_child_releases_parent_after_one_configuration() {
         tracing_bounded::BoundedSubscriber::new(Default::default()).unwrap();
     let _producer = capture.prepare_current_thread().unwrap();
     let result = tracing::subscriber::with_default(subscriber, || {
-        generated::Application::with_platform_and_diagnostics(
+        generated::GeneratedApplication::with_platform_and_diagnostics(
             ExecutionProfile {
                 epoch,
                 pacing: Pacing::Logical,

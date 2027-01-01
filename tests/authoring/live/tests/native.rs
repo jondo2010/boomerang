@@ -1,4 +1,4 @@
-use rx::{reactions, Physical, Reactor, Resources, TopologyBuilder};
+use rx::{reactions, ApplicationBuilder, Physical, Reactor, Resources};
 use std::{
     sync::{
         atomic::{AtomicUsize, Ordering},
@@ -26,8 +26,8 @@ impl Receiver {
         self.0.push(*value);
     }
 }
-fn graph(count: Arc<AtomicUsize>) -> anyhow::Result<rx::ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("async_input")?;
+fn graph(count: Arc<AtomicUsize>) -> anyhow::Result<rx::ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("async_input")?;
     app.component::<Receiver>("main", count)?;
     app.finish()
 }
@@ -104,7 +104,7 @@ impl Requester {
 #[test]
 fn timer_requests_receive_two_replies_each() -> anyhow::Result<()> {
     let (requests, worker) = std::sync::mpsc::channel();
-    let mut app = TopologyBuilder::new("callbacks")?;
+    let mut app = ApplicationBuilder::immediate("callbacks")?;
     app.component::<Receiver>("main", Default::default())?;
     app.component::<Requester>("requests", requests)?;
     let mut graph = app.finish()?;
@@ -148,7 +148,7 @@ impl Failing {
 #[test]
 fn worker_failure_releases_waiting_producer() -> anyhow::Result<()> {
     let rendezvous = Arc::new(std::sync::Barrier::new(2));
-    let mut app = TopologyBuilder::new("failure")?;
+    let mut app = ApplicationBuilder::immediate("failure")?;
     app.component::<Receiver>("main", Default::default())?;
     app.component::<Failing>("failure", rendezvous.clone())?;
     let mut graph = app.finish()?;

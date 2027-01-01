@@ -1,6 +1,6 @@
 [package]
 name = "deployment"
-default-run = "local"
+default-run = "generated"
 description = "One Source/Sink application with local and distributed placements"
 version = "0.1.0"
 edition.workspace = true
@@ -8,7 +8,8 @@ license.workspace = true
 publish = false
 
 [dependencies]
-boomerang = { path = "../../boomerang", default-features = false, features = ["portable"] }
+boomerang = { path = "../../boomerang", default-features = false, features = ["portable", "hosted"] }
+boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry", "bounded-tracing"] }
 boomerang_central_rti.workspace = true
 boomerang_federated.workspace = true
 boomerang_hosted = { workspace = true, features = ["federated"] }

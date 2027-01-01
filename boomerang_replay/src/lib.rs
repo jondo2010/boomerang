@@ -51,6 +51,8 @@ pub use capture::{Capture, Recorder, Resolved};
 pub use comparison::Comparison;
 pub use playback::{DeliverySource, HostedPlayback, Playback, Prefetch};
 pub use policy::validate_schedule;
+#[doc(hidden)]
+pub use policy::{verification_policy, PlaybackMode, PlaybackPlan};
 #[cfg(feature = "persistence")]
 pub use scenario::Scenario;
 

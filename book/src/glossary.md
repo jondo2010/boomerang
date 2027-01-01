@@ -6,6 +6,11 @@ A typed event that can trigger a reaction.
 A logical action schedules work relative to an invocation tag.
 A physical action can also receive [external input](external-inputs.md).
 
+## Application
+
+A reusable declaration of component roles, default implementations and connections.
+See [application build, deployment, and execution](application-lifecycle.md).
+
 ## Binding
 
 Code that connects a compiled operation to a Rust implementation.
@@ -26,6 +31,11 @@ Two components can use the same Rust type with different configurations and inde
 
 A route from a typed output to a compatible input.
 An immediate connection preserves the tag. A positive delay advances the offset.
+
+## Deployment
+
+A selection of components and implementations for an application.
+A deployment can also specify which recorded inputs replace live inputs.
 
 ## Effect
 
@@ -77,6 +87,11 @@ See [modal reactors](modal-reactors.md).
 
 The part of a reactor controlled by a mode.
 A trigger in an inactive scope cannot run its reaction.
+
+## Placement
+
+The assignment of reactors to Enclaves and Enclaves to Federates.
+A local placement uses one Federate. A federated placement uses several.
 
 ## Port
 

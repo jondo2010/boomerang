@@ -35,7 +35,7 @@ impl Motor {
 fn main() -> anyhow::Result<()> {
     use boomerang_util::runner::Runner;
 
-    let mut app = TopologyBuilder::new("motor")?;
+    let mut app = ApplicationBuilder::immediate("motor")?;
     app.component::<Motor>("controller", ())?;
     Runner::from_cli()
         .with_timeout(Duration::from_millis(3))

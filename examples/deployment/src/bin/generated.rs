@@ -5,7 +5,7 @@
 //! The calling thread coordinates startup, deployment shutdown, and worker joins.
 //! Source emits five values at 250 ms intervals. Sink prints each value and requests graceful shutdown.
 //!
-//! Run `cargo run -p deployment --bin local` from the repository root.
+//! Run `cargo run -p deployment --bin generated` from the repository root.
 
 use boomerang_hosted::{DeploymentRunner, ExecutionOptions, NativeClock, NativeLeaseStorage};
 use boomerang_runtime::execution::deployment::PrepareDeployment;

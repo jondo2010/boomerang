@@ -1,12 +1,8 @@
 //! The marker timer coincides with the third Source publication.
 use boomerang::prelude::*;
 
-/// Marker output for a separate route.
-#[derive(Interface, Default)]
-pub struct MarkerPorts {
-    /// Publish a sentinel.
-    pub output: Output<u32>,
-}
+/// The marker replaces the source through its declared interface.
+type SourcePorts = <crate::components::Source as Reactor>::Interface;
 
 /// One marker at 500 ms.
 #[derive(Resources)]
@@ -18,7 +14,7 @@ pub struct MarkerClock {
 
 /// Publish a sentinel on the second route.
 #[derive(Default, Reactor)]
-#[reactor(interface = MarkerPorts, resources = MarkerClock)]
+#[reactor(interface = SourcePorts, resources = MarkerClock)]
 pub struct Marker;
 
 #[reactions]

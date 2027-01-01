@@ -62,7 +62,7 @@ impl Listener {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("action_values")?;
+    let mut app = ApplicationBuilder::immediate("action_values")?;
     let source = app.component::<ActionValues>("main", ())?;
     let listener = app.component::<Listener>("child", ())?;
     app.connect(&source.ports.out, &listener.ports.input)?;

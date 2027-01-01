@@ -59,7 +59,7 @@ impl MultipleContained {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut graph = TopologyBuilder::new("multiple_contained")?;
+    let mut graph = ApplicationBuilder::immediate("multiple_contained")?;
     graph.component::<MultipleContained>("main", ())?;
     Runner::from_cli().dispatch(graph.finish()?, |run| {
         println!(

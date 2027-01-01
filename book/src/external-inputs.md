@@ -3,7 +3,7 @@
 Suppose a device sends a sample after the last startup reaction returns.
 The scheduler has no pending work. How can it wait for the sample?
 
-A live application can bind a sender to a `Physical<T>` action before it compiles the graph.
+A runtime-compiled application can bind a sender to a `Physical<T>` action before it compiles the graph.
 A reactor can also [request its own sender](./reactor-initialization.md#give-a-reactor-its-own-physical-sender) in `#[init]`.
 The sender keeps the idle execution open.
 A worker thread owns the sender. The reactor receives each accepted sample through a reaction.
@@ -74,26 +74,27 @@ A later history transition does not restore it.
 
 In the example, `receive` requests shutdown explicitly.
 For automatic termination, drop every sender clone when the producer finishes.
-A live stop handle also keeps an idle run open.
+A retained stop handle also keeps an idle run open.
 Join the worker after the runner returns. Join it even if the run failed.
 
 ## Submit a sample without waiting
 
-Call `producer.try_send(value)` on a live or generated native target when the producer cannot wait.
+If the producer cannot wait, call `producer.try_send(value)`.
+Hosted targets support this operation with both runtime-compiled and generated schedules.
 An `Ok(())` result transfers ownership to the transport. The scheduler decides whether to admit the sample later.
 An `Err(value)` result returns the original sample to the producer.
 
-The live transport accepts a sample only when the execution owner is ready to receive it.
-Use `send` on a live worker thread if the producer needs the scheduler's admission decision.
+The transport for a runtime-compiled application accepts a sample only when the execution owner is ready to receive it.
+Use `send` on a producer thread if the producer needs the scheduler's admission decision.
 
 ## Bind a generated sender
 
 For each `#[sender]` parameter, bind a target function in the build script before you compile the deployment.
 This example uses the `Device` instance from the [initialization chapter](./reactor-initialization.md#give-a-reactor-its-own-physical-sender).
-The variable `device` holds the instance handle that `TopologyBuilder::component` returned.
+The variable `device` holds the instance handle that `ApplicationBuilder::component` returned.
 
 ```rust,ignore
-let mut app = boomerang_codegen::Application::from_authored(graph)?;
+let mut app = boomerang_codegen::CodegenInput::from_authored(graph)?;
 app.bind_physical_sender(device.id(), "sample", "crate::enqueue")?;
 ```
 
@@ -135,7 +136,7 @@ The first late send returns `Err(0)`. The `?` operator ends the worker before th
 
 ## Choose the input path
 
-| When does the value become available? | Live API | Who waits? |
+| When does the value become available? | Runtime-compiled API | Who waits? |
 | --- | --- | --- |
 | During initialization | [`initial_input`](./reactor-initialization.md#supply-a-physical-input-during-initialization) | The initializer calls `try_send` on a Rust channel. A missing value fails startup. |
 | During execution | `physical_input` or `#[sender]` | A producer thread waits for admission on each call to `send`. |
@@ -143,7 +144,7 @@ The first late send returns `Err(0)`. The `?` operator ends the worker before th
 
 ## Keep acquisition time separate
 
-The live scheduler samples its [physical clock](./hosted-physical-clocks.md) during admission.
+The scheduler samples its [physical clock](./hosted-physical-clocks.md) during admission.
 It cannot infer when a device took a reading.
 Include the acquisition time in the payload if the reaction needs that information.
 A timestamp in the payload does not set the event tag or hold back logical progress.

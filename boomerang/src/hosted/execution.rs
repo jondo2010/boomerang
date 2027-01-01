@@ -508,7 +508,7 @@ pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
 pub(crate) struct Inputs<V> {
     /// Optional isolated replay checker for this image.
     #[cfg(feature = "replay")]
-    pub(crate) validation: Option<Box<crate::deferred::validation::Monitor>>,
+    pub(crate) validation: Option<Box<boomerang_hosted::ReplayMonitor>>,
     /// Termination guards require logical pacing. Plain delivery substitution accepts either pacing mode.
     #[cfg(feature = "replay")]
     pub(crate) replay: super::Playback,
@@ -567,7 +567,7 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                 if options.pacing != Pacing::Logical {
                     let error = anyhow::anyhow!("isolated replay requires logical pacing");
                     #[cfg(feature = "hosted-tracing")]
-                    crate::deferred::diagnostics::reject(&error);
+                    crate::deployment::diagnostics::reject(&error);
                     return Err(error);
                 }
                 let mut options = options;
@@ -581,14 +581,17 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                     inputs,
                     monitor.as_mut(),
                 );
-                return monitor.outcome(result);
+                return monitor.outcome(result, |run, recording, report| {
+                    run.recording = recording;
+                    run.report = Some(Box::new(report));
+                });
             }
             if inputs.replay != super::Playback::Off {
                 ensure!(
                     options.timeout.is_none(),
                     "replay does not accept a timeout"
                 );
-                if inputs.replay == super::Playback::Guarded {
+                if inputs.replay.requires_logical() {
                     ensure!(
                         options.pacing == Pacing::Logical,
                         "termination verification requires logical pacing"

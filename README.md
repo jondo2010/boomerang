@@ -12,7 +12,7 @@ Boomerang runs deterministic reactive systems in logical time.
 Start with the [book](book/src/SUMMARY.md) to build a reactive application.
 See the [architecture](docs/architecture.md) for crate responsibilities and execution contracts.
 
-## Run a live example
+## Run a runtime-compiled example
 
 Run these commands from the workspace root.
 
@@ -99,13 +99,21 @@ Run `cargo check` to detect ambiguous bindings, invalid paths, incompatible payl
 See [Composite reactors and port connections](book/src/composite-reactors.md) for child reactors, forwarding, delays and banks.
 See the [working applications](tests/authoring/README.md) for build commands and current limits.
 
-## Hosted recording and replay
+## Select implementations before placement
 
-Use `TopologyBuilder::deferred` to declare a reusable application with statically shaped root interfaces.
+Use `ApplicationBuilder::immediate` when you know each component at construction time.
+Use `ApplicationBuilder::new` to declare a reusable application with statically shaped root interfaces.
 Declare a required interface with `contract`. Supply a repeatable default implementation with `component`.
 Use `deployment().bind` to select an implementation and move its configuration into one execution.
 A named interface can publish a stable identity with `#[interface(contract = "camera", contract_version = 1)]`.
 Implementations must agree on the external ports, their declaration order and their payload schemas.
+
+Call `deployment().compile()` for hosted execution.
+For generated execution, call `deployment().resolve_with_bounds(bounds)` in the build script.
+Use `resolved.instance(&root)?` to get a handle for placement in that graph.
+The [deployment example](examples/deployment/README.md) shares one declaration across both paths.
+
+## Hosted recording and replay
 
 Enable the `boomerang` crate’s `replay` feature for recording and exact logical wakeups. The vision-tracker example enables it automatically.
 Use `record_delivery` for subsystem inputs and `record_publication` for reference outputs.

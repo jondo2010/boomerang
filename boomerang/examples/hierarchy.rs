@@ -104,7 +104,7 @@ impl Hierarchy {}
 
 fn main() -> anyhow::Result<()> {
     // The root declaration supplies all children and connections.
-    let mut app = TopologyBuilder::new("hierarchy")?;
+    let mut app = ApplicationBuilder::immediate("hierarchy")?;
     app.component::<Hierarchy>("main", ())?;
     Runner::from_cli().dispatch(app.finish()?, |run| {
         // Both receivers get the same value at the source's logical tag.

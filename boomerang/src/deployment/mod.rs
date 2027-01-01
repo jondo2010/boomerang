@@ -2,7 +2,7 @@
 use crate::{
     builder::compiler::{
         deferred::{self, Contract},
-        ComponentInstanceId, Instance,
+        ComponentInstanceId, ComponentPorts, Instance, TopologyIdentity,
     },
     topology::{ComponentHandle, Connection, InterfacePorts, PortField},
     Describe, Reactor, Resource, TopologyBuilder,
@@ -27,6 +27,8 @@ pub use boundary::*;
 #[cfg(feature = "replay")]
 pub use replay::ReplaySource;
 
+#[cfg(feature = "replay")]
+use boomerang_replay::PlaybackPlan;
 #[cfg(feature = "replay")]
 use replay::Adapter;
 /// Ordinary declarations need no replacement adapter.
@@ -63,13 +65,19 @@ where
     Config<I>: 'static,
 {
     Box::new(move |app, path| {
-        app.install_live::<I>(path, config, true)?;
+        crate::topology::install::<I>(app, path, config, crate::topology::Identity::Interface)?;
         Ok(())
     })
 }
 
 /// Typed root declarations and logical connections.
-pub struct DeferredBuilder {
+pub struct ApplicationBuilder<Mode = Reusable> {
+    /// Storage for the selected authoring mode.
+    pub(crate) mode: Mode,
+}
+
+/// Repeatable declarations. Each deployment selects implementations before expansion.
+pub struct Reusable {
     /// Name of the expanded application.
     name: String,
     /// Validate declarations and retain unexpanded installations.
@@ -79,25 +87,26 @@ pub struct DeferredBuilder {
     streams: boomerang_replay::Streams,
 }
 
-impl TopologyBuilder {
-    /// Start a reusable hosted application without configuring any reactors.
-    pub fn deferred(name: &str) -> Result<DeferredBuilder> {
-        Ok(DeferredBuilder {
-            name: name.into(),
-            draft: deferred::Draft::new(name)?,
-            #[cfg(feature = "replay")]
-            streams: Default::default(),
+impl ApplicationBuilder {
+    /// Declare a reusable topology without configuring any reactors.
+    pub fn new(name: &str) -> Result<Self> {
+        Ok(Self {
+            mode: Reusable {
+                name: name.into(),
+                draft: deferred::Draft::new(name)?,
+                #[cfg(feature = "replay")]
+                streams: Default::default(),
+            },
         })
     }
-}
 
-impl DeferredBuilder {
     /// Require a named, statically shaped interface without selecting a default.
     pub fn contract<P: Resource + InterfacePorts + PortField + 'static>(
         &mut self,
         path: &str,
     ) -> Result<Instance<P::Ports>> {
         let instance = self
+            .mode
             .draft
             .declare(path, contract::<P>(None)?, None, P::ports)?;
         #[cfg(feature = "persistence")]
@@ -115,10 +124,49 @@ impl DeferredBuilder {
         Interface<I>: InterfacePorts + PortField + 'static,
         Config<I>: Clone + 'static,
     {
-        let instance = self.draft.declare(
+        self.default_root::<I>(path, move || installation::<I>(config.clone()))
+    }
+
+    /// Configure an included root with the same factory on the build host and target.
+    pub fn component_with<I: Describe>(
+        &mut self,
+        path: &str,
+        factory: crate::topology::ConfigFactory<Config<I>>,
+    ) -> Result<ComponentHandle<I>>
+    where
+        Interface<I>: InterfacePorts + PortField + 'static,
+        Config<I>: 'static,
+    {
+        self.default_root::<I>(path, move || {
+            Box::new(move |app, path| {
+                let instance = crate::topology::install::<I>(
+                    app,
+                    path,
+                    (factory.make)(),
+                    crate::topology::Identity::Interface,
+                )?;
+                if let Some(binding) = app.mode.bindings.get_mut(instance.id()) {
+                    binding.config = crate::builder::authoring::RootConfig::Factory(factory.path);
+                }
+                Ok(())
+            })
+        })
+    }
+
+    /// Store the installer without evaluating a default that selection can replace.
+    fn default_root<I: Describe>(
+        &mut self,
+        path: &str,
+        make: impl Fn() -> Install + 'static,
+    ) -> Result<ComponentHandle<I>>
+    where
+        Interface<I>: InterfacePorts + PortField + 'static,
+        Config<I>: 'static,
+    {
+        let instance = self.mode.draft.declare(
             path,
             contract::<Interface<I>>(Some(TypeId::of::<I>()))?,
-            Some(Box::new(move || installation::<I>(config.clone()))),
+            Some(Box::new(make)),
             Interface::<I>::ports,
         )?;
         #[cfg(feature = "persistence")]
@@ -129,40 +177,43 @@ impl DeferredBuilder {
     /// Validate a batch of root connections together.
     pub fn connections(&mut self, items: impl IntoIterator<Item = Connection>) -> Result<()> {
         Ok(self
+            .mode
             .draft
             .connect(crate::topology::connections::expand(items)?)?)
     }
 
     /// Freeze the application for repeated deployment.
-    pub fn finish(self) -> Result<DeferredApplication> {
-        Ok(DeferredApplication {
-            name: self.name,
-            roots: self.draft.finish()?,
+    pub fn finish(self) -> Result<Application> {
+        Ok(Application {
+            name: self.mode.name,
+            roots: self.mode.draft.finish()?,
             #[cfg(feature = "replay")]
-            streams: self.streams,
+            streams: self.mode.streams,
         })
     }
 }
 
 /// A reusable application with typed handles and optional default implementations.
-pub struct DeferredApplication {
+pub struct Application {
     /// Name of each expanded topology.
     name: String,
     /// Compiler-owned root requirements and logical connections.
-    roots: deferred::Application<Install, Adapter>,
+    roots: deferred::ApplicationDeclaration<Install, Adapter>,
     /// Origin of the logical stream selectors.
     #[cfg(feature = "replay")]
     streams: boomerang_replay::Streams,
 }
 
-impl DeferredApplication {
+impl Application {
     /// Start with all roots and their default implementations.
     pub fn deployment(&self) -> Deployment<'_> {
         Deployment {
             application: self,
             selection: self.roots.select(),
             #[cfg(feature = "replay")]
-            recording: Default::default(),
+            capture: None,
+            #[cfg(feature = "replay")]
+            playback: PlaybackPlan::Off,
         }
     }
 }
@@ -170,12 +221,15 @@ impl DeferredApplication {
 /// A single-use selection of implementations and root instances.
 pub struct Deployment<'a> {
     /// Shared application declaration.
-    application: &'a DeferredApplication,
+    application: &'a Application,
     /// Per-run component bindings.
     selection: deferred::Selection<'a, Install, Adapter>,
-    /// Per-run capture and replay settings.
+    /// Output capture is independent of input substitution.
     #[cfg(feature = "replay")]
-    recording: replay::Selection<'a>,
+    capture: Option<crate::Capture>,
+    /// The chosen input and verification policy.
+    #[cfg(feature = "replay")]
+    playback: PlaybackPlan<'a, Box<validation::Setup<'a>>>,
 }
 
 impl Deployment<'_> {
@@ -205,36 +259,99 @@ impl Deployment<'_> {
         #[cfg(feature = "replay")]
         {
             anyhow::ensure!(
-                self.recording.validation.is_none(),
+                !matches!(self.playback, PlaybackPlan::Isolated(..)),
                 "replay already selected a boundary"
             );
-            self.recording.selected = true;
         }
         self.selection.include_only(roots)?;
         Ok(self)
     }
 
+    /// Resolve selected components into target metadata for placement and code generation.
+    /// This path never constructs live state or installs hosted playback providers.
+    pub fn resolve_with_bounds(
+        self,
+        bounds: crate::builder::DescriptorBounds,
+    ) -> Result<ResolvedTopology> {
+        #[cfg(feature = "replay")]
+        anyhow::ensure!(
+            self.capture.is_none() && matches!(self.playback, PlaybackPlan::Off),
+            "capture and playback require hosted compilation"
+        );
+        let app = self.application;
+        let mut builder = self.expand(
+            TopologyBuilder::with_bounds(&app.name, bounds)?,
+            |_, edge| anyhow::bail!("missing delivery for {}", edge.destination),
+        )?;
+        let roots = std::mem::take(&mut builder.mode.instances_by_path)
+            .into_values()
+            .filter(|instance| instance.id().path().segments().len() == 1)
+            .map(|instance| (instance.id().clone(), instance))
+            .collect();
+        Ok(ResolvedTopology {
+            owner: app.roots.identity(),
+            graph: builder.finish()?,
+            roots,
+        })
+    }
+
     /// Compile without an input replacement policy.
-    #[cfg(not(feature = "replay"))]
+    #[cfg(all(feature = "hosted", not(feature = "replay")))]
     pub fn compile(self) -> Result<crate::CompiledApplication> {
-        self.expand(|_, edge| anyhow::bail!("missing delivery for {}", edge.destination))?
-            .finish()?
-            .compile()
+        let builder = ApplicationBuilder::immediate(&self.application.name)?;
+        self.expand(builder, |_, edge| {
+            anyhow::bail!("missing delivery for {}", edge.destination)
+        })?
+        .finish()?
+        .compile()
     }
 
     /// Project the selected implementations through the regular hosted authoring path.
     fn expand(
         self,
+        mut builder: TopologyBuilder,
         replace: impl FnMut(&mut TopologyBuilder, deferred::Incoming<'_, Adapter>) -> Result<()>,
     ) -> Result<TopologyBuilder> {
-        let mut builder = TopologyBuilder::new(&self.application.name)?;
         let links = self.selection.expand(
             &mut builder,
             |app, install, path| install(app, path),
             TopologyBuilder::ports,
             replace,
         )?;
-        builder.topology.connect_batch(links)?;
+        builder.mode.topology.connect_batch(links)?;
         Ok(builder)
+    }
+}
+
+/// Target metadata and selected root handles for one placement.
+pub struct ResolvedTopology {
+    /// Issuer of the typed declaration handles.
+    owner: TopologyIdentity,
+    /// Expanded topology and target initializers.
+    graph: crate::ConfiguredTopology,
+    /// Graph-owned handles for included roots.
+    roots: std::collections::BTreeMap<ComponentInstanceId, Instance<ComponentPorts>>,
+}
+
+impl ResolvedTopology {
+    /// Borrow the expanded topology for placement.
+    pub fn topology(&self) -> &crate::builder::compiler::ApplicationTopology {
+        self.graph.topology()
+    }
+
+    /// Borrow the configured topology with target bindings.
+    pub fn graph(&self) -> &crate::ConfiguredTopology {
+        &self.graph
+    }
+    /// Consume the placement handles and transfer the graph to code generation.
+    pub fn into_graph(self) -> crate::ConfiguredTopology {
+        self.graph
+    }
+    /// Map a declaration handle to its selected instance in this graph.
+    pub fn instance<P>(&self, declared: &Instance<P>) -> Result<&Instance<ComponentPorts>> {
+        anyhow::ensure!(self.owner.owns(declared), "foreign application handle");
+        self.roots
+            .get(declared.id())
+            .ok_or_else(|| anyhow::anyhow!("excluded root {}", declared.id()))
     }
 }

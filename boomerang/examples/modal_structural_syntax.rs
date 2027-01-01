@@ -54,7 +54,7 @@ impl Example {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("modal_structural_syntax")?;
+    let mut app = ApplicationBuilder::immediate("modal_structural_syntax")?;
     app.component::<Example>("main", ())?;
     Runner::from_cli().dispatch(app.finish()?, |run| {
         println!("Application stopped with {:?}", run.terminal);

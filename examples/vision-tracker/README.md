@@ -164,7 +164,7 @@ Press `p` to toggle the simulated person. Press `d` to toggle the delay. Press `
 
 ## Reactor composition
 
-Start with [application.rs](src/application.rs). It declares five roles and connects their ports once.
+Start with [application.rs](src/application.rs). It uses `ApplicationBuilder::new` to connect five roles once.
 [interfaces.rs](src/interfaces.rs) defines the ports for each role. [messages.rs](src/messages.rs) defines the values they exchange.
 The [VisionTracker composite](src/components/vision.rs) connects [Controls](src/components/controls.rs), [Tracker](src/components/tracker.rs) and [Visualization](src/components/display.rs).
 Each child keeps its internal interface with its implementation.

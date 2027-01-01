@@ -51,8 +51,8 @@ impl Breaker {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("breaker")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("breaker")?;
     let node = app.component::<Breaker>("main", ())?;
     app.connections([
         connect(&node.ports.left_out, &node.ports.right_in),

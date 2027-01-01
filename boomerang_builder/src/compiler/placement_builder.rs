@@ -50,7 +50,7 @@ impl From<&EnclaveHandle> for Destination {
 
 /// A validated placement and its target overrides. The original graph stays reusable.
 #[derive(Debug)]
-pub struct DeploymentPlan {
+pub struct Placement {
     /// Token for Federate handles accepted by this plan.
     owner: Arc<()>,
     /// Application graph with resolved component placements.
@@ -60,7 +60,7 @@ pub struct DeploymentPlan {
     /// Selected compilation targets by Federate.
     targets: BTreeMap<FederateId, TargetTriple>,
 }
-impl DeploymentPlan {
+impl Placement {
     /// Inspect the resolved graph.
     pub fn topology(&self) -> &ApplicationTopology {
         &self.topology
@@ -108,7 +108,7 @@ impl DeploymentPlan {
 }
 
 /// Collect deployment choices without changing the graph.
-pub struct DeploymentBuilder<'a> {
+pub struct PlacementBuilder<'a> {
     /// Frozen graph whose instances need destinations.
     graph: &'a ApplicationTopology,
     /// Shared token for handles from this builder.
@@ -124,7 +124,7 @@ pub struct DeploymentBuilder<'a> {
     /// Requested compilation targets by Federate.
     targets: BTreeMap<FederateId, TargetTriple>,
 }
-impl<'a> DeploymentBuilder<'a> {
+impl<'a> PlacementBuilder<'a> {
     /// Start an independent placement.
     pub fn new(graph: &'a ApplicationTopology) -> Self {
         Self {
@@ -138,7 +138,7 @@ impl<'a> DeploymentBuilder<'a> {
         }
     }
     /// Place the complete graph in one local host Enclave.
-    pub fn local(graph: &'a ApplicationTopology) -> Result<DeploymentPlan, ResolveError> {
+    pub fn local(graph: &'a ApplicationTopology) -> Result<Placement, ResolveError> {
         let mut builder = Self::new(graph);
         let host = builder.federate("host")?;
         builder.default_destination(&host)?;
@@ -270,7 +270,7 @@ impl<'a> DeploymentBuilder<'a> {
         Ok(())
     }
     /// Resolve containment and classify network boundaries after membership is complete.
-    pub fn finish(self) -> Result<DeploymentPlan, ResolveError> {
+    pub fn finish(self) -> Result<Placement, ResolveError> {
         if self.graph.enclaves().next().is_some() {
             return Err(ResolveError::InvalidSelection(
                 "graph already contains explicit placement".into(),
@@ -328,7 +328,7 @@ impl<'a> DeploymentBuilder<'a> {
         }
         let topology = self.graph.placed(&instances)?;
         let placement = topology.place_enclaves(None, owners)?;
-        Ok(DeploymentPlan {
+        Ok(Placement {
             owner: self.owner,
             topology,
             placement,

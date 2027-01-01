@@ -9,7 +9,7 @@ use boomerang_runtime::{
     error::ExecutionError,
     execution::{
         application::{
-            Application, ApplicationInstance, ApplicationResources, InitializationContext,
+            ApplicationInstance, ApplicationResources, InitializationContext, Steppable,
         },
         driver::{BatchEngine, Bindings, DriverStep, ExecutionPolicy},
         failure::{DeterministicSignal, WaitRegistration},

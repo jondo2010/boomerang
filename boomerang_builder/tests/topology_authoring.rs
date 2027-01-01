@@ -153,9 +153,9 @@ fn one_graph_supports_independent_placements() -> anyhow::Result<()> {
     let graph = app.finish()?;
     let mut other = TopologyDraft::new("pair")?;
     let foreign = other.instance("a", Definition)?;
-    let mut other_deployment = DeploymentBuilder::new(&graph);
+    let mut other_deployment = PlacementBuilder::new(&graph);
     let wrong = other_deployment.federate("host")?;
-    let mut plan = DeploymentBuilder::new(&graph);
+    let mut plan = PlacementBuilder::new(&graph);
     let host = plan.federate("host")?;
     assert!(plan.assign(&foreign, &host).is_err());
     assert!(plan.assign(&a, &wrong).is_err());
@@ -169,7 +169,7 @@ fn one_graph_supports_independent_placements() -> anyhow::Result<()> {
         (2, false, 1, 0),
         (0, true, 2, 1),
     ] {
-        let mut plan = DeploymentBuilder::new(&graph);
+        let mut plan = PlacementBuilder::new(&graph);
         let host = plan.federate("host")?;
         if explicit == 0 {
             plan.assign(&a, &host)?;
@@ -197,12 +197,12 @@ fn one_graph_supports_independent_placements() -> anyhow::Result<()> {
         assert!(placement.topology().ports().eq(graph.ports()));
         assert!(placement.topology().connections().eq(graph.connections()));
     }
-    let mut reverse = DeploymentBuilder::new(&graph);
+    let mut reverse = PlacementBuilder::new(&graph);
     let host = reverse.federate("host")?;
     reverse.assign(&b, &host)?;
     reverse.assign(&a, &host)?;
     let reverse = reverse.finish()?;
-    let implicit = DeploymentBuilder::local(&graph)?;
+    let implicit = PlacementBuilder::local(&graph)?;
     assert_eq!(implicit.topology(), reverse.topology());
     assert_eq!(implicit.assignments(), reverse.assignments());
     assert_eq!(graph.enclaves().count(), 0);

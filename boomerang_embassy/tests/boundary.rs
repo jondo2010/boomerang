@@ -14,7 +14,7 @@ use boomerang_embassy::{run, EmbassyClock, EmbassySignal};
 use boomerang_runtime::{
     error::ExecutionError,
     execution::{
-        application::Application,
+        application::Steppable,
         driver::DriverStep,
         failure::{FailureSignal, WaitRegistration},
         timing::Clock,
@@ -257,7 +257,7 @@ struct Script<'a> {
     registration: WaitRegistration,
     deadline: Option<ClockSample>,
 }
-impl Application for Script<'_> {
+impl Steppable for Script<'_> {
     type Clock = EmbassyClock;
     type Signal = EmbassySignal;
     fn step(&mut self) -> Result<DriverStep, ExecutionError> {

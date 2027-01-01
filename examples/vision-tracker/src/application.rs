@@ -14,15 +14,14 @@ use crate::{
 };
 use anyhow::Result;
 use boomerang::{
-    builder::compiler::Instance, prelude::*, topology::InterfacePorts, DeferredApplication,
-    Deployment, Stream,
+    builder::compiler::Instance, prelude::*, topology::InterfacePorts, Deployment, Stream,
 };
 
 /// Stable topology name for declarations and recording provenance.
 pub const TOPOLOGY: &str = "vision_tracker";
 
-pub fn declare() -> Result<Application> {
-    let mut app = TopologyBuilder::deferred(TOPOLOGY)?;
+pub fn declare() -> Result<VisionTrackerApp> {
+    let mut app = ApplicationBuilder::new(TOPOLOGY)?;
     let commands = app.contract::<CommandPorts>("commands")?;
     let camera = app.contract::<CameraPorts>("camera")?;
     let vision = app.contract::<VisionPorts>("vision")?;
@@ -44,7 +43,7 @@ pub fn declare() -> Result<Application> {
         command: app.record_delivery(&vision.ports.command)?,
         frame: app.record_delivery(&vision.ports.frame)?,
     };
-    Ok(Application {
+    Ok(VisionTrackerApp {
         topology: app.finish()?,
         commands,
         camera,
@@ -57,8 +56,8 @@ pub fn declare() -> Result<Application> {
 
 type Role<I> = Instance<<I as InterfacePorts>::Ports>;
 
-pub struct Application {
-    topology: DeferredApplication,
+pub struct VisionTrackerApp {
+    topology: boomerang::Application,
     pub commands: Role<CommandPorts>,
     pub camera: Role<CameraPorts>,
     pub vision: Role<VisionPorts>,
@@ -67,9 +66,9 @@ pub struct Application {
     pub streams: Streams,
 }
 
-impl Application {
+impl VisionTrackerApp {
     /// Borrow the declaration for import before selecting a deployment.
-    pub fn topology(&self) -> &DeferredApplication {
+    pub fn topology(&self) -> &boomerang::Application {
         &self.topology
     }
 

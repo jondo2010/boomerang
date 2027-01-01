@@ -48,7 +48,7 @@ The interface and resource projections MUST derive endpoint identities from the 
 The parent view exposes the instance's own interface.
 The child view MUST expose only the public interfaces of direct children, including children in nested resource groups.
 It MUST NOT expose descendant resources through a child's interface.
-Explicit application path lookup remains available through `TopologyBuilder::ports`.
+Explicit application path lookup remains available through `ApplicationBuilder::ports`.
 
 The [typed constructors](../boomerang/src/topology/connections.rs) MUST enforce identical payload types and the following role pairs before type erasure.
 
@@ -103,7 +103,7 @@ Live hosted preparation and metadata collection MUST use the same [installation 
 The [compiler draft](../boomerang_builder/src/compiler/authoring.rs) owns the transaction.
 
 1. `TopologyDraft::component_tree_with_links` stages all instance identities before it invokes the wiring callback.
-2. `TopologyBuilder::install_tree` supplies the callback that resolves each declaration against the staged tree in component order.
+2. `ApplicationBuilder::install_tree` supplies the callback that resolves each declaration against the staged tree in component order.
 3. `connections::expand` materializes pending links in declaration order. It propagates deferred shape and delay errors.
 4. `TopologyDraft::stage_links` checks builder ownership and declaration identity against the staged and committed instances.
 5. The draft assigns boundary ordinals per ordered endpoint pair. It stages ordinal updates with the corresponding edges.
@@ -114,7 +114,7 @@ The caller MUST be able to retry with the same instance name.
 Wiring errors MUST identify the affected instance.
 Width errors MUST report both widths and identify the failing row for nested mismatches.
 
-`TopologyBuilder::connections` MUST apply the same atomicity guarantee to one application batch.
+`ApplicationBuilder::connections` MUST apply the same atomicity guarantee to one application batch.
 A failed batch MUST preserve previously committed components and edges.
 Existing scalar connection and forwarding methods MUST retain their semantics.
 

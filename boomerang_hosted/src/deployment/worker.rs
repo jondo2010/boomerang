@@ -45,7 +45,7 @@ use crate::{ingress::inbox::Inbox, HostedSignal, InputSender, SharedGate};
 use boomerang_runtime::{
     error::{ExecutionError, SetupError},
     execution::{
-        application::{Application, ApplicationDefinition, DefinedInstance, DefinedResources},
+        application::{ApplicationDefinition, DefinedInstance, DefinedResources, Steppable},
         deployment::Participant,
         driver::{Bindings, CallbackAccess, CallbackResult, DriverStep, ExecutionPolicy},
         failure::{FailureSignal, WaitRegistration},

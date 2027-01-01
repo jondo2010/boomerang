@@ -30,7 +30,7 @@ This calculation describes a scheduled action. A connected port can trigger a do
 
 ## Choose a pacing policy
 
-The live runner uses native pacing by default.
+The runner for a runtime-compiled application uses native pacing by default.
 The host measures elapsed time from a monotonic origin for this execution.
 Changes to the system calendar clock do not change this elapsed time.
 
@@ -48,7 +48,7 @@ cargo run -p boomerang --example slowing_clock -- --fast-forward
 
 Both runs print `Next logical offset: 1500000000 ns`.
 Only the first run waits for the host clock to reach each release.
-The live runner rejects fast-forward for physical actions and [direct device effects](./output-outcomes.md).
+The runner for a runtime-compiled application rejects fast-forward for physical actions and [direct device effects](./output-outcomes.md).
 
 ## Calculate the next action tag
 

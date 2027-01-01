@@ -9,12 +9,11 @@ A platform adapter supplies clocks, waiting, and execution resources.
 
 ## Follow one connection
 
-The [deployment example](../examples/deployment/README.md) uses the same [reactors](../examples/deployment/src/components.rs)
-and [topology](../examples/deployment/topology.rs) in three placements.
+The [deployment example](../examples/deployment/README.md) uses the same [reactors and topology](../examples/deployment/src/components.rs) in three placements.
 The topology connects two typed handles.
 
 ```rust
-topology.connect(&source.ports.output, &sink.ports.input)?;
+topology.connections([connect(&source.ports.output, &sink.ports.input)])?;
 ```
 
 A timer releases `Source` every 250 ms, starting at zero. `Source` publishes the numbers 1 through 5.
@@ -22,8 +21,8 @@ The immediate connection preserves the logical tag. `Sink` receives 2 at offset 
 
 | Run from the workspace root | Placement | Delivery |
 | --- | --- | --- |
-| `cargo run -p boomerang --example deployment` | One live Enclave | A local port publication makes the consumer ready. |
-| `cargo run -p deployment --bin local` | Two Enclaves in one process | A local route transfers a lease on the value to the destination. |
+| `cargo run -p deployment --bin runtime` | One local Enclave | A local port publication makes the consumer ready. |
+| `cargo run -p deployment --bin generated` | Two Enclaves in one process | A local route transfers a lease on the value to the destination. |
 | `./examples/deployment/run-federated.sh` | Two Federates and a central runtime infrastructure (RTI) process | The sender encodes the value and destination tag for an ordered TCP connection. |
 
 Compare values and full logical tags when you change placement. Worker order and wall-clock arrival times can differ.
@@ -35,15 +34,15 @@ For applications with physical inputs, a comparison also requires equivalent inp
    The [macros](../boomerang_macros/src) derive metadata and adapters for the selected methods.
    The interface declares public ports. Resources describe private actions, timers, and children.
    The configuration supplies construction data. The initializer creates the state for one run.
-2. **Assemble the topology.** [`TopologyBuilder`](../boomerang/src/topology.rs) registers components and checks their connections.
-   `finish()` consumes the builder and returns a `ConfiguredGraph`. Configuration can describe children without constructing their runtime state.
-3. **Select placement.** Live execution uses one local Enclave. A [deployment build script](../examples/deployment/build.rs)
-   can use [`DeploymentBuilder`](../boomerang_builder/src/compiler/placement_builder.rs) to assign component handles to Enclaves and Federates.
+2. **Assemble the topology.** [`ApplicationBuilder`](../boomerang/src/topology.rs) registers components and checks their connections.
+   `finish()` consumes the builder and returns a `ConfiguredTopology`. Configuration can describe children without constructing their runtime state.
+3. **Select placement.** The runtime-compiled example uses one local Enclave. A [deployment build script](../examples/deployment/build.rs)
+   can use [`PlacementBuilder`](../boomerang_builder/src/compiler/placement_builder.rs) to assign component handles to Enclaves and Federates.
    The same reactor implementation can serve several placements.
 4. **Resolve and lower.** The [compiler](../boomerang_builder/src/compiler/mod.rs) resolves implementations and checks the selected topology.
    It computes reaction precedence, route dependencies, delays, and storage requirements before execution.
    Lowering produces immutable tables called *images*. A distributed build also projects coordination tables for its backend.
-5. **Bind the application.** Live execution binds the tables to native factories and callbacks.
+5. **Bind the application.** Runtime compilation binds the tables to native factories and callbacks.
    [Code generation](../boomerang_codegen/src/render/portable) emits Rust tables, concrete storage types, and target bindings.
    Each instance has separate state, even when several instances share the same implementation.
 
@@ -60,25 +59,36 @@ An `ObservationPoint` identifies a publication at an output or a delivery at an 
 The [camera example](../boomerang_replay/README.md#publication-and-delivery) shows how a 7 ms connection delay changes the delivery tag.
 Nested paths select ports during authoring. They use the same observation points as typed port handles.
 
-### Deferred deployment and logical replay
+### Application selection and hosted replay
 
-The [authoring facade](../boomerang/src/deferred/mod.rs) projects Rust interfaces into root contracts.
+The [authoring facade](../boomerang/src/deployment/mod.rs) projects Rust interfaces into root contracts.
 The [builder](../boomerang_builder/src/compiler/deferred.rs) checks selected implementations before it expands any root.
 It rebinds internal connections and identifies incoming edges at the selected boundary.
 An excluded root never supplies a factory to the execution image.
+
+The `builder` feature supports both immediate construction and reusable declarations.
+Immediate construction uses the reactor declaration as the contract.
+Selectable roots use their interface identity and version throughout the selected tree.
+Runtime compilation installs reactor factories. Explicit bounds always select target metadata, even in a hosted build.
+The [build script](../examples/deployment/build.rs) maps declaration handles into one resolved graph before placement.
+A handle from another resolution cannot authorize placement, even if its path matches.
+
+The [replay policy](../boomerang_replay/src/policy.rs) distinguishes input substitution, independent termination guards and isolated verification.
+Output capture remains independent. The [hosted monitor](../boomerang_hosted/src/monitor.rs) checks scheduler events against the reference.
+Generated resolution rejects capture and replay requests. It also rejects cut edges without providers.
 
 The [replay crate](../boomerang_replay/README.md) owns typed histories, playback, completion checks and comparison.
 It depends on runtime contracts. It has no dependency on the compiler, authoring facade or native adapter.
 The [hosted adapter](../boomerang_hosted/src/capture.rs) translates accepted scheduler events into recording operations.
 Only the active recorder keeps image indices. The sealed recording identifies streams by logical endpoint.
 
-The [input reactor](../boomerang/src/deferred/provider.rs) adapts one typed playback cursor to ordinary logical action scheduling.
+The [input reactor](../boomerang/src/deployment/provider.rs) adapts one typed playback cursor to ordinary logical action scheduling.
 Each input already carries its original delivery tag. The replacement connection adds no delay.
 The [vision tracker](../examples/vision-tracker/README.md#reactor-composition) uses the same application declaration for both executions.
 
 ### Persistent logical histories
 
-The facade's `mcap` feature connects deferred declarations to the hosted `boomerang_mcap` adapter.
+The facade's `mcap` feature connects application declarations to the hosted `boomerang_mcap` adapter.
 The adapter writes a sealed history one event at a time.
 The replay crate owns the [evidence format](../boomerang_replay/README.md#persistent-evidence).
 The codec crate supplies canonical payload bytes and structural schema identities.
@@ -95,7 +105,7 @@ A reactor initializer can request a sender for a local physical action.
 The [builder](../boomerang_builder/src/compiler/authoring/import.rs) checks each payload type and records the action slots in initializer parameter order.
 The [compiler](../boomerang_builder/src/compiler/lower/enclave.rs) resolves those slots to action indices for each instance in its Enclave.
 
-The live adapter connects each sender to the execution owner's [inbox](../boomerang_hosted/src/ingress/local.rs).
+The hosted adapter connects each sender to the execution owner's [inbox](../boomerang_hosted/src/ingress/local.rs).
 The [code generator](../boomerang_codegen/src/render/portable/mod.rs) requires a platform function for each requested action.
 The generated factory binds the compiled action index to that function.
 The [sender](../boomerang/src/sender.rs) stores the validated execution epoch and a function pointer without heap allocation.
@@ -121,23 +131,25 @@ None of these checks authenticates a peer.
 
 ## Who drives execution?
 
+See [application build, deployment, and execution](../book/src/application-lifecycle.md) for the four independent properties of a run.
+
 The following choices determine who constructs the bindings and who advances the scheduler.
 Placement is a separate decision. A generated deployment can contain several independently driven Enclaves.
 
 | Path | Setup | Execution owner |
 | --- | --- | --- |
-| [Live hosted](../boomerang/examples/deployment.rs) | `ConfiguredGraph::compile(self)` consumes the graph in the application process. | `CompiledApplication::run` drives the native scheduler and returns a `Run` with final reactor states. |
-| [Caller-driven generated](../boomerang_codegen/tests/fixtures/runtime/tests/public_application.rs) | The build emits a definition. The caller supplies the profile, clock, signal, and state factories to `Application::with_platform`. | The caller or platform adapter calls `step()` and handles waits. |
+| [Runtime-compiled](../examples/deployment/src/bin/runtime.rs) | `app.deployment().compile()` compiles the selected application at startup. | `CompiledApplication::run` drives the native scheduler and returns a `Run` with final reactor states. |
+| [Caller-driven generated](../boomerang_codegen/tests/fixtures/runtime/tests/public_application.rs) | The build emits a definition. The caller supplies the profile, clock, signal, and state factories to `GeneratedApplication::with_platform`. | The caller or platform adapter calls `step()` and handles waits. |
 | [Closed generated](../tests/authoring/generated/src/main.rs) | The [build script](../tests/authoring/generated/build.rs) emits a self-contained local schedule with fixed storage. | `generated::run(generated::config())` drives logical execution to termination. |
 
-A [live compiled application](../boomerang/src/hosted/application.rs) pairs a reusable schedule with the configuration for its first run.
+A [runtime-compiled application](../boomerang/src/hosted/application.rs) pairs a reusable schedule with the configuration for its first run.
 `into_parts()` separates them. Supply a fresh configuration for each subsequent run.
 The schedule checks the topology, implementation selections, and concrete types before initialization.
 
 The [application layer](../boomerang_runtime/src/execution/application/mod.rs) shares startup and execution across all three paths.
 
 - `ApplicationDefinition` selects the static image, storage, admission gate, and binding types for generated applications.
-  The [live adapter](../boomerang_hosted/src/local.rs) supplies these resources directly from the borrowed schedule and native storage.
+  The [hosted adapter](../boomerang_hosted/src/local.rs) supplies these resources directly from the borrowed schedule and native storage.
 - `ApplicationResources` prepares the machine and gate before state initialization.
   Setup checks the schedule, binding kinds, execution profile, and storage. A failed preflight prevents reactor initialization.
 - `ApplicationInstance` retains the machine, bindings, execution policy, and platform services between turns.
@@ -147,7 +159,7 @@ The [application layer](../boomerang_runtime/src/execution/application/mod.rs) s
 ## How a deployment dispatches a reaction
 
 In the [deployment example](../examples/deployment/src/components.rs), the scheduler selects `Sink::receive` when the input arrives.
-The live application looks up the method on the selected reactor instance.
+The runtime-compiled application looks up the method on the selected reactor instance.
 Both generated placements call the same generated adapter for `receive`.
 Moving the producer to another Federate changes how the input arrives. The receiving Enclave still dispatches the reaction locally.
 
@@ -156,7 +168,7 @@ The binding selects the instance and callback. The way the application binds its
 
 | Binding | How the binding selects the callback | How the callback receives inputs |
 | --- | --- | --- |
-| [Live hosted](../boomerang/src/hosted/execution.rs) | Setup binds each reaction to an instance and a `MethodIndex`. The worker calls `ReactorImplementation::invoke`. | Each worker lane reuses storage for a borrowed `Frame`. |
+| [Runtime-compiled](../boomerang/src/hosted/execution.rs) | Setup binds each reaction to an instance and a `MethodIndex`. The worker calls `ReactorImplementation::invoke`. | Each worker lane reuses storage for a borrowed `Frame`. |
 | [Closed generated, authored target](../boomerang_codegen/src/render/portable/runner.rs) | `authored_schedule` emits a direct call to the method adapter for each reaction. | The portable dispatcher builds a `Frame` in fixed stack arrays. |
 | [Closed generated, explicit target](../tests/authoring/generated/tests/modal.rs) | `local_runner` and `local_runner_with_payloads` resolve names during target verification. Dispatch passes the stored `MethodIndex` to `ReactorImplementation::invoke`. | The same portable dispatcher supplies the frame to generated or handwritten implementations. |
 | [Generated deployment, authored target](../boomerang_codegen/src/render/portable/bindings/callbacks/authored.rs) | Generated code selects the method adapter directly. | `routed_invoke` wraps borrowed inputs in a `Frame` and forwards commands to the generated writer. |
@@ -174,13 +186,13 @@ For example, `Sink::receive` takes the value, tag, and stop capability in that o
 The [reaction macro](../boomerang_macros/src/authoring/methods.rs) generates typed constants for these positions.
 The adapter checks the argument count, roles, and explicit paths before it borrows values.
 
-Live and closed generated execution share [frame preparation and command routing](../boomerang/src/binding.rs).
+Runtime-compiled and generated applications share [frame preparation and command routing](../boomerang/src/binding.rs).
 The binding reads the scheduler's input tables and borrows payloads from the pool for one invocation.
 A bank occupies one argument slot. Absent members retain their positions.
 Output and action commands use the argument index and, for a bank, the member index to select a compiled destination.
 `Frame::finish` preserves the first command failure and any direct effect that the callback reported.
 
-Live setup reserves space for the largest frame on each lane and separate storage for parallel batches.
+Setup for runtime compilation reserves space for the largest frame on each lane and separate storage for parallel batches.
 Payload boxing, command buffer growth, and application code can still allocate.
 The [manual plan API](../boomerang/src/plan.rs) accepts named inputs and builds temporary tables for each call.
 Deployed schedulers bypass that API.
@@ -280,8 +292,8 @@ The runtime separates three decisions at each exchange.
 | Which work can run? | The scheduler checks dependencies, input admission and applicable coordination grants. The driver checks physical release before callback entry. |
 | Which outputs are complete? | [`Machine::completion`](../boomerang_runtime/src/sched/machine/mod.rs) checks computational finality and unresolved effects for a reactor or Enclave. |
 
-A caller-driven generated application accepts a platform clock and wake signal through `Application::with_platform`.
-Each [`Application::step()`](../boomerang_runtime/src/execution/application/mod.rs) advances one bounded turn.
+A caller-driven generated application accepts a platform clock and wake signal through `GeneratedApplication::with_platform`.
+Each [`Steppable::step()`](../boomerang_runtime/src/execution/application/mod.rs) advances one bounded turn.
 A pending result tells the caller what to wait for. A clock advance can wake the driver without granting execution authority.
 
 For example, suppose a simulator advances from 10 ms to 20 ms.
@@ -290,7 +302,7 @@ To read the output through 20 ms, the simulator needs evidence for [`ProgressBou
 A proof through the tag `(20 ms, 0)` leaves later microsteps at 20 ms unresolved.
 Reading the clock or observing a pending turn cannot establish completion.
 
-The live hosted runner and `DeploymentRunner` use `NativeClock` by default.
+The runner for runtime-compiled applications and `DeploymentRunner` use `NativeClock` by default.
 `DeploymentRunner::add_prepared_deployment` binds the clock source to the epoch from the prepared execution profile.
 `NativeClock::new()` captures a monotonic origin. A standalone application binds it explicitly with `.bind(epoch)`.
 With `manual-clock`, `ManualClock::new(domain)` returns a single-use registration source and a host controller.
@@ -338,7 +350,7 @@ Neither result guarantees rollback of external commitments.
 The default [portable runtime](../boomerang_runtime/README.md) uses `no_std` and requires no allocator.
 Generated storage has fixed capacities. Count simultaneously retained payloads, queued events, and commands per invocation when you size it.
 A full event queue can fail execution even when the payload pool has free space.
-Live execution can grow host storage subject to configured limits. Use `RunOptions::storage` to set ceilings.
+Runtime-compiled applications can grow host storage subject to configured limits. Use `RunOptions::storage` to set ceilings.
 The [Pico example](../examples/pico/README.md) shows the [Embassy adapter](../boomerang_embassy/src/lib.rs) and linked memory checks.
 
 [Diagnostics](../boomerang_util/README.md) expose two different views of execution.

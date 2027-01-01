@@ -121,8 +121,8 @@ impl Lifecycle {
     }
 }
 
-fn build(timeout: bool) -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("lifecycle")?;
+fn build(timeout: bool) -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("lifecycle")?;
     app.component::<Lifecycle>("main", timeout)?;
     app.finish()
 }

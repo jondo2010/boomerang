@@ -9,7 +9,7 @@
 
 Use `boomerang::prelude::*` to declare reactors and connect components.
 The same Rust module works in a hosted application and a Cargo build script.
-The facade supplies `TopologyBuilder` and the typed handles for each component.
+The facade supplies `ApplicationBuilder` and the typed handles for each component.
 
 `boomerang_builder` resolves those declarations on the host.
 The `authoring` module checks resource bindings and records the selected implementations.

@@ -235,6 +235,10 @@ impl Disk {
 }
 
 impl<C> DeliverySource for StreamingRecording<C> {
+    fn is_indexed(&self) -> bool {
+        true
+    }
+
     fn check(&self) -> Result<()> {
         Ok(())
     }

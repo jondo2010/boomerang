@@ -1,6 +1,6 @@
 //! Scheduler operations for one Enclave under deployment control.
 
-use super::Application;
+use super::Steppable;
 use crate::{
     error::ExecutionError,
     execution::driver::DriverStep,
@@ -15,7 +15,7 @@ use boomerang_runtime_types::image::EnclaveId;
 /// Call [`Self::delegate_lifecycle`] before the first turn.
 /// Coordinators with staged input use [`IngressEnclave::step_with_ingress`] through shutdown.
 /// Only [`DriverStep::Terminal`] confirms that local execution ended.
-pub trait Enclave: Application {
+pub trait Enclave: Steppable {
     /// Return the stable Enclave identity for deployment membership checks.
     fn enclave(&self) -> EnclaveId<'static>;
     /// Return the execution epoch of the prepared resources.

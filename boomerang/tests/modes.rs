@@ -115,7 +115,7 @@ mod dependencies {
     #[test]
     fn modal_cycle_breaker_allows_child_reactors_in_mutually_exclusive_modes() -> anyhow::Result<()>
     {
-        let mut app = TopologyBuilder::new("child_breaker")?;
+        let mut app = ApplicationBuilder::immediate("child_breaker")?;
         app.component::<Parent>("main", ())?;
         for (a, b) in [("main/left", "main/right"), ("main/right", "main/left")] {
             let from = app.ports(a)?.output::<()>("output")?;
@@ -235,7 +235,7 @@ mod reset {
     }
     #[test]
     fn empty_reset_transition_keeps_automatic_shutdown_at_first_microstep() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("empty_reset")?;
+        let mut app = ApplicationBuilder::immediate("empty_reset")?;
         app.component::<Empty>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         assert!(run.state::<Empty>("main").unwrap().0);

@@ -97,7 +97,7 @@ impl Sink {
 }
 
 #[builder_only]
-pub fn assemble(app: &mut TopologyBuilder) -> anyhow::Result<()> {
+pub fn assemble(app: &mut ApplicationBuilder<Immediate>) -> anyhow::Result<()> {
     for (name, value) in [("a", 10), ("b", 20)] {
         let source = app.component::<Source>(&format!("source_{name}"), value)?;
         let relay = app.component::<Relay>(name, ())?;

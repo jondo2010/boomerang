@@ -71,8 +71,8 @@ impl MixedReactions {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("mixed_reactions")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("mixed_reactions")?;
     app.component::<MixedReactions>("main", ())?;
     app.finish()
 }

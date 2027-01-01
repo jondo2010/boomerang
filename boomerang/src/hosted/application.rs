@@ -8,7 +8,7 @@ use super::{Export, Initialize, Run, StorageLimits};
 use crate::builder::{DescriptorBound::Known, DescriptorBounds};
 use crate::topology::{ComponentHandle, InterfacePorts};
 use crate::{builder::compiler::*, Reactor};
-use crate::{ConfiguredGraph, PhysicalSender};
+use crate::{ConfiguredTopology, PhysicalSender};
 use anyhow::{ensure, Context, Result};
 pub use boomerang_runtime::execution::setup::Pacing;
 use boomerang_runtime::sched::machine::Terminal;
@@ -64,7 +64,7 @@ struct Prepared {
 /// Sender ordinals reserved until the complete component tree passes validation.
 struct PendingInputs<'a> {
     /// Use interface identities consistently throughout a deferred component tree.
-    deferred: bool,
+    identity: crate::topology::Identity,
     /// Previously installed endpoints and the run inbox.
     installed: &'a super::Inputs<super::HostedValue>,
     /// New endpoints in producer order.
@@ -115,9 +115,6 @@ type InitResult<T> = Result<T, crate::Error>;
 /// Bind live capabilities before deferring the constructor until execution.
 #[doc(hidden)]
 pub trait HostedInitialize: crate::ReactorImplementation {
-    /// Reject logical pacing before any initializer starts an external producer.
-    const REQUIRES_CLOCK: bool = false;
-
     /// Validate additional requirements from handwritten implementations.
     fn check(_: &str, _: &<Self::Declaration as Reactor>::Config) -> Result<()> {
         Ok(())
@@ -170,11 +167,7 @@ where
     .map_err(anyhow::Error::msg)
     .with_context(|| format!("cannot bind initializer at {path}"))?;
     let (component, export) = Export::from_plan::<I>(
-        if inputs.deferred {
-            crate::deferred::identity::<<I::Declaration as Reactor>::Interface>()
-        } else {
-            (I::declaration_name(), 1)
-        },
+        inputs.identity.contract::<I>(),
         name,
         config,
         bounds,
@@ -248,13 +241,16 @@ impl crate::TopologyBuilder {
     /// A worker can request graceful shutdown without a physical input.
     /// Drop all handles to permit automatic idle termination.
     pub fn stop_handle(&mut self) -> boomerang_hosted::StopHandle {
-        self.live.inputs.inbox.stop_handle()
+        self.mode.live.inputs.inbox.stop_handle()
     }
 
     /// Check whether a concrete implementation already has a factory name.
     #[cfg(feature = "replay")]
     pub(crate) fn is_registered<I: 'static>(&self) -> bool {
-        self.live.registrations.contains_key(&TypeId::of::<I>())
+        self.mode
+            .live
+            .registrations
+            .contains_key(&TypeId::of::<I>())
     }
 
     /// Register a child implementation once, independent of instance paths and configuration.
@@ -265,11 +261,17 @@ impl crate::TopologyBuilder {
         ImplementationId::new(name)?;
         let key = TypeId::of::<I>();
         ensure!(
-            !self.live.registrations.contains_key(&key)
-                && !self.live.registrations.values().any(|r| r.name == name),
+            !self.mode.live.registrations.contains_key(&key)
+                && !self
+                    .mode
+                    .live
+                    .registrations
+                    .values()
+                    .any(|r| r.name == name),
             "duplicate registration for {name}"
         );
-        self.live
+        self.mode
+            .live
             .registrations
             .insert(key, Registration::of::<I>(name));
         Ok(())
@@ -280,13 +282,14 @@ impl crate::TopologyBuilder {
         &mut self,
         path: &str,
         config: <I::Declaration as Reactor>::Config,
-        deferred: bool,
+        identity: crate::topology::Identity,
     ) -> Result<ComponentHandle<I>>
     where
         <I::Declaration as Reactor>::Config: 'static,
         <I::Declaration as Reactor>::Interface: InterfacePorts,
     {
         let registration = self
+            .mode
             .live
             .registrations
             .get(&TypeId::of::<I>())
@@ -294,8 +297,8 @@ impl crate::TopologyBuilder {
             .or_else(I::registration)
             .with_context(|| format!("no live initializer registered for {path}"))?;
         let mut inputs = PendingInputs {
-            deferred,
-            installed: &self.live.inputs,
+            identity,
+            installed: &self.mode.live.inputs,
             paths: Vec::new(),
         };
         let prepared = (registration.prepare)(
@@ -310,6 +313,7 @@ impl crate::TopologyBuilder {
         self.expand(&mut inputs, path, prepared, &mut Vec::new(), &mut pending)?;
         let mut identities = BTreeMap::new();
         for export in self
+            .mode
             .live
             .exports
             .values()
@@ -330,12 +334,16 @@ impl crate::TopologyBuilder {
                 .iter()
                 .map(|(path, p)| (path.as_str(), &p.component, p.wire)),
         )?;
-        self.live.inputs.paths.extend(paths);
-        self.live.exports.extend(
-            pending
-                .into_iter()
-                .map(|(path, p)| (self.instances_by_path[&path].id().to_string(), p.export)),
-        );
+        self.mode.live.inputs.paths.extend(paths);
+        self.mode
+            .live
+            .exports
+            .extend(pending.into_iter().map(|(path, p)| {
+                (
+                    self.mode.instances_by_path[&path].id().to_string(),
+                    p.export,
+                )
+            }));
         Ok(selected)
     }
 
@@ -354,7 +362,7 @@ impl crate::TopologyBuilder {
             "recursive child reactor at {path}"
         );
         ensure!(
-            !self.live.exports.contains_key(path),
+            !self.mode.live.exports.contains_key(path),
             "duplicate instance {path}"
         );
         ancestors.push(export.implementation);
@@ -369,12 +377,14 @@ impl crate::TopologyBuilder {
                 .remove(&child.path)
                 .with_context(|| format!("missing configuration at {child_path}"))?;
             let selected = self
+                .mode
                 .live
                 .registrations
                 .get(&child.implementation)
                 .or_else(|| {
                     default.as_ref().filter(|candidate| {
                         !self
+                            .mode
                             .live
                             .registrations
                             .values()
@@ -401,7 +411,7 @@ impl crate::TopologyBuilder {
     }
 }
 
-impl ConfiguredGraph {
+impl ConfiguredTopology {
     /// Attach a fresh scheduler source from the hosted telemetry exporter.
     pub fn observe(&mut self, handle: boomerang_runtime_types::observation::ObservationHandle) {
         self.inputs.observer = Some(handle);
@@ -500,7 +510,7 @@ impl ConfiguredGraph {
     pub(crate) fn compile_observed(
         self,
         #[cfg(feature = "replay")] recording: Option<boomerang_replay::Resolved>,
-        #[cfg(feature = "replay")] mut validation: Option<crate::deferred::validation::Setup<'_>>,
+        #[cfg(feature = "replay")] mut validation: Option<crate::deployment::validation::Setup<'_>>,
     ) -> Result<CompiledApplication> {
         let types = self.implementation_types()?;
         let target = TargetTriple::new(format!(
@@ -564,7 +574,7 @@ impl ConfiguredGraph {
         #[cfg(feature = "replay")]
         let inputs = {
             let mut inputs = inputs;
-            if inputs.replay == super::Playback::Guarded || validation.is_some() {
+            if inputs.replay.requires_logical() {
                 let (image, local) = program.parts();
                 boomerang_replay::validate_schedule(
                     image.actions().as_slice(),

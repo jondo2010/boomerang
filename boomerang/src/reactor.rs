@@ -131,6 +131,9 @@ pub trait Describe: Sized + 'static {
     /// Local physical action paths and payload identities in parameter order.
     #[doc(hidden)]
     const SENDERS: &'static [(&'static str, TypeId)] = &[];
+    /// The initializer needs a native execution clock supplied by the hosted runner.
+    #[doc(hidden)]
+    const REQUIRES_CLOCK: bool = false;
     /// Source module and facade path for target construction when the implementation supplies an initializer.
     #[doc(hidden)]
     fn initializer_source() -> Option<(&'static str, &'static str)> {

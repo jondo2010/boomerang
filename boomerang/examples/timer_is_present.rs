@@ -48,8 +48,8 @@ impl Main {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("timer_is_present")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("timer_is_present")?;
     app.component::<Main>("main", ())?;
     app.finish()
 }

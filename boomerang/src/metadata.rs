@@ -34,6 +34,8 @@ struct Collection {
     ancestors: Vec<TypeId>,
     /// Storage limits for each resolved descriptor.
     bounds: DescriptorBounds,
+    /// Contract policy for every selected child.
+    identity: crate::topology::Identity,
 }
 
 /// Type-erased traversal stays on the build host.
@@ -65,6 +67,10 @@ impl Collection {
         <I::Declaration as Reactor>::Config: 'static,
     {
         ensure!(
+            !I::REQUIRES_CLOCK,
+            "cannot generate initializer for {path} with #[clock]. Use hosted native execution or select an implementation without #[clock]"
+        );
+        ensure!(
             !self.ancestors.contains(&TypeId::of::<I>()),
             "recursive child at {path}"
         );
@@ -85,14 +91,15 @@ impl Collection {
         }
         self.ancestors.push(TypeId::of::<I>());
         let (plan, children) = plan::configured_plan::<I>(path, config)?;
+        let (contract, version) = self.identity.contract::<I>();
         let component = crate::builder::authoring::project(
             &plan,
-            I::declaration_name(),
+            contract,
             I::implementation_name(),
             schema_for::<I::Declaration>,
         )
         .map_err(anyhow::Error::msg)?
-        .resolve_with_senders(self.bounds, I::SENDERS)?;
+        .resolve_version(version, self.bounds, I::SENDERS)?;
         ensure!(
             self.tree
                 .insert(
@@ -122,6 +129,7 @@ pub(crate) fn install_metadata<I: Describe>(
     name: &str,
     config: &<I::Declaration as Reactor>::Config,
     bounds: DescriptorBounds,
+    identity: crate::topology::Identity,
 ) -> Result<crate::topology::ComponentHandle<I>>
 where
     <I::Declaration as Reactor>::Interface: InterfacePorts,
@@ -131,6 +139,7 @@ where
         tree: Tree::new(),
         bindings: BTreeMap::new(),
         ancestors: Vec::new(),
+        identity,
         bounds,
     };
     collection.collect::<I>(name, config)?;
@@ -141,7 +150,7 @@ where
             .iter()
             .map(|(path, (c, wire))| (path.as_str(), c, *wire)),
     )?;
-    builder.bindings.extend(collection.bindings);
+    builder.mode.bindings.extend(collection.bindings);
     Ok(selected)
 }
 

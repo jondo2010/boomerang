@@ -174,7 +174,7 @@ fn bench(c: &mut Criterion) {
         group.bench_with_input(id, &case, |b, case| {
             b.iter_batched(
                 || {
-                    let mut app = TopologyBuilder::new("port-bank").unwrap();
+                    let mut app = ApplicationBuilder::immediate("port-bank").unwrap();
                     let bank = app.component::<BenchState>("main", *case).unwrap();
                     for (i, output) in bank.ports.outputs.iter().enumerate() {
                         match case.topology {

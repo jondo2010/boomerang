@@ -125,6 +125,7 @@ pub fn derive_reactor(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 /// Additional parameters use `#[sender(action)]` for physical action senders.
 /// Hosted native initializers can request `#[clock] clock: ExecutionClock`.
 /// Its elapsed time starts at the scheduler's logical zero.
+/// Generated deployments reject clock initializers during metadata collection.
 /// With unit configuration, the state can use `Default` without a constructor.
 /// For a manual `Initialize` implementation, put `#[init(manual)]` below `#[reactions]` on the impl.
 /// Use `#[reactions(Declaration)]` for a separate state implementation.

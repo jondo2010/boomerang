@@ -4,6 +4,8 @@ use boomerang_codec::{decode, encode, schema, Schema};
 use facet::Facet;
 use std::time::Duration;
 
+mod gaps;
+pub use gaps::{EvidenceGap, EvidenceGaps};
 mod dependencies;
 pub use dependencies::DependencyEvidence;
 
@@ -270,13 +272,28 @@ impl Progress {
     /// Check order before committing the envelope.
     fn accept(&mut self, e: Event<'_>) -> Result<()> {
         ensure!(
-            self.last.is_none_or(|t| t <= e.tag) && self.ordinal(e.tag) == e.ordinal,
+            self.last.is_none_or(|t| t <= e.tag),
             "corrupt occurrence order at {}",
             e.point
         );
         ensure!(
             !matches!(e.point, ObservationPoint::Delivery(_)) || e.ordinal == 0,
             "corrupt duplicate delivery at {}",
+            e.point
+        );
+        let expected = self.ordinal(e.tag);
+        if e.ordinal > expected {
+            return Err(EvidenceGaps(vec![EvidenceGap {
+                point: e.point.clone(),
+                tag: Some(e.tag),
+                expected,
+                observed: e.ordinal,
+            }])
+            .into());
+        }
+        ensure!(
+            e.ordinal == expected,
+            "corrupt occurrence order at {}",
             e.point
         );
         let length = u64::try_from(e.payload.len())?
@@ -545,12 +562,29 @@ impl Validation {
             !self.failed && summaries.len() == self.index.len(),
             "incomplete recording summaries"
         );
+        let mut gaps = Vec::new();
         for ((point, &i), summary) in self.index.iter().zip(summaries) {
+            let actual = self.progress[i].summary(point, boundary)?;
             ensure!(
-                *summary == self.progress[i].summary(point, boundary)?,
-                "corrupt count, horizon or digest at {point}"
+                summary.horizon == actual.horizon,
+                "corrupt horizon at {point}"
             );
+            if summary.count > actual.count {
+                gaps.push(EvidenceGap {
+                    point: point.clone(),
+                    tag: None,
+                    expected: summary.count,
+                    observed: actual.count,
+                });
+            } else {
+                ensure!(
+                    summary.count == actual.count,
+                    "unexpected extra occurrences at {point}"
+                );
+                ensure!(summary.digest == actual.digest, "corrupt digest at {point}");
+            }
         }
+        ensure!(gaps.is_empty(), EvidenceGaps(gaps));
         Ok(())
     }
 
@@ -724,3 +758,6 @@ impl<C: Facet<'static>> Import<C> {
 
 mod encoded;
 pub use encoded::{ComparisonOutcome, ComparisonSummary, Difference, Encoded, Scan};
+
+mod inspection;
+pub use inspection::{Inspect, Inspection, InspectionEnd, OccurrenceInfo, StreamInfo};

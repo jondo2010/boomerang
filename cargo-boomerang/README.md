@@ -4,7 +4,7 @@ Build application packages with ordinary Cargo commands.
 Use `cargo boomerang resources` for linked resource inspection.
 Enable the `monitor` feature for `cargo boomerang monitor`.
 
-## Compare recordings
+## Replay tools
 
 Install the plugin from the repository root.
 
@@ -12,18 +12,56 @@ Install the plugin from the repository root.
 cargo install --path cargo-boomerang
 ```
 
-The default installation includes `compare`.
-Add `--no-default-features` to omit comparison and its MCAP dependency.
+The default `compare` Cargo feature enables both replay commands.
+Add `--no-default-features` to omit the replay commands and their MCAP dependency.
 Add `--features monitor` to either installation for live telemetry.
 
-Run the comparison from any directory.
+Run either command from any directory without a Cargo project or application code.
+
+## Inspect recordings
 
 ```sh
-cargo boomerang compare reference.mcap candidate.mcap
+cargo boomerang replay inspect reference.mcap
+cargo boomerang replay inspect reference.mcap --verbose
+cargo boomerang replay inspect reference.mcap --stream vision/reply --json
+```
+
+Inspection validates the complete recording before it prints a report.
+The report lists file size, provenance, parent digest when present, override status and dependency availability.
+Executions report termination. Authored scenarios report an exclusive horizon.
+Each stream lists its role, canonical port path, count and first and last tags.
+The suffix in `3.7s+1` identifies microstep 1.
+A silent stream has zero occurrences and no tag range.
+Silence alone does not indicate missing data. Inspection never infers loss from elapsed time or MCAP navigation sequence numbers.
+
+A forward jump in publication ordinals stops validation at the first gap.
+The diagnostic identifies the stream, full tag, expected ordinal and observed ordinal.
+If validation reaches completion, inspection checks each stream count against its recorded summary.
+A count deficit identifies missing occurrences without assigning them a time.
+Missing completion or a corrupt digest prevents verification without proving a specific gap.
+
+- Use `--verbose` for contracts, schema identifiers, BLAKE3 digests and recorded dependency relationships.
+- Use `--stream` with an exact path from the report. File totals still include all streams.
+  The sequence starts at zero per stream. The ordinal starts at zero for each full tag.
+  Payload sizes exclude the recording envelope.
+- Combine `--json` with either option. Tags contain seconds, nanoseconds and microstep.
+  Silent streams use `null` for both range endpoints.
+  A verified report contains an empty `gaps` array.
+  Failed inspection writes JSON to standard error and leaves standard output empty.
+  Evidence gaps include the path, role, kind, expected and observed values, missing count and tag when known.
+  Other failures omit `gaps`.
+
+Inspection returns 0 on success. Invalid evidence, unknown paths and file errors return 2.
+Inspection checks encoded integrity without authenticating the file or decoding application values.
+Only selected streams retain occurrence metadata. Inspection never retains payload histories.
+
+## Compare recordings
+
+```sh
+cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
 The reference supplies expected evidence. The candidate supplies actual evidence.
-The plugin reads both files without a Cargo project or application code.
 Compare two recorded executions or two authored input scenarios.
 The command rejects a mixed pair with exit status 2.
 A scenario contains only input deliveries. Its exclusive horizon marks the end of authored coverage.

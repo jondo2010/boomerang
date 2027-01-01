@@ -185,3 +185,34 @@ fn oversized_event_invalidates_scan() -> Result<()> {
     assert!(scan.finish(end).is_err());
     Ok(())
 }
+
+/// Omit a publication from a real export while inspecting only the silent channel.
+#[test]
+fn inspection_distinguishes_ordinal_gaps_from_count_deficits() -> Result<()> {
+    let bundle = sensor(1, Some(1), true)?;
+    let point = ObservationPoint::Publication(PortId::new("sensor/b")?);
+    let tag = Tag::new(Duration::from_nanos(70), 0);
+    for (omitted, location, expected) in [(0, Some(tag), 0), (1, None, 2)] {
+        let export = bundle.export()?;
+        let mut inspection = Inspect::new(export.manifest(), Some("sensor/c"))?;
+        let result = export
+            .write(|event| {
+                if event.point != &point || event.ordinal != omitted {
+                    inspection.push(event)?;
+                }
+                Ok(())
+            })
+            .and_then(|end| inspection.finish(FinalEvidence::Execution(end), None, None, None));
+        let error = result.err().expect("inspection accepted missing evidence");
+        let gaps = error.downcast::<EvidenceGaps>()?;
+        let [gap] = gaps.0.as_slice() else {
+            anyhow::bail!("expected one gap, got {gaps:?}");
+        };
+        assert_eq!(gap.point, point);
+        assert_eq!(
+            (gap.tag, gap.expected, gap.observed),
+            (location, expected, 1)
+        );
+    }
+    Ok(())
+}

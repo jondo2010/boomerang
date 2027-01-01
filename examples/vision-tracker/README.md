@@ -78,13 +78,14 @@ Use a trusted build to create the reference execution from the generated inputs.
 cargo run -p vision-tracker -- --replay scenario.mcap --record reference.mcap
 ```
 
-Keep both files unchanged. Install the [Cargo plugin](../../cargo-boomerang/README.md#compare-recordings) with its default features.
+Keep both files unchanged. Install the [Cargo plugin](../../cargo-boomerang/README.md#replay-tools) with its default features.
 After a code change, rebuild the tracker. Record a new execution. Compare the two executions.
 
 ```sh
 cargo build -p vision-tracker
 cargo run -p vision-tracker -- --replay scenario.mcap --record candidate.mcap
-cargo boomerang compare reference.mcap candidate.mcap
+cargo boomerang replay inspect reference.mcap
+cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
 Only the comparison checks equivalence. The scenario contains no expected results.
@@ -147,7 +148,7 @@ The analyzer requires matching parent digests and complete, identical command an
 It checks the requested change against the recorded override and all other settings.
 Missing request streams limit diagnostics. Missing status streams prevent analysis.
 A valid experiment returns 0 even when behavior changes. Invalid or incompatible evidence returns 2.
-Use `cargo boomerang compare` for strict regression checks. It rejects the changed budget.
+Use `cargo boomerang replay compare` for strict regression checks. It rejects the changed budget.
 
 The same library calls support Rust experiments.
 
@@ -293,8 +294,7 @@ Each child keeps its internal interface with its implementation.
 | DisplayPorts | Viewer | Terminal | History |
 
 Ordinary replay supplies recorded commands and frames. The tracker profile also supplies recorded replies.
-The [in-memory test](src/tests.rs) compares replay with the [Script reactor and synthetic camera](src/deployments/scripted.rs).
-The [process tests](tests/persistence.rs) check recovery times and shutdown.
+The [process tests](tests/persistence.rs) generate a local scenario and verify recovery, shutdown and isolated replay across separate processes.
 
 To replace the camera, implement `CameraPorts` in a new reactor. Bind that reactor to `app.camera` in the deployment.
 The connections and tracker code stay the same.

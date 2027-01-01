@@ -3,8 +3,8 @@ use crate::{format, Mcap};
 use anyhow::{bail, ensure, Context, Result};
 use boomerang_replay::{
     evidence::{
-        Completion, DependencyEvidence, Encoded, Event, FinalEvidence, Import, Manifest,
-        OverrideEvidence, Scan, ScenarioCompletion,
+        Completion, DependencyEvidence, Encoded, Event, FinalEvidence, Import, Inspect, Inspection,
+        Manifest, OverrideEvidence, Scan, ScenarioCompletion,
     },
     Declarations, RecordingBundle,
 };
@@ -28,7 +28,40 @@ pub struct Reader {
     path: Option<std::path::PathBuf>,
 }
 
+/// Validated recording metadata and identity of its container.
+pub struct FileInspection {
+    /// File length in bytes.
+    pub bytes: u64,
+    /// BLAKE3 digest of the validated bytes.
+    pub digest: [u8; 32],
+    /// Logical evidence independent of MCAP.
+    pub recording: Inspection,
+}
+
 impl Mcap {
+    /// Validate the whole recording and optionally list occurrences at one canonical port path.
+    pub fn inspect(path: impl AsRef<Path>, stream: Option<&str>) -> Result<FileInspection> {
+        let path = path.as_ref();
+        Self::open(path)
+            .and_then(|mut reader| {
+                let (recording, digest) = reader.with_digest(|file| {
+                    Reader::validate(
+                        file,
+                        |manifest| Inspect::new(manifest, stream),
+                        Inspect::push,
+                        Inspect::finish,
+                    )
+                })?;
+                let bytes = reader.input.get_ref().metadata()?.len();
+                Ok(FileInspection {
+                    bytes,
+                    digest,
+                    recording,
+                })
+            })
+            .with_context(|| format!("cannot inspect recording {}", path.display()))
+    }
+
     /// Open a recording for sequential validation.
     pub fn open(path: impl AsRef<Path>) -> Result<Reader> {
         let path = path.as_ref();
@@ -301,7 +334,9 @@ impl Reader {
         mut self,
         app: &impl Declarations,
     ) -> Result<(RecordingBundle<C>, [u8; 32])> {
-        let (bundle, digest) = self.with_digest(|file| Self::import(file, app))?;
+        let (bundle, digest) = self
+            .with_digest(|file| Self::import(file, app))
+            .context("invalid MCAP recording evidence")?;
         #[cfg(feature = "hosted-tracing")]
         self.trace_load(&bundle);
         Ok((bundle, digest))
@@ -331,6 +366,7 @@ impl Reader {
                 },
             )
         })
+        .context("invalid MCAP recording evidence")
     }
 
     /// Hash the entire file while the validator consumes it through EOF.
@@ -342,7 +378,7 @@ impl Reader {
             input: &mut self.input,
             hash: blake3::Hasher::new(),
         };
-        let evidence = validate(&mut file).context("invalid MCAP recording evidence")?;
+        let evidence = validate(&mut file)?;
         Ok((evidence, *file.hash.finalize().as_bytes()))
     }
 

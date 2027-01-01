@@ -3,7 +3,7 @@
 This crate records accepted logical events and compares two executions of the same application.
 Application authors use the re-exports in `boomerang` with the `replay` feature.
 Enable `persistence` for typed scenario authoring and `mcap` for file storage.
-Install the [Cargo plugin](../cargo-boomerang/README.md#compare-recordings) with default features.
+Install the [Cargo plugin](../cargo-boomerang/README.md#replay-tools) with default features.
 Generate the inputs from the workspace root. Record a reference with a trusted tracker build.
 
 ```sh
@@ -15,7 +15,8 @@ Keep the scenario and reference unchanged. After a rebuild, record a candidate a
 
 ```sh
 cargo run -p vision-tracker -- --replay scenario.mcap --record candidate.mcap
-cargo boomerang compare reference.mcap candidate.mcap
+cargo boomerang replay inspect reference.mcap
+cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
 The scheduler recomputes timers, logical actions and inference results.

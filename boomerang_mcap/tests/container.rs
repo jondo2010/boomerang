@@ -143,6 +143,35 @@ fn load_round_trip() -> Result<()> {
         Mcap::compare(&path, &child)?,
         ComparisonOutcome::Equivalent(_)
     ));
+    let file = Mcap::inspect(&child, Some("sensor/frame"))?;
+    let info = file.recording;
+    assert_eq!(info.parent, Some(digest));
+    assert!(info.override_schema.is_some());
+    assert_eq!(
+        info.dependencies.as_deref(),
+        bundle.history().dependencies()
+    );
+    let frame_info = &info.streams[0];
+    let details = frame_info.occurrences.as_ref().unwrap();
+    let size = boomerang_codec::encode(&12345u32)?.len();
+    assert_eq!(
+        details
+            .iter()
+            .map(|e| (
+                e.tag.offset().as_nanos(),
+                e.tag.microstep(),
+                e.ordinal,
+                e.bytes
+            ))
+            .collect::<Vec<_>>(),
+        [(70, 0, 0, size), (70, 0, 1, size), (70, 1, 0, size)]
+    );
+    assert_eq!(frame_info.first, Some(details[0].tag));
+    assert_eq!(frame_info.last, Some(details[2].tag));
+    let inactive = &info.streams[1];
+    assert_eq!(inactive.count, 0);
+    assert_eq!((inactive.first, inactive.last), (None, None));
+    assert!(inactive.occurrences.is_none());
     let loaded = Mcap::open(&child)?.load::<u32>(&app)?;
     assert_eq!(loaded.parent_digest(), Some(digest));
     assert_eq!(*loaded.configuration(), 1);
@@ -227,6 +256,7 @@ fn invalid_evidence() -> Result<()> {
     // Flip a bit in the stored uncompressed CRC after the record header, timestamps and size.
     corrupt[chunk + 9 + 24] ^= 1;
     std::fs::write(&path, corrupt)?;
+    assert!(Mcap::inspect(&path, Some("sensor/request")).is_err());
     let error = Mcap::open(&path)?.load::<u32>(&app).err().unwrap();
     assert!(format!("{error:#}").contains("corrupt chunk"));
     std::fs::write(&path, &bytes[..chunk + 10])?;
@@ -308,6 +338,10 @@ fn authored_scenarios() -> Result<()> {
     Mcap::write(&reference, &scenario(1, horizon)?)?;
     let (loaded, digest) = Mcap::open(&reference)?.load_with_digest::<u32>(&owner)?;
     assert_eq!(loaded.history().scenario_horizon(), Some(horizon));
+    assert_eq!(
+        Mcap::inspect(&reference, None)?.recording.end,
+        boomerang_mcap::InspectionEnd::Scenario(horizon)
+    );
     assert!(loaded.history().requested_boundary().is_err());
     assert_eq!(loaded.history().events(&frame)?[0].value, 1);
     assert!(loaded.history().events(&silent)?.is_empty());

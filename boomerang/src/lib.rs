@@ -85,7 +85,7 @@ pub use capabilities::*;
 #[cfg(feature = "hosted")]
 mod hosted;
 #[cfg(feature = "hosted")]
-pub use boomerang_hosted::StopHandle;
+pub use boomerang_hosted::{ExecutionClock, StopHandle};
 #[cfg(feature = "output-observation")]
 pub use boomerang_hosted::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};
 #[cfg(feature = "output-observation")]
@@ -182,6 +182,8 @@ pub mod runtime {
 }
 
 #[cfg(feature = "persistence")]
+pub use boomerang_replay::streaming::{Overload, RecordingReport};
+#[cfg(feature = "persistence")]
 pub use boomerang_replay::{
     PayloadCodec, PersistentCapture, PersistentPayload, RecordingBundle, Scenario,
 };
@@ -224,7 +226,8 @@ pub mod prelude {
     pub use crate::{CaptureBoundary, PersistentPayload};
     #[cfg(feature = "hosted")]
     pub use crate::{
-        CompiledApplication, CompiledSchedule, RunConfiguration, RunOptions, StopHandle,
+        CompiledApplication, CompiledSchedule, ExecutionClock, RunConfiguration, RunOptions,
+        StopHandle,
     };
 }
 
@@ -237,7 +240,7 @@ pub use boomerang_replay::{
 /// Hosted recording storage.
 #[cfg(feature = "mcap")]
 pub mod replay {
-    pub use boomerang_mcap::Mcap;
+    pub use boomerang_mcap::{Mcap, Reader, StreamingRecording};
 }
 #[cfg(feature = "hosted")]
 mod deferred;

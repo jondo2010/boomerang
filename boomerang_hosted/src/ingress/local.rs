@@ -11,13 +11,13 @@ use boomerang_runtime_types::image::ActionIndex;
 use crossbeam_channel::{bounded, never, select_biased, Receiver, SendError, Sender, TrySendError};
 use std::time::{Duration, Instant};
 
-/// Cloneable control for one live execution. A handle keeps an idle execution awake.
+/// Cloneable control for one live execution. A regular stop handle keeps an idle execution awake.
 /// Transfer it to a worker during initialization. Reactions use their ordered stop capability.
 #[derive(Clone)]
 pub struct StopHandle(Sender<()>);
 
 impl StopHandle {
-    /// Queue graceful shutdown without waiting for the execution owner.
+    /// Request the configured stop or failure without waiting for the execution owner.
     /// Repeated requests coalesce. A closed execution rejects further requests.
     pub fn request(&self) -> Result<(), boomerang_runtime::error::ExecutionError> {
         match self.0.try_send(()) {
@@ -37,6 +37,8 @@ pub(crate) enum InboxStatus {
     Closed,
     /// A producer requested graceful shutdown.
     Stop,
+    /// A background service failed.
+    Failed,
 }
 
 /// Pairs a destination ordinal and payload with an optional admission reply channel.
@@ -84,6 +86,11 @@ pub struct LocalInbox<V> {
     stop: Option<StopHandle>,
     /// Receives shutdown requests independently of input traffic.
     control: Option<Receiver<()>>,
+    /// Keep both endpoints so dropping a background worker cannot signal failure.
+    failure: Option<Box<(StopHandle, Receiver<()>)>>,
+    /// Refill indexed inputs between logical scheduler turns.
+    #[cfg(feature = "replay")]
+    pub(crate) refill: Option<Box<dyn Fn() -> bool + Send + Sync>>,
     /// Maps producer ordinals to validated action indices.
     destinations: Vec<ActionIndex>,
     /// Reserved samples in registration order.
@@ -99,6 +106,9 @@ impl<V> Default for LocalInbox<V> {
             receiver: Some(rx),
             stop: None,
             control: None,
+            failure: None,
+            #[cfg(feature = "replay")]
+            refill: None,
             destinations: Vec::new(),
             initial: Vec::new(),
         }
@@ -128,6 +138,35 @@ impl<V> LocalInbox<V> {
                 StopHandle(tx)
             })
             .clone()
+    }
+
+    /// Interrupt native execution on background failure without keeping idle input open.
+    #[cfg(feature = "replay")]
+    pub fn failure_handle(&mut self) -> StopHandle {
+        self.failure
+            .get_or_insert_with(|| {
+                let (tx, rx) = bounded(1);
+                Box::new((StopHandle(tx), rx))
+            })
+            .0
+            .clone()
+    }
+
+    /// Register a blocking logical refill outside dispatch and admission locks.
+    #[cfg(feature = "replay")]
+    pub fn on_refill(&mut self, refill: impl Fn() -> bool + Send + Sync + 'static) {
+        self.refill = Some(Box::new(refill));
+    }
+
+    /// Check for a background wake before selecting the execution loop.
+    #[cfg(feature = "replay")]
+    pub(crate) fn watches_failure(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    /// Only the failure-aware execution loop calls this method.
+    pub(crate) fn failure_wake(&self) -> &Receiver<()> {
+        &self.failure.as_ref().expect("failure handle registered").1
     }
 
     /// Reports whether a shutdown receiver exists.
@@ -173,7 +212,7 @@ impl<V> LocalInbox<V> {
         Ok(())
     }
     /// Handles one channel event or timeout with priority for shutdown.
-    pub(crate) fn service(
+    pub(crate) fn service<const WATCH: bool>(
         &mut self,
         gate: &mut LiveGate<'_>,
         clock: &NativeClock,
@@ -196,7 +235,8 @@ impl<V> LocalInbox<V> {
         let no_control = never();
         let no_input = never();
         macro_rules! service {
-            ($($extra:tt)*) => {select_biased! {
+            ([$($priority:tt)*] $($extra:tt)*) => {select_biased! {
+            $($priority)*
             recv(self.control.as_ref().unwrap_or(&no_control)) -> stop => {
                 self.control = None;
                 if stop.is_ok() {
@@ -216,12 +256,22 @@ impl<V> LocalInbox<V> {
             default(timeout) => {}
         }}
         }
+        macro_rules! poll {
+            ($($extra:tt)*) => {
+                if WATCH {
+                    let failed = &self.failure.as_ref().unwrap().1;
+                    service!([recv(failed) -> _ => return InboxStatus::Failed,] $($extra)*);
+                } else {
+                    service!([] $($extra)*);
+                }
+            };
+        }
         #[cfg(feature = "output-observation")]
         if let Some((_, wake)) = &self.output {
-            service!(recv(wake) -> _ => {},);
+            poll!(recv(wake) -> _ => {},);
             return InboxStatus::Open;
         }
-        service!();
+        poll!();
         InboxStatus::Open
     }
     /// Publishes a timestamped input or returns the rejected payload.
@@ -280,4 +330,47 @@ impl<V> LocalInbox<V> {
         gate.cancel(token).expect("unpublished reservation");
         Err(pool.take(payload).expect("producer owns rejected payload"))
     }
+}
+
+#[cfg(feature = "replay")]
+#[test]
+fn failure_wakes_an_input_wait_without_extending_producer_lifetime() {
+    use boomerang_runtime::time::ExecutionEpoch;
+    let epoch = ExecutionEpoch(1);
+    let clock = NativeClock::new().bind(epoch);
+    let mut gate = LiveGate::new(crate::test_support::images::native(), epoch).unwrap();
+    let mut pool = PayloadPool::new(epoch, PayloadRows::new(1, None).unwrap()).unwrap();
+    let scope = Scope::default();
+    let mut inbox = LocalInbox::<()>::default();
+    let producer = inbox.sender(0);
+    let failure = inbox.failure_handle();
+    inbox
+        .start(
+            vec![ActionIndex::new(0)],
+            &mut gate,
+            &clock,
+            &mut pool,
+            scope,
+        )
+        .unwrap();
+    let mut service = || {
+        inbox.service::<true>(
+            &mut gate,
+            &clock,
+            &mut pool,
+            Some(Some(Instant::now() + Duration::from_secs(2))),
+            scope,
+        )
+    };
+    let worker = failure.clone();
+    std::thread::scope(|threads| {
+        threads.spawn(move || worker.request().unwrap());
+        assert!(matches!(service(), InboxStatus::Failed));
+    });
+    drop(producer);
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !matches!(service(), InboxStatus::Closed) {
+        assert!(Instant::now() < deadline, "failure handle kept input open");
+    }
+    drop(failure);
 }

@@ -1,11 +1,16 @@
-#[path = "vision-tracker-scenario/schedule.rs"]
-mod schedule;
-
 use anyhow::Result;
 use boomerang::{prelude::Tag, replay::Mcap, Recording, RecordingBundle};
 use clap::Parser;
 use std::{path::PathBuf, sync::Arc, time::Duration};
 use vision_tracker::{declare, scene, Command, Frame, ScenarioConfig, FRAME_PERIOD};
+
+const COMMANDS: [(u64, Command); 5] = [
+    (100, Command::Person),
+    (750, Command::Delay),
+    (1150, Command::Delay),
+    (2300, Command::Person),
+    (3700, Command::Quit),
+];
 
 /// Generate the tracker inputs without running the application.
 #[derive(Parser)]
@@ -27,7 +32,7 @@ fn main() -> Result<()> {
     let mut image = Arc::new(scene(person));
     let mut captured = Duration::ZERO;
     let mut id = 1;
-    for (ms, command) in schedule::COMMANDS {
+    for (ms, command) in COMMANDS {
         let at = Duration::from_millis(ms);
         while captured < at {
             let frame = Frame {
@@ -49,7 +54,13 @@ fn main() -> Result<()> {
     let recording = scenario.finish(Tag::new(Duration::from_secs(4), 0))?;
     Mcap::write(
         &options.output,
-        &RecordingBundle::new(ScenarioConfig::scripted(), recording),
+        &RecordingBundle::new(
+            ScenarioConfig {
+                simulated_delay: Duration::from_millis(450),
+                ..ScenarioConfig::interactive(None)
+            },
+            recording,
+        ),
     )?;
     Ok(())
 }

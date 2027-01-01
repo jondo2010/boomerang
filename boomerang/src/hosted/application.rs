@@ -106,9 +106,18 @@ impl SenderBindings<'_> {
     }
 }
 
+/// Configuration consumed by a hosted implementation's initializer.
+type InitConfig<I> = <<I as crate::Describe>::Declaration as Reactor>::Config;
+
+/// Initialization uses the reactor error contract for binding and construction.
+type InitResult<T> = Result<T, crate::Error>;
+
 /// Bind live capabilities before deferring the constructor until execution.
 #[doc(hidden)]
 pub trait HostedInitialize: crate::ReactorImplementation {
+    /// Reject logical pacing before any initializer starts an external producer.
+    const REQUIRES_CLOCK: bool = false;
+
     /// Validate additional requirements from handwritten implementations.
     fn check(_: &str, _: &<Self::Declaration as Reactor>::Config) -> Result<()> {
         Ok(())
@@ -116,9 +125,8 @@ pub trait HostedInitialize: crate::ReactorImplementation {
     /// Capture typed senders without constructing state.
     fn bind(
         inputs: &mut SenderBindings<'_>,
-    ) -> Result<
-        impl FnOnce(<Self::Declaration as Reactor>::Config) -> Result<Self, crate::Error> + 'static,
-        crate::Error,
+    ) -> InitResult<
+        impl FnOnce(InitConfig<Self>, Option<crate::ExecutionClock>) -> InitResult<Self> + 'static,
     >;
 }
 impl<I: Initialize> HostedInitialize for I {
@@ -127,11 +135,10 @@ impl<I: Initialize> HostedInitialize for I {
     }
     fn bind(
         _: &mut SenderBindings<'_>,
-    ) -> Result<
-        impl FnOnce(<I::Declaration as Reactor>::Config) -> Result<I, crate::Error> + 'static,
-        crate::Error,
+    ) -> InitResult<
+        impl FnOnce(InitConfig<I>, Option<crate::ExecutionClock>) -> InitResult<I> + 'static,
     > {
-        Ok(I::initialize)
+        Ok(|config, _| I::initialize(config))
     }
 }
 
@@ -172,6 +179,7 @@ where
         config,
         bounds,
         factory,
+        I::REQUIRES_CLOCK,
         plan,
     )?;
     Ok(Prepared {
@@ -556,7 +564,7 @@ impl ConfiguredGraph {
         #[cfg(feature = "replay")]
         let inputs = {
             let mut inputs = inputs;
-            if inputs.replay || recording.is_some() {
+            if inputs.replay == super::Playback::Guarded || validation.is_some() {
                 let (image, local) = program.parts();
                 boomerang_replay::validate_schedule(
                     image.actions().as_slice(),
@@ -568,7 +576,13 @@ impl ConfiguredGraph {
                 inputs.validation = Some(Box::new(validation.bind(&ports)?));
             }
             if let Some(recording) = recording {
-                inputs.recording = Some(Box::new(recording.bind(&ports)?));
+                let recorder = recording.bind(&ports)?;
+                #[cfg(feature = "persistence")]
+                anyhow::ensure!(
+                    !recorder.is_streaming() || inputs.validation.is_none(),
+                    "online verification cannot stream recordings"
+                );
+                inputs.recording = Some(Box::new(recorder));
             }
             inputs
         };

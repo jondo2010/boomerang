@@ -18,15 +18,15 @@ pub fn validate_schedule(
                 ..
             }
         )),
-        "recording and replay cannot reproduce physical actions"
+        "logical replay cannot reproduce physical actions"
     );
     ensure!(
         !reactions.iter().any(ReactionImage::external_effect),
-        "recording and replay cannot reproduce external effects"
+        "logical replay cannot reproduce external effects"
     );
     ensure!(
         policies.iter().all(|row| row.deadline.is_none()),
-        "recording and replay cannot reproduce deadlines"
+        "logical replay cannot reproduce deadlines"
     );
     Ok(())
 }

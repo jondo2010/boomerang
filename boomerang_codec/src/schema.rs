@@ -52,6 +52,7 @@ pub(crate) struct Batch {
 pub(crate) struct ElementLayout {
     pub size: usize,
     pub byte: bool,
+    pub indirect: usize,
 }
 
 impl Batch {
@@ -76,7 +77,8 @@ impl Batch {
         );
         // Pointer transparency applies to the wire only. A collection stores
         // the declared element and decoding can allocate each pointee.
-        let layout = ElementLayout {
+        let mut layout = ElementLayout {
+            indirect: 0,
             size: shape
                 .layout
                 .sized_layout()
@@ -88,6 +90,16 @@ impl Batch {
         if let Def::Pointer(p) = shape.def {
             if let Some(inner) = p.pointee() {
                 let reference = self.add(inner, depth + 1)?;
+                // Include both Arc counters and the actual padding of this pointee.
+                let pointee = inner
+                    .layout
+                    .sized_layout()
+                    .map_err(|_| anyhow::anyhow!("unsized pointee"))?;
+                let (allocation, _) = std::alloc::Layout::new::<[usize; 2]>().extend(pointee)?;
+                layout.indirect = self.layouts[index]
+                    .indirect
+                    .checked_add(allocation.pad_to_align().size())
+                    .ok_or_else(|| anyhow::anyhow!("pointee size overflow"))?;
                 self.layouts[index] = layout;
                 return Ok(reference);
             }

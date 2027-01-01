@@ -6,6 +6,9 @@ use tinymap::TinySecondaryMap;
 /// Single-use selection of typed streams.
 #[derive(Default)]
 pub struct Capture {
+    /// Streaming settings, if supplied by the application.
+    #[cfg(feature = "persistence")]
+    pub(crate) options: Option<Box<streaming::Options>>,
     /// Explicit streams with typed histories.
     recording: Recording,
     /// Candidates derived from a deployment boundary.
@@ -70,6 +73,11 @@ impl Capture {
         limit: Option<Tag>,
         mut validate: impl FnMut(&ObservationPoint, TypeId) -> Result<()>,
     ) -> Result<Resolved> {
+        #[cfg(feature = "persistence")]
+        ensure!(
+            self.options.is_none() || self.automatic.is_none(),
+            "automatic feedback capture cannot stream"
+        );
         let mut recording = self.recording;
         recording.owner = owner.0.clone();
         ensure!(
@@ -118,12 +126,23 @@ impl Capture {
                     .insert(index, binding);
             }
         }
-        Ok(Resolved { recording, limit })
+        Ok(Resolved {
+            #[cfg(feature = "persistence")]
+            prepared: self
+                .options
+                .map(|o| o.prepare(&recording).map(Box::new))
+                .transpose()?,
+            recording,
+            limit,
+        })
     }
 }
 
 /// A validated selection for one compilation. Several points can share one image slot.
 pub struct Resolved {
+    /// Validated storage settings before execution.
+    #[cfg(feature = "persistence")]
+    prepared: Option<Box<streaming::Prepared>>,
     /// Empty histories for the selected points.
     pub(super) recording: Recording,
     /// Optional exclusive verification boundary.
@@ -145,6 +164,10 @@ impl Resolved {
             }
         }
         Ok(Recorder {
+            #[cfg(feature = "persistence")]
+            prepared: self.prepared,
+            #[cfg(feature = "persistence")]
+            active: None,
             recording: self.recording,
             ports: bindings,
             latest: Tag::ZERO,
@@ -157,8 +180,14 @@ impl Resolved {
 
 /// Mutable evidence owned by one scheduler binding. Only sealed evidence supports playback.
 pub struct Recorder {
+    /// Producer for the current execution.
+    #[cfg(feature = "persistence")]
+    pub(crate) active: Option<Box<streaming::Active>>,
+    /// Validated storage settings before execution.
+    #[cfg(feature = "persistence")]
+    pub(crate) prepared: Option<Box<streaming::Prepared>>,
     /// Histories and stop evidence for this run.
-    recording: Recording,
+    pub(crate) recording: Recording,
     /// History indices for each selected storage slot.
     ports: TinySecondaryMap<PortIndex, Vec<StreamIndex>>,
     /// Earliest valid completion tag across events and stop requests.
@@ -177,6 +206,8 @@ impl Recorder {
     pub(super) fn imported(recording: Recording, latest: Tag) -> Self {
         Self {
             recording,
+            prepared: None,
+            active: None,
             latest,
             ports: TinySecondaryMap::new(),
             limit: None,
@@ -197,6 +228,13 @@ impl Recorder {
         if let Some(indices) = self.ports.get(port) {
             self.latest = self.latest.max(tag);
             for &i in indices {
+                #[cfg(feature = "persistence")]
+                if let Some(active) = &mut self.active {
+                    active.capture(i, tag, value, &self.recording)?;
+                    continue;
+                }
+                #[cfg(feature = "persistence")]
+                ensure!(self.prepared.is_none(), "streaming not started");
                 self.recording.streams[i]
                     .1
                     .push(tag, value)
@@ -230,6 +268,13 @@ impl Recorder {
                 .last()
                 .is_some_and(|(previous, _)| *previous > tag);
         self.latest = self.latest.max(tag);
+        #[cfg(feature = "persistence")]
+        if let Some(active) = &self.active {
+            if self.recording.requests.len() >= 4096 {
+                active.stop_overflow(tag);
+                return;
+            }
+        }
         self.recording.requests.push((tag, request));
     }
 
@@ -249,6 +294,8 @@ impl Recorder {
 
     /// Discard image bindings and return the logical evidence after shutdown.
     pub fn seal(self) -> Result<Recording> {
+        #[cfg(feature = "persistence")]
+        ensure!(!self.is_streaming(), "streaming retained no history");
         ensure!(!self.invalid, "capture is closed or incomplete");
         self.recording
             .end
@@ -259,7 +306,7 @@ impl Recorder {
 
 /// Select only streams with canonical payload support.
 #[cfg(feature = "persistence")]
-pub struct PersistentCapture(Capture);
+pub struct PersistentCapture(pub(crate) Capture);
 
 #[cfg(feature = "persistence")]
 impl Recording {
@@ -280,6 +327,7 @@ impl Recording {
                 ..Self::default()
             },
             automatic: None,
+            options: None,
         })
     }
 }

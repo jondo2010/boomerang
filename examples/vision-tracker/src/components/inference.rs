@@ -1,8 +1,7 @@
-//! The detector uses a worker. Scripted inference schedules a logical reply.
+//! The detector uses a worker.
 use crate::{
     interfaces::InferencePorts,
     messages::{Detection, Frame, Image, Reply, Settings},
-    synthetic,
     worker::Worker,
 };
 use boomerang::prelude::*;
@@ -19,42 +18,18 @@ pub struct Replies {
     result: Physical<Reply>,
 }
 
-/// Both interactive detectors use the same bounded handoff and physical reply.
-pub trait Backend: Send + 'static {
-    fn into_worker(self) -> DetectorLoop;
-}
-
-impl Backend for DetectorLoop {
-    fn into_worker(self) -> DetectorLoop {
-        self
-    }
-}
-
-pub struct Synthetic;
-
-impl Backend for Synthetic {
-    fn into_worker(self) -> DetectorLoop {
-        worker(|image| Ok(synthetic::detect(image)))
-    }
-}
-
-pub type Detector = ThreadedDetector<DetectorLoop>;
-pub type SyntheticDetector = ThreadedDetector<Synthetic>;
-
 #[derive(Reactor)]
-#[reactor(interface = InferencePorts, resources = Replies, config = B)]
-pub struct ThreadedDetector<B: Backend> {
+#[reactor(interface = InferencePorts, resources = Replies, config = DetectorLoop)]
+pub struct Detector {
     jobs: SyncSender<Job>,
     _worker: Worker,
     delay: Duration,
-    backend: std::marker::PhantomData<fn() -> B>,
 }
 
 #[reactions]
-impl<B: Backend> ThreadedDetector<B> {
+impl Detector {
     #[init]
-    fn new(backend: B, #[sender(result)] reply: PhysicalSender<Reply>) -> Self {
-        let detect = backend.into_worker();
+    fn new(detect: DetectorLoop, #[sender(result)] reply: PhysicalSender<Reply>) -> Self {
         let (jobs, requests) = mpsc::sync_channel(1);
         let (stop, stopped) = mpsc::channel();
         let worker = Worker::start(move || drop(stop), move || detect(requests, reply, stopped));
@@ -62,7 +37,6 @@ impl<B: Backend> ThreadedDetector<B> {
             jobs,
             _worker: worker,
             delay: Duration::ZERO,
-            backend: std::marker::PhantomData,
         }
     }
 
@@ -78,51 +52,6 @@ impl<B: Backend> ThreadedDetector<B> {
             Ok(()) => DirectOutcome::Committed,
             Err(_) => DirectOutcome::Failed,
         }
-    }
-
-    #[reaction]
-    fn complete(&self, #[trigger(result)] result: &Reply, mut reply: Out<Reply>) -> ReactionResult {
-        reply.set(result.clone())
-    }
-}
-
-#[derive(Default, Resources)]
-pub struct SimulatedReplies {
-    result: Logical<Reply>,
-}
-
-#[derive(Default, Reactor)]
-#[reactor(interface = InferencePorts, resources = SimulatedReplies)]
-pub struct SimulatedInference {
-    delay: Duration,
-}
-
-#[reactions]
-impl SimulatedInference {
-    #[reaction]
-    fn configure(&mut self, #[trigger(settings)] settings: &Settings) {
-        self.delay = settings.delay;
-    }
-
-    #[reaction]
-    fn submit(
-        &self,
-        #[trigger(request)] request: &Frame,
-        mut result: Schedule<Reply>,
-    ) -> ReactionResult {
-        let nanos = self
-            .delay
-            .as_nanos()
-            .try_into()
-            .map_err(|_| "inference delay exceeds the logical time range")?;
-        result.after(
-            nanos,
-            Reply {
-                id: request.id,
-                detections: Ok(synthetic::detect(&request.image)),
-            },
-        )?;
-        Ok(())
     }
 
     #[reaction]

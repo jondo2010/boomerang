@@ -31,7 +31,7 @@ impl std::fmt::Debug for Image {
 }
 
 /// Classification shared by the tracking policy and the display.
-#[derive(Facet, Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 #[repr(u8)]
 pub enum ObjectClass {
     Person,
@@ -47,7 +47,7 @@ impl ObjectClass {
     }
 }
 
-#[derive(Facet, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Detection {
     pub class: ObjectClass,
     pub confidence: f32,
@@ -56,7 +56,7 @@ pub struct Detection {
 }
 
 /// Detector result for the outstanding frame.
-#[derive(Facet, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Reply {
     /// Requested frame identifier.
     pub id: u64,
@@ -64,46 +64,13 @@ pub struct Reply {
     pub detections: Result<Vec<Detection>, String>,
 }
 
-// Canonical Postcard supports tagged enums. Keep Result at the application boundary.
-#[derive(Facet)]
-#[repr(u8)]
-enum RecordedReply {
-    Success(u64, Vec<Detection>),
-    Failure(u64, String),
-}
-
-impl boomerang::PersistentPayload for Reply {}
-
 impl PortPayload for Reply {
     const KEY: SchemaKey = SchemaKey::new("vision-tracker/reply/v1");
-
-    fn persistence() -> Option<boomerang::PayloadCodec> {
-        let mut codec = boomerang::PayloadCodec::of::<Self>();
-        codec.schema = boomerang_codec::schema::<RecordedReply>;
-        codec.encode = |value| {
-            let reply = value
-                .downcast_ref::<Reply>()
-                .ok_or_else(|| anyhow::anyhow!("expected detector reply"))?;
-            boomerang_codec::encode(&match &reply.detections {
-                Ok(items) => RecordedReply::Success(reply.id, items.clone()),
-                Err(error) => RecordedReply::Failure(reply.id, error.clone()),
-            })
-        };
-        codec.decode = |bytes| {
-            let (id, detections) = match boomerang_codec::decode(bytes)? {
-                RecordedReply::Success(id, items) => (id, Ok(items)),
-                RecordedReply::Failure(id, error) => (id, Err(error)),
-            };
-            Ok(Box::new(Reply { id, detections }))
-        };
-        Some(codec)
-    }
 }
 
-#[derive(Facet, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub struct Observation {
     pub frame: Frame,
-    #[facet(proxy = boomerang_codec::DurationProxy)]
     pub latency: Duration,
     pub stale: bool,
     pub detections: Vec<Detection>,
@@ -119,13 +86,12 @@ pub struct Frame {
 }
 
 /// One watchdog publication before the display filters repeated updates.
-#[derive(Facet, PortPayload, Clone, Debug, PartialEq)]
-#[payload(persistent, key = "vision-tracker/status/v1")]
+#[derive(PortPayload, Clone, Debug, PartialEq)]
+#[payload(key = "vision-tracker/status/v1")]
 pub struct Status {
     /// Most recent completed reply, including a stale result.
     pub observation: Option<Arc<Observation>>,
     /// Time since capture of the last frame with a fresh result.
-    #[facet(proxy = boomerang_codec::OptionalDurationProxy)]
     pub fresh_age: Option<Duration>,
     /// Policy mode at the watchdog tick.
     pub mode: Phase,
@@ -149,13 +115,12 @@ pub enum Command {
 }
 
 /// Control settings for the active camera and detector.
-#[derive(Facet, PortPayload, Clone, Copy, Debug, Default, PartialEq, Eq)]
-#[payload(persistent, key = "vision-tracker/settings/v1")]
+#[derive(PortPayload, Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[payload(key = "vision-tracker/settings/v1")]
 pub struct Settings {
     /// Show a person in the synthetic scene.
     pub person: bool,
     /// Added inference latency.
-    #[facet(proxy = boomerang_codec::DurationProxy)]
     pub delay: Duration,
 }
 

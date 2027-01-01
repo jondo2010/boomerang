@@ -101,7 +101,7 @@ mod storage;
 pub use clock::manual::{
     ClockDomainId, ClockReader, ManualClock, ManualClockRegistration, ManualClockSource,
 };
-pub use clock::NativeClock;
+pub use clock::{ExecutionClock, NativeClock};
 #[cfg(feature = "output-observation")]
 pub use deployment::output::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};
 pub use deployment::{

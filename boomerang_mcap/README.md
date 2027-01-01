@@ -1,5 +1,15 @@
 # Boomerang MCAP storage
 
+Use `Recording::persistent().capture(&stream).write_to(Mcap::create(path)?)` to stream an execution.
+The writer uses uncompressed chunks with a 16 MiB rollover target and native message indexes.
+A chunk can exceed the target by one message. The writer also rolls over when the active index fills.
+The index reservation defaults to 16 MiB. Change it with `Mcap::create(path)?.index_bytes(bytes)`.
+The active message index uses up to 1 MiB. Channel metadata and the encoded directory share the remaining reservation.
+Each directory record uses 73 bytes plus 10 bytes per active channel. Finalization writes these bytes directly.
+A full directory fails recording immediately. The separate capture queue cannot free directory capacity.
+`RecordingReport::peak_index_bytes` reports the reserved capacity.
+The runner publishes the complete file by atomic replacement. A failed recording preserves the previous destination.
+
 Use `Mcap::write(path, &bundle)` after a persistent recording seals.
 Export validates persistent bindings before it creates or truncates the destination.
 An I/O failure can leave a partial file. Discard the file if export fails.
@@ -41,8 +51,39 @@ Validate the restored configuration against application rules before reactor ini
 
 The reader accepts the uncompressed v1 writer profile with an empty MCAP profile string.
 It limits each record to 128 MiB and checks CRCs, attachment placement and summary declaration copies.
-It reads messages in file order. It ignores navigation index contents.
+Inspection and eager loading read messages in file order without navigation indexes.
 Replay validates each declared stream against the manifest and completion evidence.
+
+## Indexed delivery replay
+
+```rust,ignore
+let recording = Mcap::open(path)?
+    .buffer_bytes(64 * 1024 * 1024)
+    .index_bytes(16 * 1024 * 1024)
+    .stream::<Config>(app.topology())?;
+let deployment = deployment.replay_from(&recording)?;
+```
+
+These limits show the defaults. Eager loading rejects streaming limits.
+Use `configuration_is::<Config>()` to route by schema on the open file.
+Use `stream_with` for application checks on borrowed values during validation.
+Preflight checks all payloads, logical evidence, native message offsets and chunk indexes before initialization.
+Prefetch checks the original chunk CRC and the separate index CRC on reread.
+These checks detect accidental changes to local files. They do not authenticate files.
+
+The directory reserves its limit less up to 2 MiB for index validation scratch.
+Preflight holds up to two 128 MiB record buffers plus one decoded value and codec scratch.
+Playback shares one chunk buffer across workers. Each selected nonempty delivery uses one worker.
+Each worker reserves queue entries for the current delivery and lookahead.
+Extra slots share the remaining budget, up to 256 entries per channel.
+The budget includes queued metadata and decoded values in flight at the maximum observed size for each stream.
+Allow separate memory for thread stacks, configuration, allocator overhead, decoder scratch and application state.
+Manifest schemas, channel declarations, their lookup maps and per-stream evidence scale with the declared channels.
+These metadata costs apply to eager loading and streaming. They are separate from the native navigation budget.
+The codec limits canonical payloads to 64 MiB. Decoding checks a canonical re-encoding.
+Logical playback waits between scheduler turns. Native playback fails if a due delivery lacks its value or next wakeup.
+Physical effects and inputs prevent full-system determinism. Only the selected deliveries retain exact logical tags and values.
+Use eager histories for strict verification.
 
 Use `Mcap::compare(reference, candidate)` to compare complete recordings without application declarations.
 It returns `ComparisonOutcome::Equivalent` or `ComparisonOutcome::Diverged` for compatible evidence.

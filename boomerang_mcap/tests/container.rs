@@ -124,6 +124,144 @@ fn indexed_logical_events() -> Result<()> {
 }
 
 #[test]
+fn streaming_publication_replaces_only_after_completion() -> Result<()> {
+    let (owner, bundle) = fixture(42)?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.mcap");
+    std::fs::write(&path, b"prior")?;
+
+    let frame = owner.declare::<u32>(
+        ObservationPoint::Publication(PortId::new("sensor/frame")?),
+        "boomerang/u32/v1",
+        PayloadCodec::of::<u32>(),
+    )?;
+    let open = |path: &std::path::Path| -> Result<_> {
+        let port = PortIndex::new(0);
+        let mut recorder = Recording::persistent()
+            .configuration(&1u32)
+            .capture(&frame)
+            .write_to(Mcap::create(path)?)
+            .resolve(&owner, None, |_, _| Ok(()))?
+            .bind(&[(frame.point().port().clone(), port)].into())?;
+        recorder.start_streaming(|| {})?;
+        for event in bundle.history().events(&frame)? {
+            recorder.capture_port(port, event.tag, &event.value)?;
+        }
+        recorder.end(Terminal::Idle, Some(bundle.history().complete_boundary()?));
+        Ok(recorder)
+    };
+    drop(open(&path)?);
+    assert_eq!(std::fs::read(&path)?, b"prior");
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+
+    // A directory created during execution prevents the final rename.
+    let blocked = dir.path().join("blocked.mcap");
+    let writer = open(&blocked)?;
+    std::fs::create_dir(&blocked)?;
+    let error = writer.finish_streaming().unwrap_err();
+    assert!(error.to_string().contains("blocked.mcap"));
+    assert!(blocked.is_dir());
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
+
+    let writer = open(&path)?;
+    assert_eq!(std::fs::read(&path)?, b"prior");
+    let report = writer.finish_streaming()?;
+    assert_eq!(report.bytes, path.metadata()?.len());
+    assert_eq!(report.peak_index_bytes, 16 << 20);
+    let data = std::fs::read(&path)?;
+    let summary = mcap::Summary::read(&data)?.unwrap();
+    assert_eq!(summary.attachment_indexes.len(), 2);
+    assert_eq!(summary.chunk_indexes.len(), 1);
+    let chunk = &summary.chunk_indexes[0];
+    assert!(chunk.compression.is_empty());
+    let indexes = summary.read_message_indexes(&data, chunk)?;
+    let messages = indexes.values().next().unwrap();
+    assert_eq!(messages.len(), 3);
+    assert_eq!(messages[0].offset, 0);
+    for entry in messages {
+        assert_eq!(entry.log_time, 70);
+        assert_eq!(
+            data[(chunk.compressed_data_offset()? + entry.offset) as usize],
+            mcap::records::op::MESSAGE
+        );
+    }
+    let restored = Mcap::open(&path)?.load::<u32>(&owner)?;
+    assert_eq!(*restored.configuration(), 1);
+    assert_eq!(
+        restored.history().events(&frame)?,
+        bundle.history().events(&frame)?
+    );
+    Ok(())
+}
+
+#[test]
+fn bounded_index_rollover_and_exhaustion() -> Result<()> {
+    use boomerang_replay::streaming::Overload;
+    let (owner, _) = fixture(42)?;
+    let frame = owner.declare::<u32>(
+        ObservationPoint::Publication(PortId::new("sensor/frame")?),
+        "boomerang/u32/v1",
+        PayloadCodec::of::<u32>(),
+    )?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.mcap");
+    let run = |path: &std::path::Path, limit, count: u32, policy| -> Result<_> {
+        let port = PortIndex::new(0);
+        let mut recorder = Recording::persistent()
+            .configuration(&1u32)
+            .capture(&frame)
+            .on_overload(policy)
+            .write_to(Mcap::create(path)?.index_bytes(limit))
+            .resolve(&owner, None, |_, _| Ok(()))?
+            .bind(&[(frame.point().port().clone(), port)].into())?;
+        recorder.start_streaming(|| {})?;
+        for value in 0..count {
+            recorder.capture_port(port, Tag::ZERO, &value)?;
+        }
+        recorder.end(Terminal::Idle, Some(Tag::ZERO));
+        recorder.finish_streaming()
+    };
+
+    // An invalid budget takes precedence over opening a nonexistent directory.
+    let invalid = run(&dir.path().join("missing/file"), 0, 0, Overload::FailStop).unwrap_err();
+    assert!(invalid.to_string().contains("index_bytes"));
+    let report = run(&path, 1024, 30, Overload::FailStop)?;
+    assert_eq!(report.peak_index_bytes, 1024);
+    let prior = std::fs::read(&path)?;
+    let summary = mcap::Summary::read(&prior)?.unwrap();
+    assert!(summary.chunk_indexes.len() > 1);
+    assert_eq!(
+        Mcap::open(&path)?
+            .load::<u32>(&owner)?
+            .history()
+            .events(&frame)?
+            .len(),
+        30
+    );
+    for policy in [
+        Overload::FailStop,
+        Overload::Backpressure,
+        Overload::Continue,
+    ] {
+        let result = run(&path, 1024, 300, policy);
+        let error = if policy == Overload::Continue {
+            let report = result?;
+            assert_eq!(report.bytes, 0);
+            report.failure.unwrap()
+        } else {
+            result.unwrap_err().to_string()
+        };
+        assert!(
+            error.contains("index_bytes") && error.contains("1024"),
+            "{error}"
+        );
+        assert_eq!(std::fs::read(&path)?, prior);
+        assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
+    }
+    Ok(())
+}
+
+#[test]
 fn load_round_trip() -> Result<()> {
     let (_, bundle) = history(12345, Some("sensor/input"))?;
     let (app, legacy) = fixture(12345)?;
@@ -345,6 +483,67 @@ fn authored_scenarios() -> Result<()> {
     assert!(loaded.history().requested_boundary().is_err());
     assert_eq!(loaded.history().events(&frame)?[0].value, 1);
     assert!(loaded.history().events(&silent)?.is_empty());
+    // Navigation must match actual message boundaries before effects, even with a valid data CRC.
+    let original = std::fs::read(&reference)?;
+    let summary = mcap::Summary::read(&original)?.unwrap();
+    let chunk = &summary.chunk_indexes[0];
+    let index = usize::try_from(*chunk.message_index_offsets.values().next().unwrap())?;
+    let message_offset = index + 9 + 6 + 8;
+    let mut changed = original.clone();
+    changed[message_offset] ^= 1;
+    let footer = original.len() - 8 - 29;
+    let summary_start = usize::try_from(u64::from_le_bytes(
+        original[footer + 9..footer + 17].try_into()?,
+    ))?;
+    let crc = crc32fast::hash(&changed[..summary_start - 13]);
+    changed[summary_start - 4..summary_start].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(&candidate, &changed)?;
+    Mcap::open(&candidate)?.load::<u32>(&owner)?;
+    let rejected = Mcap::open(&candidate)?.stream::<u32>(&owner).err().unwrap();
+    assert!(
+        rejected.to_string().contains("message index"),
+        "{rejected:#}"
+    );
+
+    // A valid summary CRC cannot make a group point at a different record.
+    let mut changed = original.clone();
+    let group = usize::try_from(u64::from_le_bytes(
+        original[footer + 17..footer + 25].try_into()?,
+    ))?;
+    assert_eq!(original[group], mcap::records::op::SUMMARY_OFFSET);
+    changed[group + 10] ^= 1;
+    let crc = crc32fast::hash(&changed[summary_start..footer + 25]);
+    changed[footer + 25..footer + 29].copy_from_slice(&crc.to_le_bytes());
+    std::fs::write(&candidate, &changed)?;
+    Mcap::open(&candidate)?.load::<u32>(&owner)?;
+    let rejected = Mcap::open(&candidate)?.stream::<u32>(&owner).err().unwrap();
+    assert!(
+        rejected.to_string().contains("summary group offset"),
+        "{rejected:#}"
+    );
+
+    // A replacement chunk CRC cannot override the value checked during preflight.
+    use boomerang_replay::DeliverySource;
+    let start = usize::try_from(chunk.chunk_start_offset)?;
+    let end = start + usize::try_from(chunk.chunk_length)?;
+    for mutate_index in [true, false] {
+        std::fs::write(&candidate, &original)?;
+        let indexed = Mcap::open(&candidate)?.stream::<u32>(&owner)?;
+        let cursor = indexed.cursor(&owner, frame.point().port(), std::any::TypeId::of::<u32>())?;
+        let worker = cursor.prefetch().unwrap();
+        let mut corrupt = original.clone();
+        if mutate_index {
+            corrupt[message_offset] ^= 1;
+        } else {
+            corrupt[end - 1] ^= 1;
+            let crc = crc32fast::hash(&corrupt[start + 49..end]);
+            corrupt[start + 33..start + 37].copy_from_slice(&crc.to_le_bytes());
+        }
+        std::fs::write(&candidate, corrupt)?;
+        let error = worker.start(Box::new(|| {})).unwrap_err();
+        worker.stop();
+        assert!(error.to_string().contains("changed"), "{error:#}");
+    }
     Mcap::write(&candidate, &loaded)?;
     let ComparisonOutcome::Equivalent(summary) = Mcap::compare(&reference, &candidate)? else {
         anyhow::bail!("expected identical scenarios")

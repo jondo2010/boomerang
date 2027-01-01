@@ -29,8 +29,12 @@ impl<T: PortPayload> RecordedInput<T> {
     /// Startup delivers tag zero directly. Exhaustion leaves other sources free to run.
     #[reaction(startup, wake)]
     fn deliver(&mut self, tag: Tag, mut out: Out<T>, wake: Schedule<()>) -> ReactionResult {
-        if let Some(value) = self.events.take_boxed(tag) {
-            out.set_boxed(value)?;
+        if self.events.next_tag() == Some(tag) {
+            out.set_boxed(
+                self.events
+                    .take_boxed(tag)
+                    .ok_or("recorded delivery unavailable")?,
+            )?;
         }
         if let Some(next) = self.events.next_tag() {
             wake.wake_at(next)?;

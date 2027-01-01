@@ -11,7 +11,7 @@ use boomerang_runtime::{
         application::{
             Application, ApplicationInstance, ApplicationResources, InitializationContext,
         },
-        driver::{BatchEngine, Bindings, DriverStep},
+        driver::{BatchEngine, Bindings, DriverStep, ExecutionPolicy},
         failure::{DeterministicSignal, WaitRegistration},
         input::LiveInputBinding,
         setup::*,
@@ -90,7 +90,6 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
             physical_mapping: pacing == Pacing::Native,
             allow_execute_late: false,
         };
-        let clock = NativeClock::new().bind(epoch);
         let gate = LiveGate::new(image.reborrow(), epoch)?;
 
         let diagnostics = crate::diagnostics();
@@ -108,10 +107,17 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
             .map_err(|e| LocalError::Setup(format!("{e:?}")))?
             .with_diagnostics(diagnostics);
         resources.stop_when_idle(timeout)?;
+        let clock = NativeClock::new().bind(epoch);
         Ok(Self {
             resources,
             driver: BatchEngine::with_lanes(clock, lanes)?,
         })
+    }
+
+    /// Share the scheduler origin with native input producers.
+    pub fn execution_clock(&self) -> Option<crate::ExecutionClock> {
+        (self.resources.profile().pacing == Pacing::Native)
+            .then(|| crate::ExecutionClock(self.driver.clock().origin()))
     }
 
     /// Attach an observer before the first turn.
@@ -149,7 +155,12 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
         actions: Vec<boomerang_runtime_types::image::ActionIndex>,
     ) -> Result<(RunOutcome, B), E> {
         let app = self.initialize(factory)?;
-        run_with_inputs(app, inbox, actions).map_err(E::from)
+        // Select the wait set once. Ordinary runs do not poll a failure channel.
+        #[cfg(feature = "replay")]
+        if inbox.watches_failure() {
+            return run_with_inputs::<true, _, _, _>(app, inbox, actions).map_err(E::from);
+        }
+        run_with_inputs::<false, _, _, _>(app, inbox, actions).map_err(E::from)
     }
 
     /// Drive a schedule with caller-supplied bindings.
@@ -162,6 +173,7 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
 /// Drive a live application with interruptible physical waits.
 /// The inbox drops before the application on failure so producers can exit during cleanup.
 fn run_with_inputs<
+    const WATCH: bool,
     S: SchedulerStorage,
     B: Bindings<()> + LiveInputBinding<Value = V, Rows = crate::PayloadRows<V>>,
     V,
@@ -175,7 +187,7 @@ fn run_with_inputs<
     let observed = inbox.output.is_some();
     #[cfg(not(feature = "output-observation"))]
     let observed = false;
-    if !open && !observed {
+    if !open && !observed && !WATCH {
         return Ok((crate::run(&mut app)?, app.into_bindings()));
     }
     #[cfg(feature = "output-observation")]
@@ -196,9 +208,10 @@ fn run_with_inputs<
         if open && app.policy().accepts_input() {
             use crate::ingress::InboxStatus;
             match app.with_input(|gate, clock, pool| {
-                inbox.service(gate, clock, pool, wait.take(), scope)
+                inbox.service::<WATCH>(gate, clock, pool, wait.take(), scope)
             }) {
                 InboxStatus::Open => {}
+                InboxStatus::Failed => return Err(ExecutionError::Invocation),
                 InboxStatus::Stop => app.stop(StopRequest::Graceful {
                     delay: std::time::Duration::ZERO,
                 })?,
@@ -207,6 +220,12 @@ fn run_with_inputs<
                     app.retire_producers();
                 }
             }
+        } else if WATCH && inbox.failure_wake().try_recv().is_ok() {
+            return Err(ExecutionError::Invocation);
+        }
+        #[cfg(feature = "replay")]
+        if WATCH && !app.stopped() && inbox.refill.as_ref().is_some_and(|ready| !ready()) {
+            return Err(ExecutionError::Invocation);
         }
         let step = app.step().inspect_err(|_error| {
             #[cfg(feature = "output-observation")]
@@ -263,13 +282,29 @@ fn run_with_inputs<
                     }
                     wait = Some(deadline);
                 } else if let Some(release) = crate::runner::physical_release(&w) {
+                    // A timer can outlive the last input producer.
                     #[cfg(feature = "output-observation")]
                     if let Some((_, wake)) = &inbox.output {
                         let deadline = app.clock().deadline(release)?;
-                        let _ =
-                            wake.recv_deadline(requested.map_or(deadline, |at| at.min(deadline)));
+                        let end = requested.map_or(deadline, |at| at.min(deadline));
+                        if WATCH {
+                            crossbeam_channel::select_biased! {
+                                recv(inbox.failure_wake()) -> _ => return Err(ExecutionError::Invocation),
+                                recv(wake) -> _ => {},
+                                default(end.saturating_duration_since(std::time::Instant::now())) => {}
+                            }
+                        } else {
+                            let _ = wake.recv_deadline(end);
+                        }
                         use boomerang_runtime::execution::failure::FailureSignal;
                         app.signal().publish();
+                        continue;
+                    }
+                    if WATCH {
+                        let deadline = app.clock().deadline(release)?;
+                        if inbox.failure_wake().recv_deadline(deadline).is_ok() {
+                            return Err(ExecutionError::Invocation);
+                        }
                         continue;
                     }
                     app.clock().wait_in(release, scope)?;

@@ -110,16 +110,31 @@ Implementations must agree on the external ports, their declaration order and th
 Enable the `boomerang` crate’s `replay` feature for recording and exact logical wakeups. The vision-tracker example enables it automatically.
 Use `record_delivery` for subsystem inputs and `record_publication` for reference outputs.
 Activate the selected streams with `Recording::in_memory().capture(...)`.
-The hosted recorder clones accepted values. Each clone must retain an immutable snapshot.
-A completed recording belongs to its application declaration. It retains all events in memory.
+In-memory capture clones accepted values. Each clone must retain an immutable snapshot.
+Use the `mcap` feature for bounded streaming storage.
+
+```rust,ignore
+let capture = Recording::persistent()
+    .configuration(&config)
+    .capture(&frame)
+    .capture(&command)
+    .write_to(boomerang::replay::Mcap::create("session.mcap")?);
+let run = deployment.record(capture).compile()?.run(options)?;
+println!("{}", run.recording_report().unwrap());
+```
+
+You can record logical observations in a physical deployment.
+Deterministic replay preserves values, tags and order at each selected input.
+Any physical input or output prevents a full-system determinism guarantee.
+See the [streaming options](boomerang_replay/README.md#streaming-storage) for overload behavior.
 
 For replay, select whole root trees with `include_only`. Attach the reference with `replay_from`.
 Each incoming connection requires a complete delivery stream. The recorded tag already includes its upstream delay.
 Use `guard_termination` for strict verification of applications that request shutdown.
 Compare the selected streams and termination after execution.
-See the [vision-tracker example](examples/vision-tracker/README.md#reactor-composition) for the complete workflow.
+See the [vision-tracker example](examples/vision-tracker/README.md#reactor-composition) for live capture and native playback.
 
-Use logical pacing without a timeout. Physical actions, deadlines and external effects are outside this profile.
+For logical replay, use logical pacing without a timeout. Physical actions, deadlines and external effects are outside this profile.
 The scalar input provider rejects repeated deliveries at one identical tag and deliveries during shutdown.
 Applications must expose other nondeterministic inputs explicitly.
 

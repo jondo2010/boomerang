@@ -123,6 +123,8 @@ pub fn derive_reactor(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 /// Use `#[init]` for a constructor that takes the configuration and returns `Self`.
 /// Use `#[init(fallible)]` for `Result<Self, Error>`.
 /// Additional parameters use `#[sender(action)]` for physical action senders.
+/// Hosted native initializers can request `#[clock] clock: ExecutionClock`.
+/// Its elapsed time starts at the scheduler's logical zero.
 /// With unit configuration, the state can use `Default` without a constructor.
 /// For a manual `Initialize` implementation, put `#[init(manual)]` below `#[reactions]` on the impl.
 /// Use `#[reactions(Declaration)]` for a separate state implementation.

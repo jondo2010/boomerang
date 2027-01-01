@@ -416,6 +416,9 @@ pub fn run<V: PayloadSet + Send + Sync>(
 
 /// Terminal outcome and retained reactor states in stable instance order.
 pub struct Run {
+    /// Final outcome of streaming capture.
+    #[cfg(feature = "persistence")]
+    streaming: Option<Box<crate::RecordingReport>>,
     /// Online verification evidence for isolated playback.
     #[cfg(feature = "replay")]
     pub(crate) report: Option<Box<crate::ReplayReport>>,
@@ -432,6 +435,11 @@ pub struct Run {
     states: BTreeMap<String, Callback>,
 }
 impl Run {
+    /// Return streaming storage statistics without retaining payloads.
+    #[cfg(feature = "persistence")]
+    pub fn recording_report(&self) -> Option<&crate::RecordingReport> {
+        self.streaming.as_deref()
+    }
     /// Inspect isolated replay outcomes independently of candidate capture.
     #[cfg(feature = "replay")]
     pub fn replay_report(&self) -> Option<&crate::ReplayReport> {
@@ -441,6 +449,11 @@ impl Run {
     /// Extract sealed evidence from a run that activated recording.
     #[cfg(feature = "replay")]
     pub fn into_recording(self) -> Result<crate::Recording> {
+        #[cfg(feature = "persistence")]
+        ensure!(
+            self.streaming.is_none(),
+            "streaming retained no history; use recording_report()"
+        );
         self.recording
             .context("execution did not select recording")?
             .seal()
@@ -496,9 +509,12 @@ pub(crate) struct Inputs<V> {
     /// Optional isolated replay checker for this image.
     #[cfg(feature = "replay")]
     pub(crate) validation: Option<Box<crate::deferred::validation::Monitor>>,
-    /// Exact recorded input tags require logical pacing even without output capture.
+    /// Termination guards require logical pacing. Plain delivery substitution accepts either pacing mode.
     #[cfg(feature = "replay")]
-    pub(crate) replay: bool,
+    pub(crate) replay: super::Playback,
+    /// One control handle per indexed provider.
+    #[cfg(feature = "replay")]
+    pub(crate) workers: Vec<std::sync::Arc<dyn boomerang_replay::Prefetch>>,
     /// Bound stream selection for this image.
     #[cfg(feature = "replay")]
     pub(crate) recording: Option<Box<Recorder>>,
@@ -513,7 +529,9 @@ impl<V> Default for Inputs<V> {
     fn default() -> Self {
         Self {
             #[cfg(feature = "replay")]
-            replay: false,
+            replay: super::Playback::Off,
+            #[cfg(feature = "replay")]
+            workers: Vec::new(),
             #[cfg(feature = "replay")]
             validation: None,
             #[cfg(feature = "replay")]
@@ -532,7 +550,9 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
     inputs: Inputs<V>,
 ) -> Result<Run> {
     let (image, local) = program.parts();
-    image.with_view(|view| {
+    #[cfg(feature = "replay")]
+    let mut workers = Workers(inputs.workers.clone());
+    let result = image.with_view(|view| {
         let view = LocalScheduleView::new(view, local.image())
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .with_delays(program.delays())
@@ -563,19 +583,121 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                 );
                 return monitor.outcome(result);
             }
-            if inputs.replay || inputs.recording.is_some() {
+            if inputs.replay != super::Playback::Off {
                 ensure!(
-                    options.pacing == Pacing::Logical && options.timeout.is_none(),
-                    "recording and replay require logical pacing without a timeout"
+                    options.timeout.is_none(),
+                    "replay does not accept a timeout"
                 );
+                if inputs.replay == super::Playback::Guarded {
+                    ensure!(
+                        options.pacing == Pacing::Logical,
+                        "termination verification requires logical pacing"
+                    );
+                } else if options.pacing == Pacing::Logical {
+                    boomerang_replay::validate_schedule(
+                        image.actions().as_slice(),
+                        image.reactions().as_slice(),
+                        local.image().reactions.as_slice(),
+                    )?;
+                }
+            }
+            if !workers.0.is_empty() {
+                let cancel = workers.cancellation();
+                for worker in &workers.0 {
+                    let wake = inputs.inbox.failure_handle();
+                    let cancel = cancel.clone();
+                    worker.start(Box::new(move || {
+                        cancel();
+                        let _ = wake.request();
+                    }))?;
+                }
+                if options.pacing == Pacing::Logical {
+                    let active = std::mem::take(&mut inputs.workers);
+                    inputs
+                        .inbox
+                        .on_refill(move || active.iter().all(|w| w.ready().is_ok()));
+                }
             }
             if let Some(recording) = inputs.recording.take() {
+                if !inputs.paths.is_empty()
+                    || image
+                        .reactions()
+                        .as_slice()
+                        .iter()
+                        .any(|r| r.external_effect())
+                {
+                    eprintln!(
+                        "Physical inputs or outputs prevent a full-system determinism guarantee."
+                    );
+                }
+                #[cfg(feature = "persistence")]
+                if recording.is_streaming() {
+                    let mut recording = recording;
+                    let wake = inputs.inbox.failure_handle();
+                    let cancel = workers.cancellation();
+                    let failure = recording.start_streaming(move || {
+                        cancel();
+                        let _ = wake.request();
+                    })?;
+                    let mut run = execute(view, image, exports, slots, options, inputs, recording)
+                        .map_err(|error| match failure.error() {
+                            Some(cause) => error.context(cause),
+                            None => error,
+                        })?;
+                    let recorder = run.recording.take().context("missing active recorder")?;
+                    // A failed input reread must leave the previous destination intact.
+                    workers.finish()?;
+                    run.streaming = Some(Box::new(recorder.finish_streaming()?));
+                    return Ok(run);
+                }
                 return execute(view, image, exports, slots, options, inputs, recording);
             }
             inputs
         };
         execute(view, image, exports, slots, options, inputs, ())
-    })?
+    })?;
+    #[cfg(feature = "replay")]
+    workers.finish()?;
+    result
+}
+
+/// Ensure every exit path joins storage workers, including partial startup and unwind.
+#[cfg(feature = "replay")]
+struct Workers(Vec<std::sync::Arc<dyn boomerang_replay::Prefetch>>);
+#[cfg(feature = "replay")]
+impl Workers {
+    /// Wake logical waits on every queue when any background operation fails.
+    fn cancellation(&self) -> impl Fn() + Clone + Send + Sync + 'static {
+        let peers: std::sync::Arc<[_]> = self.0.iter().map(std::sync::Arc::downgrade).collect();
+        move || {
+            for worker in peers.iter().filter_map(std::sync::Weak::upgrade) {
+                worker.cancel();
+            }
+        }
+    }
+
+    /// Signal every worker before waiting for any one of them.
+    fn shutdown(&self) {
+        for worker in &self.0 {
+            worker.cancel();
+        }
+        for worker in &self.0 {
+            worker.stop();
+        }
+    }
+
+    /// Join before checking errors to include failures racing with shutdown.
+    fn finish(&mut self) -> Result<()> {
+        self.shutdown();
+        let active = std::mem::take(&mut self.0);
+        active.iter().try_for_each(|worker| worker.status())
+    }
+}
+#[cfg(feature = "replay")]
+impl Drop for Workers {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
 }
 /// Checks exports against the image before state construction and dispatch.
 fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
@@ -608,6 +730,10 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
         let e = exports
             .get(&name)
             .ok_or_else(|| anyhow::anyhow!("instance set mismatch"))?;
+        ensure!(
+            pacing == Pacing::Native || !e.requires_clock,
+            "initializer at {name} requires native pacing for #[clock]"
+        );
         for child in &e.children {
             let path = e
                 .identity
@@ -789,10 +915,11 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
         prepared.observe(handle.into());
     }
     let mut callback_error = None;
+    let clock = prepared.execution_clock();
     let result = prepared.execute_with_inputs(
         |_| -> Result<_> {
             for export in exports.into_values() {
-                states.push((export.initialize)()?);
+                states.push((export.initialize)(clock.clone())?);
             }
             Ok(Execution::<V, C> {
                 capture,
@@ -829,6 +956,8 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
         RunOutcome::Terminal(terminal) => Ok(Run {
             #[cfg(feature = "replay")]
             recording: bindings.capture.finish(),
+            #[cfg(feature = "persistence")]
+            streaming: None,
             #[cfg(feature = "replay")]
             report: None,
             identity: None,

@@ -2,7 +2,7 @@
 mod postcard;
 mod schema;
 
-pub use postcard::{check_payload_size, decode, encode, validate};
+pub use postcard::{check_payload_size, decode, decoded_bytes, encode, encode_bounded, validate};
 pub use schema::{schema, Schema};
 
 pub use anyhow::Result;

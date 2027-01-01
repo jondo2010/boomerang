@@ -56,6 +56,11 @@ impl RunnerCli {
         self.runner.diagnostics.start_tracing()
     }
 
+    /// Check for logical pacing before opening native devices.
+    pub fn is_fast_forward(&self) -> bool {
+        self.runner.fast_forward
+    }
+
     /// Check before loading resources that only execution needs.
     pub fn graph_only(&self) -> bool {
         self.reaction_graph.is_some()

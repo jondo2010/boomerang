@@ -7,8 +7,9 @@ pub use boomerang_replay::evidence::{
 pub use boomerang_runtime::time::Tag;
 mod format;
 mod read;
-pub use read::{FileInspection, Reader};
+pub use read::{FileInspection, Reader, StreamingRecording};
 mod write;
+pub use write::McapDestination;
 
 /// Hosted storage for persistent Boomerang recordings.
 pub struct Mcap;

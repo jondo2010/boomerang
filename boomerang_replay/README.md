@@ -4,24 +4,16 @@ This crate records accepted logical events and compares two executions of the sa
 Application authors use the re-exports in `boomerang` with the `replay` feature.
 Enable `persistence` for typed scenario authoring and `mcap` for file storage.
 Install the [Cargo plugin](../cargo-boomerang/README.md#replay-tools) with default features.
-Generate the inputs from the workspace root. Record a reference with a trusted tracker build.
+
+Inspect a recording from the workspace root. Compare two recordings with the same observation points.
 
 ```sh
-cargo run -p vision-tracker --bin vision-tracker-scenario -- --output scenario.mcap
-cargo run -p vision-tracker -- --replay scenario.mcap --record reference.mcap
-```
-
-Keep the scenario and reference unchanged. After a rebuild, record a candidate and compare both executions.
-
-```sh
-cargo run -p vision-tracker -- --replay scenario.mcap --record candidate.mcap
 cargo boomerang replay inspect reference.mcap
 cargo boomerang replay compare reference.mcap candidate.mcap
 ```
 
-The scheduler recomputes timers, logical actions and inference results.
-The external comparison includes all selected observations before display filtering.
-A scenario supplies only inputs. Compare it only with another scenario.
+Compare two executions or two authored input scenarios.
+A match covers only recorded evidence. For example, camera input recordings contain no detector results.
 
 ## Ownership
 
@@ -98,7 +90,12 @@ The replacement connection adds no delay because the delivery tag already includ
 Internal work continues between deliveries and after the cursor reaches the end.
 
 Scalar deliveries require strictly increasing tags and must precede the shutdown boundary or scenario horizon.
-[`validate_schedule`] rejects physical actions, external effects and deadlines before initialization.
+Logical playback and strict verification use [`validate_schedule`] to reject physical actions, external effects and deadlines before initialization.
+Plain `replay_from` also supports native pacing with physical inputs or effects.
+Only recorded deliveries have deterministic values and logical tags. Physical inputs or outputs prevent a full-system determinism guarantee.
+Indexed MCAP replay verifies the complete file before execution. Each deployment receives independent cursors.
+Logical playback waits for storage between scheduler turns. Native playback fails on missing data or lookahead.
+Use in-memory histories for termination guards and strict verification.
 Applications must expose other nondeterministic inputs at the replay boundary.
 Replay starts from ordinary initialization and restores no private reactor state.
 
@@ -126,6 +123,32 @@ Declare an explicit contract and version on each observed root interface before 
 Nested publications use the root contract. Declarations retain functions without calculating schemas.
 Use `Recording::persistent().capture(&stream).finish()` to select persistent streams.
 Compilation rejects missing or ambiguous bindings. In-memory capture still accepts local payloads.
+
+## Streaming storage
+
+Call `.write_to(Mcap::create(path)?)` instead of `.finish()` on a persistent selection.
+Use `.configuration(&value)` to snapshot the initial settings. Without settings, read the file with configuration type `()`.
+Use `.with_source_revision(revision)` for optional application provenance.
+Streaming requires explicit streams. Automatic feedback selection and online verification require in-memory capture.
+
+The queue defaults to 64 MiB including the current write. Set `.buffer_bytes(bytes)` before `.write_to(...)`.
+Each event must fit the queue with its entry metadata. The codec limits a payload to 64 MiB.
+The encoder and writer each use up to one additional event buffer.
+The MCAP writer uses an 8 KiB file buffer and retains per-channel state.
+The recorder supports at most 4096 stop requests per execution.
+
+Use `.on_overload(policy)` to select the response to storage pressure.
+
+| Policy | Full queue | Permanent failure |
+| --- | --- | --- |
+| `Overload::FailStop` (default) | Stop execution | Stop execution |
+| `Overload::Backpressure` | Wait for capacity | Stop execution |
+| `Overload::Continue` | Disable recording | Disable recording |
+
+Backpressure can change physical timing. Preflight errors prevent startup under every policy.
+Check `run.recording_report()` for the first failure, per-stream counts and peak queue usage.
+Streaming releases payloads after writing. Use typed file readback instead of `run.into_recording()`.
+Only successful finalization replaces the destination.
 
 ## Author input scenarios
 
@@ -192,4 +215,4 @@ The new declaration owns the imported history. Use its stream handles for playba
 Validate restored settings before binding reactors.
 Use `Comparison::stream_with` for typed diagnostics specific to the earliest difference.
 
-See [vision-tracker](../examples/vision-tracker/README.md#replay-after-a-rebuild) for the full workflow.
+See [vision-tracker](../examples/vision-tracker/README.md#record-live-inputs) for camera capture and playback.

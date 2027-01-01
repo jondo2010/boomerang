@@ -1,13 +1,8 @@
 use crate::{
-    application,
+    application::{self, Devices, Display},
     components::{
         camera::{Camera, ReadFrame},
-        display::History,
         inference,
-    },
-    deployments::{
-        live::{self, Devices},
-        replay, scripted,
     },
     interfaces::CommandPorts,
     messages::{Command, Detection, Image, ObjectClass, Reply},
@@ -19,28 +14,27 @@ use anyhow::Result;
 use boomerang::prelude::*;
 use boomerang_util::runner::Runner;
 use clap::Parser;
-use std::{
-    sync::mpsc,
-    thread,
-    time::{Duration, Instant},
-};
+use std::{sync::mpsc, thread, time::Duration};
 
 #[test]
-fn tracker_cli_limits_recording_to_replay() -> Result<()> {
+fn tracker_cli_distinguishes_live_and_replay_recording() -> Result<()> {
     for args in [
         &["--synthetic", "--fast-forward"][..],
         &["--replay", "file"],
-        &["--replay", "file", "--fast-forward", "--record", "out"],
+        &["--replay", "file", "--cpu", "--headless"],
+        &["--record", "file"],
+        &["--record", "file", "--headless"],
+        &["--headless"],
+        &["--record", "file", "--cpu", "--delay-ms", "125"],
     ] {
         TrackerOptions::try_parse_from(["tracker"].into_iter().chain(args.iter().copied()))?;
     }
     for args in [
-        &["--scripted"][..],
-        &["--replay", "file", "--check-replay"],
-        &["--record", "file"],
-        &["--replay", "file", "--capture-boundary", "tracker"],
-        &["--profile", "tracker"],
-        &["--replay", "file", "--feedback", "validated"],
+        &["--headless", "--synthetic"][..],
+        &["--replay", "file", "--record", "out"],
+        &["--replay", "file", "--fast-forward"],
+        &["--record", "file", "--reaction-graph"],
+        &["--record", "file", "--timeout", "1s"],
         &["--freshness-budget-ms", "200"],
         &["--replay", "file", "--freshness-budget-ms", "0"],
         &[
@@ -62,7 +56,6 @@ fn tracker_cli_limits_recording_to_replay() -> Result<()> {
     for args in [
         &["--synthetic"][..],
         &["--delay-ms", "10"],
-        &["--cpu"],
         &["--timeout", "1s"],
         &["--reaction-graph"],
     ] {
@@ -79,17 +72,16 @@ fn tracker_cli_limits_recording_to_replay() -> Result<()> {
 #[test]
 fn disconnected_worker_fails_the_run() -> Result<()> {
     let app = application::declare()?;
-    let graph = live::select(
-        &app,
-        Devices {
-            delay_ms: Some(150),
-            camera: Box::new(|| {
+    let graph = app
+        .live(
+            crate::ScenarioConfig::interactive(Some(150)),
+            Box::new(|| {
                 let (stop, stopped) = mpsc::channel::<()>();
                 Ok(Device {
-                    operation: Box::new(move || {
+                    operation: Box::new(move |clock| {
                         match stopped.recv_timeout(Duration::from_millis(20)) {
                             Err(mpsc::RecvTimeoutError::Timeout) => {
-                                Ok((Instant::now(), crate::synthetic::scene(false)))
+                                Ok((clock.elapsed(), crate::synthetic::scene(false)))
                             }
                             _ => anyhow::bail!("read interrupted"),
                         }
@@ -97,14 +89,7 @@ fn disconnected_worker_fails_the_run() -> Result<()> {
                     stop: Box::new(move || drop(stop)),
                 })
             }),
-            start: Instant::now(),
-            viewer: Box::new(|| {
-                Ok(Device {
-                    operation: Box::new(|_| Ok(())),
-                    stop: Box::new(|| {}),
-                })
-            }),
-            detector: Box::new(|worker, reply, _| {
+            Box::new(|worker, reply, _| {
                 let (frame, delay) = worker.recv_timeout(Duration::from_secs(2)).unwrap();
                 assert_eq!(delay, Duration::from_millis(150));
                 // The first transfer succeeded. Only the next transfer can report failure.
@@ -116,9 +101,9 @@ fn disconnected_worker_fails_the_run() -> Result<()> {
                     })
                     .unwrap();
             }),
-        },
-    )?
-    .compile()?;
+            Display::Headless,
+        )?
+        .compile()?;
     let run = Runner::default()
         .with_timeout(Duration::from_secs(3))
         .run_compiled(graph);
@@ -126,10 +111,10 @@ fn disconnected_worker_fails_the_run() -> Result<()> {
     Ok(())
 }
 
-// The test sends Quit only after observing the stale image.
+// Record the source tags for comparison with the zero-delay command deliveries.
 #[derive(Reactor)]
 #[reactor(interface = CommandPorts, resources = TestKeys, config = mpsc::Sender<PhysicalSender<Command>>)]
-struct TestCommands;
+struct TestCommands(Vec<Tag>);
 
 #[derive(Default, Resources)]
 struct TestKeys {
@@ -144,35 +129,58 @@ impl TestCommands {
         #[sender(key)] keys: PhysicalSender<Command>,
     ) -> Self {
         sender.send(keys).unwrap();
-        Self
+        Self(Vec::new())
     }
 
     #[reaction]
-    fn forward(&self, #[trigger(key)] key: &Command, mut command: Out<Command>) -> ReactionResult {
+    fn forward(
+        &mut self,
+        #[trigger(key)] key: &Command,
+        tag: Tag,
+        mut command: Out<Command>,
+    ) -> ReactionResult {
+        self.0.push(tag);
         command.set(*key)
     }
 }
 
 #[test]
-fn expired_camera_reply_keeps_its_image_and_discards_its_boxes() -> Result<()> {
+fn live_capture_records_only_delivered_inputs_and_preserves_stale_frame_identity() -> Result<()> {
+    use crate::components::{camera::controlled::ControlledCamera, display::Viewer};
+    use boomerang::replay::Mcap;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("session.mcap");
+    let config = crate::LiveConfig::new(None, true);
+    let (replaced, pending) = mpsc::channel();
     let (output, updates) = mpsc::channel();
     let (stop, stopped) = mpsc::channel();
     let (released, release) = mpsc::channel();
-    let start = Instant::now() - Duration::from_secs(1);
+    let (sample, sampled) = mpsc::channel();
     let app = application::declare()?;
     let devices = Devices {
-        delay_ms: None,
         camera: Box::new(move || {
-            let mut image = Some(Image {
-                width: 1,
-                height: 1,
-                rgb: vec![1, 2, 3],
-            });
+            let mut frames = [vec![0, 0, 0], vec![1, 2, 3]].into_iter().enumerate();
             Ok(Device {
-                operation: Box::new(move || {
-                    if let Some(image) = image.take() {
-                        return Ok((start, image));
+                operation: Box::new(move |clock| {
+                    if let Some((index, rgb)) = frames.next() {
+                        if index == 1 {
+                            thread::sleep(Duration::from_millis(10));
+                        }
+                        let captured = clock.elapsed();
+                        if index == 1 {
+                            sample.send(captured)?;
+                            thread::sleep(Duration::from_millis(110));
+                        }
+                        return Ok((
+                            captured,
+                            Image {
+                                width: 1,
+                                height: 1,
+                                rgb,
+                            },
+                        ));
                     }
+                    replaced.send(())?;
                     stopped.recv_timeout(Duration::from_secs(5))?;
                     released.send(())?;
                     anyhow::bail!("read interrupted")
@@ -182,7 +190,6 @@ fn expired_camera_reply_keeps_its_image_and_discards_its_boxes() -> Result<()> {
                 }),
             })
         }),
-        start,
         detector: inference::worker(|_| {
             Ok(vec![Detection {
                 class: ObjectClass::Person,
@@ -202,13 +209,20 @@ fn expired_camera_reply_keeps_its_image_and_discards_its_boxes() -> Result<()> {
         }),
     };
     let (sender, input) = mpsc::channel();
-    let graph = devices
-        .bind(&app)?
+    let graph = app
+        .processing(
+            config.scenario,
+            None,
+            devices.detector,
+            Display::Viewer(devices.viewer),
+        )?
+        .bind::<ControlledCamera>(&app.camera, (devices.camera, pending))?
         .bind::<TestCommands>(&app.commands, sender)?
+        .record(config.capture(&app.streams, &path)?)
         .compile()?;
     let script = thread::spawn(move || {
         let limit = Duration::from_secs(2);
-        let quit = input.recv_timeout(limit).unwrap();
+        let keys = input.recv_timeout(limit).unwrap();
         loop {
             let status = updates.recv_timeout(limit).unwrap().status;
             if let Some(obs) = status.observation {
@@ -219,15 +233,111 @@ fn expired_camera_reply_keeps_its_image_and_discards_its_boxes() -> Result<()> {
                 break;
             }
         }
-        assert!(quit.send(Command::Quit).is_ok());
+        assert!(keys.send(Command::Delay).is_ok());
+        loop {
+            let update = updates.recv_timeout(limit).unwrap();
+            if !update.settings.delay.is_zero() {
+                break;
+            }
+        }
+        // Leave enough time for a fresh physical reply in the second run.
+        thread::sleep(Duration::from_millis(200));
+        assert!(keys.send(Command::Quit).is_ok());
     });
     let run = Runner::default()
         .with_timeout(Duration::from_secs(4))
         .run_compiled(graph);
     let joined = script.join();
-    drop(run?);
+    let run = run?;
+    let delivered = run.state::<ControlledCamera>("camera").unwrap().delivered;
+    let tags = run.state::<TestCommands>("commands").unwrap().0.clone();
+    let report = run.recording_report().unwrap();
+    assert!(report.failure.is_none());
+    let boundary = report.boundary.unwrap();
+    drop(run);
     release.try_recv()?;
     joined.unwrap();
+
+    let inspected = Mcap::inspect(&path, Some("vision/frame"))?.recording;
+    assert_eq!(inspected.streams.len(), 2);
+    let fresh = application::declare()?;
+    let loaded = Mcap::open(&path)?.load::<crate::LiveConfig>(fresh.topology())?;
+    assert_eq!(loaded.configuration(), &config);
+    assert_eq!(
+        loaded.provenance().topology.as_deref(),
+        Some(application::TOPOLOGY)
+    );
+    let history = loaded.history();
+    let [frame] = history.events(&fresh.streams.frame)? else {
+        panic!("expected one delivered frame after camera slot replacement")
+    };
+    assert_eq!(Some(frame.tag), delivered);
+    assert_eq!(frame.value.id, 2);
+    assert_eq!(frame.value.captured, sampled.try_recv()?);
+    assert!(frame.value.captured <= frame.tag.offset());
+    assert_eq!(
+        *frame.value.image,
+        Image {
+            width: 1,
+            height: 1,
+            rgb: vec![1, 2, 3]
+        }
+    );
+    let stream = inspected
+        .streams
+        .iter()
+        .find(|s| s.channel.path == "vision/frame")
+        .unwrap();
+    assert_eq!(stream.first, Some(frame.tag));
+    let commands = history.events(&fresh.streams.command)?;
+    assert_eq!(
+        commands.iter().map(|e| e.value).collect::<Vec<_>>(),
+        [Command::Delay, Command::Quit]
+    );
+    assert_eq!(commands.iter().map(|e| e.tag).collect::<Vec<_>>(), tags);
+    assert!(frame.tag < commands[0].tag);
+    // Native shutdown can use a later clock sample than the Quit delivery.
+    assert!(boundary > commands[1].tag);
+    assert_eq!(history.requested_boundary()?, boundary);
+
+    // The same capture now has a larger budget. Only new detector outputs can
+    // produce a fresh observation because the file has no reply channel.
+    let footage = crate::footage::Footage::open(&fresh, Mcap::open(&path)?, Some(2000))?;
+    let detector = inference::worker(|image| {
+        assert_eq!(image.rgb, [1, 2, 3]);
+        Ok(Vec::new())
+    });
+    let replay =
+        Runner::default().run_compiled(footage.compile(&fresh, detector, Display::Headless)?)?;
+    let totals = footage.results(&replay)?;
+    assert_eq!(
+        (
+            totals.requests,
+            totals.replies,
+            totals.stale,
+            totals.transitions
+        ),
+        (1, 1, 0, 0)
+    );
+    assert!(totals.max_age > config.scenario.freshness_budget);
+    assert_eq!(totals.age_ns, totals.max_age.as_nanos());
+    assert!(replay.state::<Camera>("camera").is_none());
+    assert!(replay
+        .state::<crate::components::commands::Keyboard>("commands")
+        .is_none());
+    assert!(replay.state::<Viewer>("display").is_none());
+    drop(replay);
+
+    // Quit must release the worker even when the last request has no reply.
+    let blocked: inference::DetectorLoop = Box::new(|requests, _, stopped| {
+        let (frame, _) = requests.recv().unwrap();
+        assert_eq!(frame.id, 2);
+        assert!(stopped.recv().is_err());
+    });
+    let replay =
+        Runner::default().run_compiled(footage.compile(&fresh, blocked, Display::Headless)?)?;
+    let totals = footage.results(&replay)?;
+    assert_eq!((totals.requests, totals.replies), (1, 0));
     Ok(())
 }
 
@@ -237,144 +347,15 @@ fn lost_camera_fails_the_run_and_releases_the_device() -> Result<()> {
     let mut app = boomerang::TopologyBuilder::new("capture")?;
     let open: OpenDevice<ReadFrame> = Box::new(move || {
         Ok(Device {
-            operation: Box::new(|| anyhow::bail!("camera disconnected")),
+            operation: Box::new(|_| anyhow::bail!("camera disconnected")),
             stop: Box::new(move || released.send(()).unwrap()),
         })
     });
-    app.component::<Camera>("camera", (Instant::now(), open))?;
+    app.component::<Camera>("camera", open)?;
     let result = Runner::default()
         .with_timeout(Duration::from_secs(2))
         .run(app.finish()?);
     assert_eq!(result.err().unwrap().to_string(), "camera capture failed");
     release.try_recv()?;
-    Ok(())
-}
-
-#[test]
-fn logical_recording_rejects_the_interactive_keyboard_before_startup() -> Result<()> {
-    let app = application::declare()?;
-    let error = crate::deployments::synthetic::select(&app, None)?
-        .record(replay::capture(&app.streams))
-        .compile()
-        .unwrap_err();
-    assert!(error.to_string().contains("physical actions"), "{error}");
-    Ok(())
-}
-
-#[test]
-fn restored_settings_drive_processing() -> Result<()> {
-    use crate::scenario::ScenarioConfig;
-    use boomerang::{replay::Mcap, RecordingBundle};
-    let app = application::declare()?;
-    let mut config = ScenarioConfig::scripted();
-    config.initial_mode = Tracking;
-    assert!(scripted::select(&app, &config).is_err());
-    config.initial_mode = Idle;
-    config.freshness_budget = Duration::from_millis(190);
-    config.initial_delay = Some(Duration::from_millis(125));
-    config.simulated_delay = Duration::from_millis(350);
-    let compiled = scripted::select(&app, &config)?
-        .record(replay::capture(&app.streams))
-        .compile()?;
-    let original = Runner::logical().run_compiled(compiled)?.into_recording()?;
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("settings.mcap");
-    let bundle = RecordingBundle::new(config, original)
-        .with_source(application::TOPOLOGY, Some("abc123".into()));
-    Mcap::write(&path, &bundle)?;
-    let fresh = application::declare()?;
-    let loaded = Mcap::open(&path)?.load::<ScenarioConfig>(fresh.topology())?;
-    assert_eq!(loaded.provenance(), bundle.provenance());
-    assert_ne!(loaded.configuration(), &ScenarioConfig::scripted());
-    assert_eq!(loaded.configuration(), &config);
-    let compiled = replay::select(&fresh, loaded.configuration(), loaded.history())?
-        .record(replay::capture(&fresh.streams))
-        .compile()?;
-    let run = Runner::logical().run_compiled(compiled)?;
-    assert!(run.state::<scripted::Script>("commands").is_none());
-    assert!(run
-        .state::<crate::components::camera::SyntheticCamera>("camera")
-        .is_none());
-    let events = &run.state::<History>("display").unwrap().0;
-    assert_eq!(Some(events[0].settings.delay), config.initial_delay);
-    assert!(events
-        .iter()
-        .any(|event| event.settings.delay == config.simulated_delay));
-    let first = events
-        .iter()
-        .find_map(|update| update.status.observation.as_ref())
-        .unwrap();
-    assert!(!first.stale);
-    assert!(first.latency > ScenarioConfig::scripted().freshness_budget);
-
-    Ok(())
-}
-
-#[test]
-fn playback_without_references_preserves_immediate_lineage() -> Result<()> {
-    let app = application::declare()?;
-    let config = crate::scenario::ScenarioConfig::scripted();
-    let deployment = scripted::select(&app, &config)?.record(
-        boomerang::Recording::persistent()
-            .capture(&app.streams.command)
-            .capture(&app.streams.frame)
-            .finish(),
-    );
-    let history = Runner::logical()
-        .run_compiled(deployment.compile()?)?
-        .into_recording()?;
-    let dir = tempfile::tempdir()?;
-    let path = dir.path().join("inputs.mcap");
-    boomerang::replay::Mcap::write(&path, &boomerang::RecordingBundle::new(config, history))?;
-    let child = dir.path().join("child.mcap");
-    let grandchild = dir.path().join("grandchild.mcap");
-    let replay = || crate::Replay::open(&path);
-    let budget = Duration::from_millis(200);
-    for invalid in [Duration::ZERO, config.freshness_budget] {
-        assert!(replay()?.with_freshness_budget(invalid).is_err());
-    }
-    assert!(replay()?
-        .with_freshness_budget(budget)?
-        .with_freshness_budget(Duration::from_millis(300))
-        .is_err());
-    replay()?.with_freshness_budget(budget)?.record(&child)?;
-    crate::Replay::open(&child)?.record(&grandchild)?;
-    for (source, output) in [(&path, &child), (&child, &grandchild)] {
-        let bundle = boomerang::replay::Mcap::open(output)?
-            .load::<crate::scenario::ScenarioConfig>(app.topology())?;
-        assert_eq!(bundle.configuration().freshness_budget, budget);
-        assert_eq!(
-            bundle.recorded_override::<crate::FreshnessOverride>()?,
-            (output == &child).then_some(crate::FreshnessOverride {
-                original: config.freshness_budget,
-                replacement: budget
-            })
-        );
-        assert_eq!(
-            bundle.parent_digest(),
-            Some(*blake3::hash(&std::fs::read(source)?).as_bytes())
-        );
-    }
-    Ok(())
-}
-
-#[test]
-fn recorded_reply_preserves_frame_and_detector_result() -> Result<()> {
-    let codec = Reply::persistence().expect("persistent reply");
-    for detections in [
-        Ok(vec![Detection {
-            class: ObjectClass::Other("bike".into()),
-            confidence: 0.75,
-            min: [0.1, 0.2],
-            size: [0.3, 0.4],
-        }]),
-        Err("detector unavailable".to_owned()),
-    ] {
-        let reply = Reply { id: 38, detections };
-        let bytes = (codec.encode)(&reply)?;
-        let decoded = (codec.decode)(&bytes)?.downcast::<Reply>().unwrap();
-        assert_eq!(decoded.id, reply.id);
-        assert_eq!(decoded.detections, reply.detections);
-    }
     Ok(())
 }

@@ -1,7 +1,10 @@
 //! Settings that determine the initial state and timing of the processing subsystem.
+use crate::application::Streams;
 use crate::policy::Phase;
 use anyhow::{ensure, Result};
+use boomerang::{replay::Mcap, Capture, Recording};
 use facet::Facet;
+use std::path::Path;
 use std::time::Duration;
 
 /// Reproduce the processing conditions independently of current defaults.
@@ -21,16 +24,6 @@ pub struct ScenarioConfig {
 }
 
 impl ScenarioConfig {
-    /// Hold a reply across a full 200 ms degraded sampling period.
-    pub fn scripted() -> Self {
-        Self {
-            freshness_budget: Duration::from_millis(100),
-            initial_delay: None,
-            simulated_delay: Duration::from_millis(450),
-            initial_mode: Phase::Idle,
-        }
-    }
-
     /// Interactive controls restore the requested delay after a toggle.
     pub fn interactive(initial_ms: Option<u64>) -> Self {
         let initial_delay = initial_ms.map(Duration::from_millis);
@@ -53,27 +46,54 @@ impl ScenarioConfig {
     }
 }
 
-/// Explicit budget change applied to one replay execution.
-#[derive(Clone, Copy, Debug, PartialEq, Facet)]
-pub struct FreshnessOverride {
-    /// Freshness limit from the source recording.
-    #[facet(proxy = boomerang_codec::DurationProxy)]
-    pub original: Duration,
-    /// Freshness limit used for this execution.
-    #[facet(proxy = boomerang_codec::DurationProxy)]
-    pub replacement: Duration,
+/// Burn execution backend selected for live inference.
+#[derive(Clone, Copy, Debug, Facet, PartialEq)]
+#[repr(u8)]
+pub enum DetectorBackend {
+    /// CPU inference through Burn Flex.
+    Flex,
+    /// GPU inference through Burn WGPU.
+    Wgpu,
 }
 
-impl FreshnessOverride {
-    pub(crate) fn new(original: Duration, replacement: Duration) -> Result<Self> {
-        ensure!(!replacement.is_zero(), "freshness budget must be positive");
-        ensure!(
-            replacement != original,
-            "freshness budget matches the source"
-        );
-        Ok(Self {
-            original,
-            replacement,
-        })
+impl DetectorBackend {
+    pub(crate) fn select(cpu: bool) -> Self {
+        if cpu {
+            Self::Flex
+        } else {
+            Self::Wgpu
+        }
+    }
+}
+
+/// Initial settings for typed readback of a live input recording.
+#[derive(Clone, Copy, Debug, Facet, PartialEq)]
+pub struct LiveConfig {
+    /// Effective tracker settings before the first command.
+    pub scenario: ScenarioConfig,
+    /// Inference backend used during capture.
+    pub backend: DetectorBackend,
+    /// Capture and delivery offsets use the same scheduler origin.
+    pub shared_origin_version: u8,
+}
+
+impl LiveConfig {
+    pub(crate) const SHARED_ORIGIN_VERSION: u8 = 1;
+
+    pub(crate) fn new(delay_ms: Option<u64>, cpu: bool) -> Self {
+        Self {
+            shared_origin_version: Self::SHARED_ORIGIN_VERSION,
+            scenario: ScenarioConfig::interactive(delay_ms),
+            backend: DetectorBackend::select(cpu),
+        }
+    }
+
+    pub(crate) fn capture(&self, streams: &Streams, path: &Path) -> Result<Capture> {
+        Ok(Recording::persistent()
+            .configuration(self)
+            .with_source_revision(option_env!("VISION_TRACKER_REVISION"))
+            .capture(&streams.frame)
+            .capture(&streams.command)
+            .write_to(Mcap::create(path)?))
     }
 }

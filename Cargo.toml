@@ -29,8 +29,7 @@ rayon = "1.10"
 serde = { version = "1.0", default-features = false }
 serde_json = "1.0"
 crc32fast = "1"
-mcap = { version = "0.25", default-features = false }
-same-file = "1"
+mcap = { version = "0.26", default-features = false }
 tempfile = "3"
 thiserror = { version = "2.0", default-features = false }
 toml = "1.1"
@@ -99,6 +98,7 @@ members = [
     "examples/cosimulation",
     "examples/parallel-fanout",
     "examples/vision-tracker",
+    "examples/vision-tracker-scenario",
     "examples/snake",
     "examples/snake/game",
     "examples/snake/keyboard",

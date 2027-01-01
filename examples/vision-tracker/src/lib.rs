@@ -1,9 +1,7 @@
-//! Vision tracker application and independent scenario authoring.
-mod analysis;
+//! Track people from a camera or replay recorded camera inputs.
 mod application;
 mod components;
-mod deployments;
-mod execution;
+mod footage;
 mod interfaces;
 #[cfg(feature = "live")]
 mod live;
@@ -15,44 +13,20 @@ mod synthetic;
 mod tests;
 mod worker;
 
-#[cfg(test)]
-#[path = "bin/vision-tracker-scenario/schedule.rs"]
-mod schedule;
-
-pub use analysis::{compare_freshness, FreshnessReport, RunSummary, StatusDifference};
 pub use application::declare;
-pub use execution::Replay;
-pub use messages::{Command, Frame, Status};
+pub use messages::{Command, Frame};
 pub use policy::Phase;
-pub use scenario::{FreshnessOverride, ScenarioConfig};
+pub use scenario::{DetectorBackend, LiveConfig, ScenarioConfig};
 pub use synthetic::{scene, FRAME_PERIOD};
 
 use anyhow::Result;
 use boomerang_util::runner::RunnerCli;
 use clap::Parser;
 
-#[derive(Clone, Copy, clap::ValueEnum)]
-enum Feedback {
-    Strict,
-    Validated,
-    OpenLoop,
-}
-
-impl From<Feedback> for boomerang::FeedbackPolicy {
-    fn from(policy: Feedback) -> Self {
-        match policy {
-            Feedback::Strict => Self::Strict,
-            Feedback::Validated => Self::Validated,
-            Feedback::OpenLoop => Self::OpenLoop,
-        }
-    }
-}
-
 #[derive(Parser)]
-#[command(group(clap::ArgGroup::new("playback")
+#[command(group(clap::ArgGroup::new("execution")
     .args(["replay", "record"])
-    .multiple(true)
-    .conflicts_with_all(["synthetic", "delay_ms", "cpu", "timeout", "reaction_graph"])))]
+    .conflicts_with_all(["synthetic", "timeout", "reaction_graph", "fast_forward"])))]
 struct TrackerOptions {
     /// Run the keyboard-driven synthetic camera.
     #[arg(long)]
@@ -60,23 +34,17 @@ struct TrackerOptions {
     /// Start with extra inference latency. Press d to toggle it.
     #[arg(long)]
     delay_ms: Option<u64>,
-    /// Save the complete replay execution to MCAP.
-    #[arg(long, requires = "replay")]
+    /// Save delivered camera frames and keyboard commands to MCAP.
+    #[arg(long)]
     record: Option<std::path::PathBuf>,
-    /// Save the delivered replies and feedback evidence for isolated replay.
-    #[arg(long, requires = "record", conflicts_with = "profile", value_parser = ["tracker"])]
-    capture_boundary: Option<String>,
-    /// Replay the vision root alone and compare all tracker statuses.
-    #[arg(long, requires = "replay", value_parser = ["tracker"])]
-    profile: Option<String>,
-    /// Select feedback verification for the profile (default strict).
-    #[arg(long, requires = "profile", value_enum)]
-    feedback: Option<Feedback>,
     /// Override the recording's freshness limit in milliseconds.
     #[arg(long, requires = "replay", value_parser = clap::value_parser!(u64).range(1..))]
     freshness_budget_ms: Option<u64>,
-    /// Recompute results from MCAP at logical speed.
-    #[arg(long)]
+    /// Run live tracking, recording or replay without the Rerun viewer.
+    #[arg(long, conflicts_with = "synthetic")]
+    headless: bool,
+    /// Run Burn on recorded camera inputs at native speed.
+    #[arg(long, conflicts_with = "delay_ms")]
     replay: Option<std::path::PathBuf>,
     #[command(flatten)]
     live: live::LiveOptions,
@@ -87,44 +55,63 @@ struct TrackerOptions {
 /// Run the tracker with the selected providers.
 pub fn run() -> Result<()> {
     let mut options = TrackerOptions::parse();
-    if let Some(path) = options.replay {
-        anyhow::ensure!(!options.runner.graph_only(), "replay requires execution");
-        use deployments::replay::Mode;
-        let _diagnostics = options.runner.start_tracing()?;
-        let feedback = options.feedback.map(boomerang::FeedbackPolicy::from);
-        let mode = if options.profile.is_some() {
-            Mode::Isolated(feedback)
-        } else if options.capture_boundary.is_some() {
-            Mode::Reference
-        } else {
-            Mode::Ordinary
-        };
-        let mut replay = Replay::open(&path).inspect_err(|error| {
-            tracing::debug!(target: "boomerang::replay", source = %path.display(), %error,
-                profile = ?options.profile, policy = ?options.profile.as_ref().map(|_| feedback.unwrap_or_default()),
-                "Cannot load replay source");
-        })?;
-        if let Some(ms) = options.freshness_budget_ms {
-            replay = replay.with_freshness_budget(std::time::Duration::from_millis(ms))?;
-        }
-        return replay.execute(mode, Some(options.runner), options.record.as_deref());
+    let graph_only = options.runner.graph_only();
+    anyhow::ensure!(
+        !graph_only || (options.record.is_none() && options.replay.is_none()),
+        "recording and playback require execution"
+    );
+    let app = declare()?;
+    #[cfg(not(feature = "live"))]
+    if options.replay.is_some() {
+        anyhow::bail!("Camera replay requires --features live.");
     }
-    let app = application::declare()?;
-    let deployment = if options.synthetic {
-        deployments::synthetic::select(&app, options.delay_ms)?
+
+    let _diagnostics = options.runner.start_tracing()?;
+    let footage = options
+        .replay
+        .map(|path| {
+            let reader = boomerang::replay::Mcap::open(path)?;
+            footage::Footage::open(&app, reader, options.freshness_budget_ms)
+        })
+        .transpose()?;
+
+    let compiled = if options.synthetic {
+        app.synthetic(ScenarioConfig::interactive(options.delay_ms))?
+            .compile()?
     } else {
-        let Some(devices) = options
-            .live
-            .prepare(options.runner.graph_only(), options.delay_ms)?
-        else {
+        let cpu = options.live.cpu;
+        // Validate the recording before loading Burn. Only bound reactors open devices.
+        let Some(devices) = options.live.prepare(graph_only)? else {
             return Ok(());
         };
-        deployments::live::select(&app, devices)?
+        let display = if options.headless {
+            application::Display::Headless
+        } else {
+            application::Display::Viewer(devices.viewer)
+        };
+        if let Some(source) = &footage {
+            source.describe(cpu);
+            source.compile(&app, devices.detector, display)?
+        } else {
+            let config = LiveConfig::new(options.delay_ms, cpu);
+            let mut deployment =
+                app.live(config.scenario, devices.camera, devices.detector, display)?;
+            if let Some(path) = options.record {
+                deployment = deployment.record(config.capture(&app.streams, &path)?);
+            }
+            deployment.compile()?
+        }
     };
     options
         .runner
-        .dispatch_compiled(deployment.compile()?, |runner, compiled| {
-            runner.run_compiled(compiled)?;
+        .dispatch_compiled(compiled, |runner, compiled| {
+            let run = runner.run_compiled(compiled)?;
+            if let Some(report) = run.recording_report() {
+                println!("{report}");
+            }
+            if let Some(source) = footage {
+                source.report(source.results(&run)?);
+            }
             Ok(())
         })
 }
@@ -138,16 +125,12 @@ mod live {
     #[command(after_help = HELP)]
     pub struct LiveOptions {
         #[arg(long, hide = true, conflicts_with = "synthetic")]
-        cpu: bool,
+        pub(super) cpu: bool,
     }
 
     impl LiveOptions {
-        pub fn prepare(
-            self,
-            _: bool,
-            _: Option<u64>,
-        ) -> anyhow::Result<Option<crate::deployments::live::Devices>> {
-            anyhow::bail!("This build supports --synthetic and --replay.\n{HELP}")
+        pub fn prepare(self, _: bool) -> anyhow::Result<Option<crate::application::Devices>> {
+            anyhow::bail!("This build supports --synthetic.\n{HELP}")
         }
     }
 }

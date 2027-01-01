@@ -15,6 +15,7 @@ pub struct ControlPorts {
 pub struct Controls {
     settings: Settings,
     latency: Duration,
+    pub commands: u64,
 }
 
 #[reactions]
@@ -27,6 +28,7 @@ impl Controls {
                 delay: config.initial_delay.unwrap_or_default(),
             },
             latency: config.simulated_delay,
+            commands: 0,
         }
     }
 
@@ -37,6 +39,7 @@ impl Controls {
         mut settings: Out<Settings>,
         stop: Stop,
     ) -> ReactionResult {
+        self.commands += u64::from(command.is_some());
         match command {
             Some(Command::Quit) => return stop.request(),
             Some(Command::Person) => self.settings.person = !self.settings.person,

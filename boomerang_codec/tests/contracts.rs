@@ -1,4 +1,4 @@
-use boomerang_codec::{decode, encode, schema, Result};
+use boomerang_codec::{decode, encode, encode_bounded, schema, Result};
 use facet::Facet;
 use std::time::Duration;
 
@@ -102,6 +102,10 @@ fn forward_nested_bytes() -> Result<()> {
     }
     let record = Record::Image(std::sync::Arc::new(vec![0; 65536]));
     let bytes = encode(&record)?;
+    let bounded = encode_bounded(&record, bytes.len())?;
+    assert_eq!(bounded, bytes);
+    assert!(bounded.capacity() <= bytes.len());
+    assert!(encode_bounded(&record, bytes.len() - 1).is_err());
     assert_eq!(decode::<Record>(&bytes)?, record);
     let accepted = boomerang_codec::validate::<Record>(&bytes)?;
     assert!(std::ptr::eq(accepted, bytes.as_slice()));
@@ -112,6 +116,14 @@ fn forward_nested_bytes() -> Result<()> {
 #[test]
 fn pointer_collections_obey_element_limit() -> Result<()> {
     use std::sync::Arc;
+    #[derive(facet::Facet)]
+    #[repr(align(64))]
+    struct Aligned(u32);
+    let value = Arc::new(Aligned(7));
+    assert_eq!(
+        boomerang_codec::decoded_bytes::<Arc<Aligned>>(&encode(&value)?)?,
+        size_of::<Arc<Aligned>>() + 128
+    );
     let bytes = encode(&vec![0u8; 1_000_001])?;
     assert_eq!(schema::<Vec<u8>>()?, schema::<Vec<Arc<u8>>>()?);
     assert!(decode::<Vec<Arc<u8>>>(&bytes).is_err());

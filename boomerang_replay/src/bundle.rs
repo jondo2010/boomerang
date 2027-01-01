@@ -41,13 +41,7 @@ impl<C> RecordingBundle<C> {
             change: None,
             configuration,
             history,
-            provenance: Provenance {
-                revision: None,
-                build: env!("CARGO_PKG_VERSION").into(),
-                target: std::env::consts::ARCH.into(),
-                platform: std::env::consts::OS.into(),
-                topology: None,
-            },
+            provenance: Provenance::current(),
         }
     }
     /// Emit payload-free diagnostics for a successful storage operation.
@@ -150,5 +144,18 @@ impl<C> RecordingBundle<C> {
     /// Inspect the original capture environment.
     pub fn provenance(&self) -> &Provenance {
         &self.provenance
+    }
+}
+
+impl Provenance {
+    /// Capture the current build environment.
+    pub(crate) fn current() -> Self {
+        Provenance {
+            revision: None,
+            build: env!("CARGO_PKG_VERSION").into(),
+            target: std::env::consts::ARCH.into(),
+            platform: std::env::consts::OS.into(),
+            topology: None,
+        }
     }
 }

@@ -60,10 +60,30 @@ pub(crate) fn expand(
     let initializer = model.init.as_ref().map(|init| {
         let id = &init.id;
         let args: Vec<_> = (0..paths.len()).map(|i| quote::format_ident!("sender_{i}")).collect();
-        let call = quote!(Self::#id(config #(, #args)*));
+        let mut arguments = args.clone();
+        if let Some(index) = init.clock {
+            arguments.insert(index, quote::format_ident!("clock"));
+        }
+        let call = quote!(Self::#id(config #(, #arguments)*));
         let result = if init.fallible { call } else { quote!(::core::result::Result::Ok(#call)) };
         let config = quote!(<Self::Declaration as #api::Reactor>::Config);
-        if paths.is_empty() {
+        if init.clock.is_some() {
+            quote! {
+                #api::__hosted_items! {
+                    impl #imp #api::HostedInitialize for #state #bounds {
+                        const REQUIRES_CLOCK: bool = true;
+                        fn bind(inputs: &mut #api::SenderBindings<'_>) -> ::core::result::Result<
+                            impl FnOnce(#config, ::core::option::Option<#api::ExecutionClock>) -> ::core::result::Result<Self,#api::Error> + 'static, #api::Error> {
+                            #(let #args: #sender_types = inputs.sender(#paths)?;)*
+                            Ok(move |config, clock: ::core::option::Option<#api::ExecutionClock>| {
+                                let clock = clock.ok_or("#[clock] requires native pacing")?;
+                                #result
+                            })
+                        }
+                    }
+                }
+            }
+        } else if paths.is_empty() {
             let initialize = quote_spanned!(init.span=>Initialize);
             quote! {impl #imp #api::#initialize for #state #bounds{
                 fn initialize(config:#config)->::core::result::Result<Self,#api::Error>{#result}
@@ -79,9 +99,9 @@ pub(crate) fn expand(
                 #api::__hosted_items! {
                     impl #imp #api::HostedInitialize for #state #bounds {
                         fn bind(inputs: &mut #api::SenderBindings<'_>) -> ::core::result::Result<
-                            impl FnOnce(#config) -> ::core::result::Result<Self,#api::Error> + 'static, #api::Error> {
+                            impl FnOnce(#config, ::core::option::Option<#api::ExecutionClock>) -> ::core::result::Result<Self,#api::Error> + 'static, #api::Error> {
                             let senders = (#(inputs.sender(#paths)?,)*);
-                            Ok(move |config| <Self as #api::InitializeWithSenders>::initialize_with_senders(config, senders))
+                            Ok(move |config, _| <Self as #api::InitializeWithSenders>::initialize_with_senders(config, senders))
                         }
                     }
                 }

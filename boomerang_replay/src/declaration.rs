@@ -1,6 +1,6 @@
 //! Bind canonical codecs to declaration-local observations.
 use super::*;
-use boomerang_codec::{decode, encode, schema, Schema};
+use boomerang_codec::{decode, encode, encode_bounded, schema, Schema};
 use boomerang_identity::StablePathSegment;
 use std::sync::Mutex;
 
@@ -39,8 +39,14 @@ pub struct PayloadCodec {
     pub schema: fn() -> Result<Schema>,
     /// Encode an event value from the typed vector.
     pub encode: fn(&dyn Any) -> Result<Vec<u8>>,
+    /// Encode a stream event within its byte budget.
+    pub encode_bounded: fn(&dyn Any, usize) -> Result<Vec<u8>>,
     /// Decode exactly one canonical payload.
     pub decode: fn(&[u8]) -> Result<Box<dyn Any>>,
+    /// Decode a transferable value without cloning its collections.
+    pub transfer: fn(&[u8]) -> Result<Box<dyn Any + Send + Sync>>,
+    /// Reserve queue space before decoding this occurrence.
+    pub decoded_bytes: fn(&[u8]) -> Result<usize>,
     /// Construct a typed event vector.
     pub(super) empty: fn() -> Box<dyn History>,
 }
@@ -52,6 +58,14 @@ impl PayloadCodec {
             ty: TypeId::of::<T>(),
             schema: schema::<T>,
             encode: |v| encode(v.downcast_ref::<T>().context("wrong persistence payload")?),
+            encode_bounded: |v, limit| {
+                encode_bounded(
+                    v.downcast_ref::<T>().context("wrong persistence payload")?,
+                    limit,
+                )
+            },
+            transfer: |bytes| Ok(Box::new(decode::<T>(bytes)?)),
+            decoded_bytes: boomerang_codec::decoded_bytes::<T>,
             decode: |bytes| Ok(Box::new(decode::<T>(bytes)?)),
             empty: || Box::new(Arc::new(Vec::<RecordedEvent<T>>::new())),
         }

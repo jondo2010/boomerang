@@ -24,6 +24,8 @@ mod provider;
 mod replay;
 #[cfg(feature = "replay")]
 pub use boundary::*;
+#[cfg(feature = "replay")]
+pub use replay::ReplaySource;
 
 #[cfg(feature = "replay")]
 use replay::Adapter;

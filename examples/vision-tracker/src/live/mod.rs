@@ -3,15 +3,14 @@ mod capture;
 mod detector;
 mod viewer;
 
-use crate::{components::inference, deployments::live::Devices};
+use crate::{application::Devices, components::inference};
 use anyhow::Result;
-use std::time::Instant;
 
 #[derive(clap::Args)]
 pub struct LiveOptions {
-    /// Use Burn's CPU backend for live inference.
+    /// Use Burn's CPU backend for capture or replay.
     #[arg(long, conflicts_with = "synthetic")]
-    cpu: bool,
+    pub(super) cpu: bool,
     #[arg(long, hide = true, conflicts_with_all = ["record", "replay"])]
     camera_source: bool,
     #[arg(long, hide = true, conflicts_with_all = ["record", "replay"])]
@@ -21,7 +20,7 @@ pub struct LiveOptions {
 }
 
 impl LiveOptions {
-    pub fn prepare(self, graph_only: bool, delay_ms: Option<u64>) -> Result<Option<Devices>> {
+    pub fn prepare(self, graph_only: bool) -> Result<Option<Devices>> {
         let detector: inference::DetectorLoop = if graph_only {
             // Compilation needs the live reactor types, but never starts their workers.
             Box::new(|_, _, _| unreachable!("export cannot start the detector"))
@@ -40,8 +39,6 @@ impl LiveOptions {
             camera: Box::new(capture::open),
             detector,
             viewer: Box::new(viewer::open),
-            start: Instant::now(),
-            delay_ms,
         }))
     }
 }

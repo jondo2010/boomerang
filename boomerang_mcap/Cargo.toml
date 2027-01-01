@@ -13,19 +13,20 @@ hosted-tracing = ["dep:tracing", "boomerang_replay/hosted-tracing"]
 tracing = { workspace = true, optional = true }
 anyhow.workspace = true
 blake3.workspace = true
+boomerang_identity.workspace = true
 boomerang_replay = { workspace = true, features = ["persistence"] }
 facet.workspace = true
 mcap.workspace = true
 serde_json.workspace = true
+tempfile.workspace = true
 
 crc32fast.workspace = true
 boomerang_runtime.workspace = true
 
-[dev-dependencies]
 boomerang_codec.workspace = true
-boomerang_identity.workspace = true
+
+[dev-dependencies]
 boomerang_runtime_types.workspace = true
-tempfile.workspace = true
 
 [lints]
 workspace = true

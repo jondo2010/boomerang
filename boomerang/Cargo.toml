@@ -19,7 +19,7 @@ mcap = ["persistence", "dep:boomerang_mcap"]
 ## Bind typed payload codecs to replay declarations.
 persistence = ["replay", "dep:facet", "boomerang_replay/persistence"]
 
-## Record and replay typed streams during logical hosted execution.
+## Record hosted observations and replay typed logical inputs.
 replay = [
     "hosted",
     "boomerang_runtime/replay",

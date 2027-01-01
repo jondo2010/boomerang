@@ -1,9 +1,16 @@
 //! Declare the five component roles once. Deployments supply their implementations.
 use crate::scenario::ScenarioConfig;
 use crate::{
-    components::{tracker::Clock, vision::VisionTracker},
+    components::{
+        camera::{Camera, ReadFrame, SyntheticCamera},
+        commands::Keyboard,
+        display::{DisplaySink, Terminal, Viewer},
+        inference::{self, Detector, DetectorLoop},
+        vision::VisionTracker,
+    },
     interfaces::{CameraPorts, CommandPorts, DisplayPorts, InferencePorts, VisionPorts},
-    messages::{Command, Frame, Reply, Settings, Status},
+    messages::{Command, Frame},
+    worker::OpenDevice,
 };
 use anyhow::Result;
 use boomerang::{
@@ -36,10 +43,6 @@ pub fn declare() -> Result<Application> {
     let streams = Streams {
         command: app.record_delivery(&vision.ports.command)?,
         frame: app.record_delivery(&vision.ports.frame)?,
-        reply: app.record_delivery(&vision.ports.reply)?,
-        settings: app.record_publication(&vision.ports.settings)?,
-        request: app.record_publication(&vision.ports.request)?,
-        status: app.record_publication_at("vision/tracker", "status")?,
     };
     Ok(Application {
         topology: app.finish()?,
@@ -69,22 +72,63 @@ impl Application {
     pub fn topology(&self) -> &DeferredApplication {
         &self.topology
     }
-    /// Every deployment runs the same composite with its own time and latency settings.
-    pub fn deployment(&self, clock: Clock, config: ScenarioConfig) -> Result<Deployment<'_>> {
+
+    // Live inputs and recorded deliveries drive the same tracker and detector.
+    pub(crate) fn processing(
+        &self,
+        config: ScenarioConfig,
+        report_until: Option<Tag>,
+        detector: DetectorLoop,
+        display: Display,
+    ) -> Result<Deployment<'_>> {
         config.validate()?;
-        self.topology()
+        let deployment = self
+            .topology
             .deployment()
-            .bind::<VisionTracker>(&self.vision, (clock, config))
+            .bind::<VisionTracker>(&self.vision, (config, report_until))?
+            .bind::<Detector>(&self.inference, detector)?;
+        match display {
+            Display::Viewer(open) => deployment.bind::<Viewer>(&self.display, open),
+            Display::Headless => {
+                deployment.bind::<crate::components::display::Headless>(&self.display, ())
+            }
+            Display::Terminal => deployment.bind::<Terminal>(&self.display, ()),
+        }
     }
+
+    pub(crate) fn live(
+        &self,
+        config: ScenarioConfig,
+        camera: OpenDevice<ReadFrame>,
+        detector: DetectorLoop,
+        display: Display,
+    ) -> Result<Deployment<'_>> {
+        self.processing(config, None, detector, display)?
+            .bind::<Camera>(&self.camera, camera)?
+            .bind::<Keyboard>(&self.commands, false)
+    }
+
+    pub(crate) fn synthetic(&self, config: ScenarioConfig) -> Result<Deployment<'_>> {
+        let detector = inference::worker(|image| Ok(crate::synthetic::detect(image)));
+        self.processing(config, None, detector, Display::Terminal)?
+            .bind::<SyntheticCamera>(&self.camera, ())?
+            .bind::<Keyboard>(&self.commands, true)
+    }
+}
+
+pub(crate) enum Display {
+    Viewer(OpenDevice<DisplaySink>),
+    Headless,
+    Terminal,
+}
+
+pub(crate) struct Devices {
+    pub camera: OpenDevice<ReadFrame>,
+    pub detector: DetectorLoop,
+    pub viewer: OpenDevice<DisplaySink>,
 }
 
 pub struct Streams {
     pub command: Stream<Command>,
     pub frame: Stream<Frame>,
-    /// Detector responses as delivered to the tracker.
-    pub reply: Stream<Reply>,
-    /// Control outputs that configure inference and camera providers.
-    pub settings: Stream<Settings>,
-    pub request: Stream<Frame>,
-    pub status: Stream<Status>,
 }

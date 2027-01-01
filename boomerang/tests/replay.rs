@@ -92,6 +92,26 @@ impl Sink {
     }
 }
 
+#[derive(Default, Reactor)]
+#[reactor(interface = Ports)]
+struct PhysicalSink(Vec<(Tag, u32)>);
+
+#[reactions]
+impl PhysicalSink {
+    #[reaction]
+    #[effect]
+    fn receive(&mut self, tag: Tag, input: &Reading) -> DirectOutcome {
+        self.0.push((tag, input.0));
+        DirectOutcome::Committed
+    }
+
+    #[reaction]
+    fn finish(&self, input: &Reading, stop: Stop) -> ReactionResult {
+        let _ = input;
+        stop.request()
+    }
+}
+
 #[test]
 fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
     let count = Arc::new(AtomicUsize::new(0));
@@ -186,6 +206,30 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
         error.to_string().contains("incomplete candidate evidence"),
         "{error}"
     );
+    let physical = || -> Result<_> {
+        app.deployment()
+            .include_only([sink.id()])?
+            .bind::<PhysicalSink>(&sink, ())?
+            .replay_from(&reference)
+    };
+    let native = physical()?.compile()?.run(Default::default())?;
+    assert_eq!(
+        native.state::<PhysicalSink>("recorded_0").unwrap().0,
+        [(Tag::new(Duration::from_millis(7), 0), 42)]
+    );
+    assert!(physical()?
+        .record(capture())
+        .compile()?
+        .run_logical(None)
+        .is_err());
+    let guarded = app
+        .deployment()
+        .include_only([sink.id()])?
+        .replay_from(&reference)?
+        .guard_termination(&reference)?
+        .record(capture())
+        .compile()?;
+    assert!(guarded.run(Default::default()).is_err());
     let unobserved = app
         .deployment()
         .include_only([sink.id()])?
@@ -212,6 +256,7 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
                 .after(Duration::from_millis(7))])?;
         fresh.record_publication(&producer.ports.output)?;
         fresh.record_publication(&consumer.ports.value)?;
+        let boundary_input = fresh.record_delivery(&consumer.ports.input)?;
         let fresh = fresh.finish()?;
         let boundary = fresh.boundary([consumer.id()])?;
         let automatic = Recording::persistent()
@@ -228,6 +273,26 @@ fn delayed_delivery_and_shutdown_are_recomputed() -> Result<()> {
             .compile()?
             .run_logical(None)?
             .into_recording()?;
+        let indexed = Mcap::open(&path)?.stream::<u64>(&fresh)?;
+        assert_eq!(indexed.configuration(), loaded.configuration());
+        for _ in 0..2 {
+            let streamed = fresh
+                .deployment()
+                .include_only([consumer.id()])?
+                .replay_from(&indexed)?
+                .record(
+                    Recording::persistent()
+                        .capture_boundary(&boundary)?
+                        .finish(),
+                )
+                .compile()?
+                .run_logical(None)?
+                .into_recording()?;
+            actual
+                .compare(&streamed)
+                .stream(&boundary_input)?
+                .verify()?;
+        }
         let replay_path = dir.path().join("automatic.mcap");
         Mcap::write(
             &replay_path,
@@ -535,6 +600,16 @@ fn isolated_silence_and_reference_horizons() -> Result<()> {
         .compile()
         .unwrap_err();
     assert!(format!("{error:#}").contains("sink/input"));
+    let unsupported = Recording::persistent().capture(&output).write_to(
+        boomerang_replay::streaming::Destination::new("unused".into(), |_| unreachable!()),
+    );
+    let error = app
+        .deployment()
+        .replay(Replay::from(&scenario).boundary(&boundary))?
+        .record(unsupported)
+        .compile()
+        .unwrap_err();
+    assert!(error.to_string().contains("online verification"));
     let run = app
         .deployment()
         .replay(Replay::from(&scenario).boundary(&boundary))?
@@ -589,5 +664,91 @@ fn isolated_silence_and_reference_horizons() -> Result<()> {
     );
     assert_eq!(limited.state::<Sink>("sink").unwrap().latest, 0);
     assert_eq!(count.load(Ordering::SeqCst), 1);
+    Ok(())
+}
+
+#[cfg(feature = "persistence")]
+#[test]
+fn writer_failure_reaches_logical_execution_after_the_only_publication() -> Result<()> {
+    use boomerang_replay::{
+        evidence::{Completion, Event},
+        streaming::{Destination, Writer},
+    };
+    struct Full;
+    impl Writer for Full {
+        fn write(&mut self, _: Event<'_>) -> Result<()> {
+            anyhow::bail!("device full")
+        }
+        fn publish(self: Box<Self>, _: &Completion) -> Result<u64> {
+            panic!("failed writer cannot publish")
+        }
+    }
+    let mut app = TopologyBuilder::deferred("failure")?;
+    let source = app.component::<Producer>("source", (Arc::default(), 42))?;
+    let sink = app.component::<Sink>("sink", Some(100_000))?;
+    app.connections([connect(&source.ports.output, &sink.ports.input)])?;
+    let stream = app.record_publication(&source.ports.output)?;
+    let app = app.finish()?;
+    let capture = || Recording::persistent().capture(&stream);
+    let invalid = capture().configuration(&42u32).finish();
+    let error = app.deployment().record(invalid).compile().unwrap_err();
+    assert!(error.to_string().contains("write_to"));
+    let output = Destination::new("full".into(), |_| Ok(Box::new(Full)));
+    let compiled = app
+        .deployment()
+        .record(capture().write_to(output))
+        .compile()?;
+    let error = compiled.run_logical(None).err().expect("failed writer");
+    assert!(format!("{error:#}").contains("device full"), "{error:#}");
+    Ok(())
+}
+
+/// A logical run must wait between turns even when the file contains back-to-back microsteps.
+#[cfg(feature = "mcap")]
+#[test]
+fn indexed_input_refills_while_streaming_the_candidate() -> Result<()> {
+    use boomerang::replay::Mcap;
+    let mut builder = TopologyBuilder::deferred("refill")?;
+    let source = builder.component::<Producer>("source", (Arc::default(), 0))?;
+    let sink = builder.component::<Sink>("sink", Some(5))?;
+    builder.connections([connect(&source.ports.output, &sink.ports.input)])?;
+    let input = builder.record_delivery(&sink.ports.input)?;
+    let app = builder.finish()?;
+    let mut scenario = Recording::persistent().capture(&input).scenario(&app)?;
+    for n in 0..512u32 {
+        scenario.deliver(&input, Tag::new(Duration::ZERO, u64::from(n)), Reading(n))?;
+    }
+    let bundle = boomerang::RecordingBundle::new(
+        5u32,
+        scenario.finish(Tag::new(Duration::from_millis(6), 0))?,
+    );
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("inputs.mcap");
+    let candidate = dir.path().join("candidate.mcap");
+    Mcap::write(&path, &bundle)?;
+    let indexed = Mcap::open(&path)?.buffer_bytes(128).stream::<u32>(&app)?;
+    let run = || -> Result<_> {
+        app.deployment()
+            .include_only([sink.id()])?
+            .replay_from(&indexed)?
+            .record(
+                Recording::persistent()
+                    .configuration(&5u32)
+                    .capture(&input)
+                    .write_to(Mcap::create(&candidate)?),
+            )
+            .compile()?
+            .run_logical(None)
+    };
+    run()?;
+    let loaded = Mcap::open(&candidate)?.load::<u32>(&app)?;
+    assert_eq!(
+        loaded.history().events(&input)?,
+        bundle.history().events(&input)?
+    );
+    let prior = std::fs::read(&candidate)?;
+    std::fs::File::create(&path)?;
+    assert!(run().is_err());
+    assert_eq!(std::fs::read(&candidate)?, prior);
     Ok(())
 }

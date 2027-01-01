@@ -1,4 +1,4 @@
-//! Compose updates and send them to the interactive viewer or scripted history.
+//! Compose updates and send them to the viewer or terminal.
 use crate::{
     interfaces::DisplayPorts,
     messages::{Settings, Status, Update},
@@ -160,18 +160,15 @@ impl Terminal {
     }
 }
 
+/// Consume updates without retaining any pixels or starting a viewer.
 #[derive(Default, Reactor)]
 #[reactor(interface = DisplayPorts)]
-pub struct History(pub Vec<Update>);
+pub struct Headless;
 
 #[reactions]
-impl History {
+impl Headless {
     #[reaction]
-    fn record(&mut self, update: &Update) {
-        if update.changed_since(self.0.last()) {
-            self.0.push(update.clone());
-        }
-    }
+    fn discard(&self, #[trigger(update)] _: &Update) {}
 }
 
 fn display(updates: Receiver<Update>, sink: DisplaySink) {

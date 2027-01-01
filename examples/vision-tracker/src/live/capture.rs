@@ -10,7 +10,7 @@ use std::{
     io::{Read, Write},
     process::{Command, Stdio},
     sync::mpsc,
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 pub fn source(check: bool) -> Result<()> {
@@ -89,11 +89,11 @@ pub fn open() -> Result<Device<ReadFrame>> {
         let _ = child.kill();
         let _ = child.wait();
     };
-    let read = move || {
+    let read = move |clock: &boomerang::prelude::ExecutionClock| {
         let mut header = [0; 8];
         pipe.read_exact(&mut header)
             .context("camera stopped delivering frames")?;
-        let captured = Instant::now();
+        let captured = clock.elapsed();
         let width = u32::from_le_bytes(header[..4].try_into()?);
         let height = u32::from_le_bytes(header[4..].try_into()?);
         ensure!(

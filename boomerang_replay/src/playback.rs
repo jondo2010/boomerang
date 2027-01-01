@@ -10,8 +10,55 @@ pub struct Playback<T> {
     next: usize,
 }
 
+/// Internal adapter for the hosted deployment builder.
+#[doc(hidden)]
+pub trait DeliverySource {
+    /// Validate completion before projecting a deployment.
+    fn check(&self) -> Result<()>;
+    /// Bind an independent cursor to the destination declaration.
+    fn cursor(
+        &self,
+        owner: &Streams,
+        destination: &PortId,
+        ty: TypeId,
+    ) -> Result<Box<dyn HostedPlayback>>;
+}
+
+impl DeliverySource for Recording {
+    fn check(&self) -> Result<()> {
+        self.complete_boundary().map(drop)
+    }
+    fn cursor(
+        &self,
+        owner: &Streams,
+        destination: &PortId,
+        ty: TypeId,
+    ) -> Result<Box<dyn HostedPlayback>> {
+        self.delivery_history(owner, destination, ty)?.playback()
+    }
+}
+
+/// Storage work controlled by the execution owner outside reaction dispatch.
+#[doc(hidden)]
+pub trait Prefetch: Send + Sync {
+    /// Fill the initial window before starting the execution clock.
+    fn start(&self, wake: Box<dyn Fn() + Send>) -> Result<()>;
+    /// Wait for data and lookahead only during logical execution.
+    fn ready(&self) -> Result<()>;
+    /// Interrupt readiness and capacity waits without joining under a callback.
+    fn cancel(&self);
+    /// Cancel blocked capacity waits and join the worker.
+    fn stop(&self);
+    /// Report storage errors, including errors that interrupted a physical wait.
+    fn status(&self) -> Result<()>;
+}
+
 /// A hosted cursor retains the concrete payload's clone operation across type erasure.
 pub trait HostedPlayback: Send + Sync {
+    /// Memory playback needs no external worker.
+    fn prefetch(&self) -> Option<Arc<dyn Prefetch>> {
+        None
+    }
     /// Return the next unconsumed delivery tag.
     fn next_tag(&self) -> Option<Tag>;
     /// Transfer a clone of the current occurrence to hosted storage at its exact tag.
@@ -35,7 +82,7 @@ impl Recording {
         destination: &PortId,
     ) -> Result<Playback<T>> {
         let events = self
-            .delivery_history::<T>(owner, destination)?
+            .delivery_history(owner, destination, TypeId::of::<T>())?
             .events()
             .downcast_ref::<Arc<Vec<RecordedEvent<T>>>>()
             .context("wrong delivery type")?;
@@ -48,14 +95,16 @@ impl Recording {
         owner: &Streams,
         destination: &PortId,
     ) -> Result<Box<dyn HostedPlayback>> {
-        self.delivery_history::<T>(owner, destination)?.playback()
+        self.delivery_history(owner, destination, TypeId::of::<T>())?
+            .playback()
     }
 
     /// Both cursor forms require the same declaration, coverage and shutdown evidence.
-    fn delivery_history<T: 'static>(
+    pub(crate) fn delivery_history(
         &self,
         owner: &Streams,
         destination: &PortId,
+        ty: TypeId,
     ) -> Result<&dyn History> {
         let boundary = self.complete_boundary()?;
         let i = self
@@ -67,7 +116,7 @@ impl Recording {
             Arc::ptr_eq(&owner.0, origin),
             "incompatible recording for {destination}"
         );
-        ensure!(stream.payload() == TypeId::of::<T>(), "wrong delivery type");
+        ensure!(stream.payload() == ty, "wrong delivery type");
         ensure!(
             stream.last_tag().is_none_or(|tag| tag < boundary),
             "cannot replay a shutdown delivery at {destination} ({boundary})"

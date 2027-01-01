@@ -4,6 +4,8 @@ use boomerang_codec::{decode, encode, schema, Schema};
 use facet::Facet;
 use std::time::Duration;
 
+mod preflight;
+pub use preflight::{Preflight, Profile, Validated};
 mod gaps;
 pub use gaps::{EvidenceGap, EvidenceGaps};
 mod dependencies;
@@ -74,7 +76,7 @@ pub struct Channel {
 }
 impl Channel {
     /// Describe a validated selection.
-    fn new(point: &ObservationPoint, b: Binding) -> Result<Self> {
+    pub(crate) fn new(point: &ObservationPoint, b: Binding) -> Result<Self> {
         Ok(Self {
             path: point.port().to_canonical_string(),
             delivery: matches!(point, ObservationPoint::Delivery(_)),
@@ -189,7 +191,7 @@ macro_rules! metadata {
         impl $ty {
             /// Encode the canonical metadata bytes.
             pub fn encode(&self) -> Result<Vec<u8>> {
-                encode(self)
+                boomerang_codec::encode_bounded(self, 64 << 20)
             }
             /// Check bounds and canonical representation before use.
             pub fn decode(bytes: &[u8]) -> Result<Self> {
@@ -237,7 +239,7 @@ impl Event<'_> {
 }
 
 /// Independent running evidence for one channel.
-struct Progress {
+pub(crate) struct Progress {
     /// Ordered digest state.
     hash: blake3::Hasher,
     /// Last accepted tag.
@@ -249,7 +251,7 @@ struct Progress {
 }
 impl Progress {
     /// Bind this digest to the complete channel identity.
-    fn new(channel: &Channel) -> Result<Self> {
+    pub(crate) fn new(channel: &Channel) -> Result<Self> {
         let mut hash = blake3::Hasher::new_derive_key("boomerang.replay.stream.v1");
         let bytes = encode(channel)?;
         hash.update(&u64::try_from(bytes.len())?.to_le_bytes())
@@ -262,7 +264,7 @@ impl Progress {
         })
     }
     /// Determine the next valid occurrence position.
-    fn ordinal(&self, tag: Tag) -> u64 {
+    pub(crate) fn ordinal(&self, tag: Tag) -> u64 {
         if self.last == Some(tag) {
             self.next
         } else {
@@ -270,7 +272,7 @@ impl Progress {
         }
     }
     /// Check order before committing the envelope.
-    fn accept(&mut self, e: Event<'_>) -> Result<()> {
+    pub(crate) fn accept(&mut self, e: Event<'_>) -> Result<()> {
         ensure!(
             self.last.is_none_or(|t| t <= e.tag),
             "corrupt occurrence order at {}",
@@ -315,7 +317,7 @@ impl Progress {
         Ok(())
     }
     /// Check endpoint rules and cover silence through shutdown.
-    fn summary(&self, point: &ObservationPoint, boundary: Tag) -> Result<Summary> {
+    pub(crate) fn summary(&self, point: &ObservationPoint, boundary: Tag) -> Result<Summary> {
         ensure!(
             self.last.is_none_or(|t| t < boundary
                 || t == boundary && matches!(point, ObservationPoint::Publication(_))),
@@ -381,7 +383,7 @@ impl<C: Facet<'static>> RecordingBundle<C> {
 
 impl Completion {
     /// Extract only actual execution evidence.
-    fn new(history: &Recording, boundary: Tag) -> Result<Self> {
+    pub(crate) fn new(history: &Recording, boundary: Tag) -> Result<Self> {
         let requests = history
             .requests
             .iter()

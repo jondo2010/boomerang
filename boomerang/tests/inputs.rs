@@ -98,6 +98,41 @@ mod initialization {
     }
 
     #[derive(Reactor)]
+    #[reactor(config = mpsc::Sender<ExecutionClock>)]
+    struct ClockProbe;
+
+    #[reactions]
+    impl ClockProbe {
+        #[init]
+        fn new(tx: mpsc::Sender<ExecutionClock>, #[clock] clock: ExecutionClock) -> Self {
+            tx.send(clock).unwrap();
+            Self
+        }
+    }
+
+    #[test]
+    fn only_native_initializers_share_execution_time() -> anyhow::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let graph = || -> anyhow::Result<_> {
+            let mut app = TopologyBuilder::new("clocks")?;
+            app.component::<ClockProbe>("left", tx.clone())?;
+            app.component::<ClockProbe>("right", tx.clone())?;
+            app.finish()
+        };
+        let error = graph()?.run_logical(None).err().expect("native clock");
+        assert!(error.to_string().contains("#[clock]"));
+        assert!(rx.try_recv().is_err());
+
+        graph()?.run()?;
+        let first = rx.try_recv()?;
+        let second = rx.try_recv()?;
+        let before = first.elapsed();
+        let sample = second.elapsed();
+        assert!((before..=first.elapsed()).contains(&sample));
+        Ok(())
+    }
+
+    #[derive(Reactor)]
     #[reactor(config=StopHandle)]
     struct Controlled {
         start: mpsc::Sender<()>,

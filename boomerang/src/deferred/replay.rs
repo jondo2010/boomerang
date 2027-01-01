@@ -5,39 +5,62 @@ use crate::{
     CompiledApplication, PortPayload, Recording, Stream,
 };
 use anyhow::{ensure, Context};
-use boomerang_replay::Streams;
+use boomerang_replay::{Prefetch, Streams};
+use std::sync::Arc;
+
+/// Complete input history accepted by a hosted deployment.
+pub trait ReplaySource: boomerang_replay::DeliverySource + sealed::Source {}
+/// Only framework storage adapters supply recorded deliveries.
+mod sealed {
+    /// A framework-owned memory or indexed source.
+    pub trait Source {}
+    impl Source for crate::Recording {}
+    #[cfg(feature = "mcap")]
+    impl<C> Source for boomerang_mcap::StreamingRecording<C> {}
+}
+impl ReplaySource for Recording {}
+#[cfg(feature = "mcap")]
+impl<C> ReplaySource for boomerang_mcap::StreamingRecording<C> {}
 
 /// Each input retains its typed installer on its own declaration, separate from the history.
 pub(super) type Adapter = std::sync::OnceLock<DeliveryInstaller>;
 
 /// Typed replacement for an incoming logical connection.
-pub(super) type DeliveryInstaller =
-    fn(&mut TopologyBuilder, &Recording, &Streams, &str, &str, &str) -> Result<()>;
+pub(super) type DeliveryInstaller = fn(
+    &mut TopologyBuilder,
+    &dyn ReplaySource,
+    &Streams,
+    &str,
+    &str,
+    &str,
+) -> Result<Option<Arc<dyn Prefetch>>>;
 
 /// Adapt a declared payload to the hosted input provider.
 pub(super) fn install_delivery<T: PortPayload>(
     builder: &mut TopologyBuilder,
-    reference: &Recording,
+    reference: &dyn ReplaySource,
     streams: &Streams,
     source: &str,
     path: &str,
     name: &str,
-) -> Result<()> {
+) -> Result<Option<Arc<dyn Prefetch>>> {
     let destination = builder.ports(path)?.input::<T>(name)?;
-    let events = reference.hosted_delivery::<T>(streams, destination.id())?;
+    let events = reference.cursor(streams, destination.id(), TypeId::of::<T>())?;
+    let prefetch = events.prefetch();
     #[cfg(feature = "hosted-tracing")]
     tracing::debug!(target: "boomerang::replay", delivery = %destination.id(),
-        silent = events.next_tag().is_none(),
+        indexed = prefetch.is_some(),
         "Substitute complete delivery history at original tags. Connection delay already applied");
     let output = provider::install::<T>(builder, source, events)?;
-    builder.connect(&output, &destination)
+    builder.connect(&output, &destination)?;
+    Ok(prefetch)
 }
 
 /// Optional per-deployment recording choices.
 #[derive(Default)]
 pub(super) struct Selection<'a> {
     /// Required inputs from a completed run.
-    pub(super) input: Option<&'a Recording>,
+    pub(super) input: Option<&'a dyn ReplaySource>,
     /// Selected output histories.
     output: Option<crate::Capture>,
     /// Independent exclusive verification limit.
@@ -104,8 +127,12 @@ impl<'a> Deployment<'a> {
     }
 
     /// Supply each incoming cut edge from its complete destination history.
-    pub fn replay_from(mut self, reference: &'a Recording) -> Result<Self> {
-        reference.complete_boundary()?;
+    ///
+    /// Native pacing permits physical inputs and effects. Only the substituted
+    /// deliveries retain their recorded values and logical tags. Logical pacing
+    /// and termination verification require a schedule without physical influences.
+    pub fn replay_from(mut self, reference: &'a dyn ReplaySource) -> Result<Self> {
+        reference.check()?;
         ensure!(
             self.recording.input.replace(reference).is_none(),
             "duplicate replay source"
@@ -155,6 +182,7 @@ impl<'a> Deployment<'a> {
             .transpose()?;
         let mut validation = selection.validation;
         let mut providers = 0;
+        let mut workers = Vec::new();
         let mut builder = self.expand(|builder, edge| {
             let reference = selection
                 .input
@@ -180,14 +208,17 @@ impl<'a> Deployment<'a> {
                     prerequisites,
                 });
             }
-            install(
+            if let Some(worker) = install(
                 builder,
                 reference,
                 &application.streams,
                 &source,
                 edge.path,
                 edge.input,
-            )
+            )? {
+                workers.push(worker);
+            }
+            Ok(())
         })?;
         ensure!(
             selection.input.is_none() || providers > 0,
@@ -223,7 +254,19 @@ impl<'a> Deployment<'a> {
                 None
             }
         };
-        graph.inputs.replay = selection.input.is_some();
+        use crate::hosted::Playback;
+        ensure!(
+            workers.is_empty() || selection.guard.is_none(),
+            "streaming input does not support termination verification"
+        );
+        graph.inputs.workers = workers;
+        graph.inputs.replay = if selection.guard.is_some() {
+            Playback::Guarded
+        } else if selection.input.is_some() {
+            Playback::Deliveries
+        } else {
+            Playback::Off
+        };
         graph.compile_observed(capture, validation)
     }
 }

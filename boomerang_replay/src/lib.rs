@@ -38,6 +38,8 @@ pub mod evidence;
 mod playback;
 mod policy;
 mod report;
+#[cfg(feature = "persistence")]
+pub mod streaming;
 mod validation;
 pub use report::{
     Difference, FeedbackPolicy, Invalidation, OnDifference, ReplayReport, ReplayStop, Validity,
@@ -47,7 +49,7 @@ pub use validation::{Checks, Decision, Validation};
 mod scenario;
 pub use capture::{Capture, Recorder, Resolved};
 pub use comparison::Comparison;
-pub use playback::{HostedPlayback, Playback};
+pub use playback::{DeliverySource, HostedPlayback, Playback, Prefetch};
 pub use policy::validate_schedule;
 #[cfg(feature = "persistence")]
 pub use scenario::Scenario;

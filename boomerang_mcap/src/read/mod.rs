@@ -1,5 +1,7 @@
 //! Sequential validation of the uncompressed v1 writer profile.
 use crate::{format, Mcap};
+mod directory;
+mod stream;
 use anyhow::{bail, ensure, Context, Result};
 use boomerang_replay::{
     evidence::{
@@ -9,6 +11,7 @@ use boomerang_replay::{
     Declarations, RecordingBundle,
 };
 use boomerang_runtime::time::Tag;
+use directory::Directory;
 use facet::Facet;
 use mcap::records::op;
 use std::{
@@ -18,11 +21,14 @@ use std::{
     path::Path,
     time::Duration,
 };
+pub use stream::StreamingRecording;
 
 /// An open file. Only a successful load establishes complete recording evidence.
 pub struct Reader {
     /// Open input for sequential validation.
     input: BufReader<File>,
+    buffer_bytes: Option<usize>,
+    index_bytes: Option<usize>,
     /// Retain the supplied name only when the subscriber requests metadata.
     #[cfg(feature = "hosted-tracing")]
     path: Option<std::path::PathBuf>,
@@ -49,6 +55,7 @@ impl Mcap {
                         file,
                         |manifest| Inspect::new(manifest, stream),
                         Inspect::push,
+                        None,
                         Inspect::finish,
                     )
                 })?;
@@ -67,6 +74,8 @@ impl Mcap {
         let path = path.as_ref();
         Ok(Reader {
             input: BufReader::new(File::open(path)?),
+            index_bytes: None,
+            buffer_bytes: None,
             #[cfg(feature = "hosted-tracing")]
             path: tracing::enabled!(target: "boomerang::replay", tracing::Level::INFO)
                 .then(|| path.to_owned()),
@@ -129,7 +138,7 @@ fn attachment<'a>(mut body: &'a [u8], name: &str) -> Result<&'a [u8]> {
 #[derive(Default)]
 struct Catalog {
     schemas: BTreeMap<u16, blake3::Hash>,
-    channels: BTreeMap<u16, usize>,
+    channels: BTreeMap<u16, (usize, u64)>,
     copies: BTreeMap<(u8, u16), blake3::Hash>,
     selected: BTreeSet<usize>,
 }
@@ -146,7 +155,9 @@ impl Catalog {
         let raw = body;
         let id = u16::from_le_bytes(fixed(&mut body)?);
         if opcode == op::MESSAGE {
-            let index = *self.channels.get(&id).context("unknown MCAP channel")?;
+            let (index, count) = self.channels.get_mut(&id).context("unknown MCAP channel")?;
+            *count += 1;
+            let index = *index;
             let point = manifest.streams[index].point()?;
             let _sequence = fixed::<4>(&mut body)?;
             let log = u64::from_le_bytes(fixed(&mut body)?);
@@ -221,7 +232,7 @@ impl Catalog {
                     self.schemas.get(&schema) == Some(&blake3::hash(&expected)),
                     "incompatible payload schema"
                 );
-                self.channels.insert(id, index);
+                self.channels.insert(id, (index, 0));
             }
             _ => bail!("unexpected MCAP data record"),
         }
@@ -261,6 +272,7 @@ struct Section {
     offset: u64,
     crc: crc32fast::Hasher,
     body: Vec<u8>,
+    index_limit: usize,
 }
 
 impl Section {
@@ -270,6 +282,23 @@ impl Section {
         let opcode = header[0];
         let len = usize::try_from(u64::from_le_bytes(header[1..].try_into()?))?;
         ensure!(len <= LIMIT, "MCAP record exceeds 128 MiB");
+        if matches!(
+            opcode,
+            op::MESSAGE_INDEX
+                | op::CHUNK_INDEX
+                | op::ATTACHMENT_INDEX
+                | op::STATISTICS
+                | op::SUMMARY_OFFSET
+        ) {
+            ensure!(
+                len <= self.index_limit,
+                "MCAP navigation record exceeds index_bytes scratch"
+            );
+        }
+        if self.body.capacity() < len {
+            self.body = Vec::new();
+            self.body.try_reserve_exact(len)?;
+        }
         self.body.resize(len, 0);
         reader.read_exact(&mut self.body)?;
         self.offset = self
@@ -322,6 +351,7 @@ impl Reader {
         mut self,
         app: &impl Declarations,
     ) -> Result<RecordingBundle<C>> {
+        self.eager()?;
         let bundle =
             Self::import(&mut self.input, app).context("invalid MCAP recording evidence")?;
         #[cfg(feature = "hosted-tracing")]
@@ -334,6 +364,7 @@ impl Reader {
         mut self,
         app: &impl Declarations,
     ) -> Result<(RecordingBundle<C>, [u8; 32])> {
+        self.eager()?;
         let (bundle, digest) = self
             .with_digest(|file| Self::import(file, app))
             .context("invalid MCAP recording evidence")?;
@@ -361,6 +392,7 @@ impl Reader {
                 file,
                 |manifest| Scan::new(manifest, retain),
                 Scan::push,
+                None,
                 |scan, end, parent, _, dependencies| {
                     scan.finish_with_dependencies(end, parent, dependencies)
                 },
@@ -391,6 +423,7 @@ impl Reader {
             file,
             |manifest| Import::<C>::new(app, manifest),
             Import::push,
+            None,
             |import, end, parent, change, dependencies| {
                 import
                     .with_override_evidence(change)
@@ -403,7 +436,8 @@ impl Reader {
     fn validate<S, T>(
         file: &mut impl Read,
         start: impl FnOnce(&Manifest) -> Result<S>,
-        push: impl Fn(&mut S, Event<'_>) -> Result<()>,
+        mut push: impl FnMut(&mut S, Event<'_>) -> Result<()>,
+        mut directory: Option<&mut Directory>,
         finish: impl FnOnce(
             S,
             FinalEvidence,
@@ -419,6 +453,7 @@ impl Reader {
             offset: 8,
             crc: crc32fast::Hasher::new(),
             body: Vec::new(),
+            index_limit: directory.as_ref().map_or(LIMIT, |d| d.scratch),
         };
         section.crc.update(&magic);
         ensure!(section.next(file)? == op::HEADER, "missing MCAP header");
@@ -429,6 +464,9 @@ impl Reader {
             header.is_empty() && section.next(file)? == op::ATTACHMENT,
             "missing manifest"
         );
+        if let Some(d) = &mut directory {
+            d.attachment(&section)?;
+        }
         let manifest = Manifest::decode(attachment(&section.body, format::MANIFEST)?)?;
         // Channel schemas pass through format::schema. Configuration has no MCAP channel.
         serde_json::from_slice::<serde_json::Value>(&manifest.schema.description)
@@ -439,12 +477,18 @@ impl Reader {
         let mut opcode = section.next(file)?;
         let mut parent = None;
         if opcode == op::ATTACHMENT && attachment_name(&section.body)? == format::PARENT {
+            if let Some(d) = &mut directory {
+                d.attachment(&section)?;
+            }
             let bytes = attachment(&section.body, format::PARENT)?;
             parent = Some(bytes.try_into().context("invalid parent digest length")?);
             opcode = section.next(file)?;
         }
         let mut change = None;
         if opcode == op::ATTACHMENT && attachment_name(&section.body)? == format::OVERRIDE {
+            if let Some(d) = &mut directory {
+                d.attachment(&section)?;
+            }
             let evidence = OverrideEvidence::decode(attachment(&section.body, format::OVERRIDE)?)?;
             ensure!(
                 evidence.schema.encoding == 1,
@@ -457,6 +501,9 @@ impl Reader {
         }
         let mut dependencies = None;
         let completion = loop {
+            if let Some(d) = &mut directory {
+                d.data(opcode, &section, &catalog)?;
+            }
             let body = &section.body;
             match opcode {
                 op::ATTACHMENT => {
@@ -486,6 +533,11 @@ impl Reader {
                 op::MESSAGE_INDEX => (),
                 _ => catalog.record(opcode, body, &manifest, &mut emit)?,
             }
+            if opcode == op::CHUNK {
+                if let Some(d) = &mut directory {
+                    std::mem::swap(&mut d.chunk, &mut section.body);
+                }
+            }
             opcode = section.next(file)?;
         };
         ensure!(
@@ -502,6 +554,9 @@ impl Reader {
             let position = section.offset;
             let opcode = section.next(file)?;
             let mut body = section.body.as_slice();
+            if let Some(d) = &mut directory {
+                d.check_summary(opcode, position, body, &catalog)?;
+            }
             match opcode {
                 op::SCHEMA | op::CHANNEL => {
                     let digest = blake3::hash(body);
@@ -535,6 +590,10 @@ impl Reader {
             change.is_none() || matches!(completion, FinalEvidence::Execution(_)),
             "scenario cannot have an override"
         );
+        if let Some(d) = directory {
+            ensure!(catalog.copies.is_empty(), "missing summary declaration");
+            d.finish()?;
+        }
         finish(state, completion, parent, change, dependencies)
     }
 }

@@ -3,17 +3,7 @@ use crate::policy::{Phase, Policy};
 use crate::scenario::ScenarioConfig;
 use boomerang::prelude::*;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-/// Scripted runs use tag time. Interactive runs measure elapsed wall time.
-#[derive(Clone, Copy)]
-pub struct Clock(pub Option<Instant>);
-
-impl Clock {
-    pub fn now(self, tag: Tag) -> Duration {
-        self.0.map_or_else(|| tag.offset(), |start| start.elapsed())
-    }
-}
+use std::time::Duration;
 
 #[derive(Default, Interface)]
 pub struct TrackerPorts {
@@ -40,10 +30,24 @@ pub struct Events {
     degraded: Timer,
 }
 
+/// Totals at the actual decisions, before watchdog sampling and display filtering.
+#[derive(Default, Clone, Copy)]
+pub struct Totals {
+    pub requests: u64,
+    pub replies: u64,
+    pub stale: u64,
+    pub age_ns: u128,
+    pub max_age: Duration,
+    pub transitions: u64,
+}
+
 #[derive(Reactor)]
-#[reactor(interface = TrackerPorts, resources = Events, config = (Clock,ScenarioConfig))]
+#[reactor(interface = TrackerPorts, resources = Events, config = (ScenarioConfig, Option<Tag>))]
 pub struct Tracker {
-    clock: Clock,
+    // Count every delivered input, even if native shutdown drains work after Quit.
+    pub frames: u64,
+    pub totals: Totals,
+    report_until: Option<Tag>,
     last_capture: Option<Duration>,
     last_fresh: Option<Duration>,
     observation: Option<Arc<Observation>>,
@@ -55,8 +59,12 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    fn reporting(&self, tag: Tag) -> bool {
+        self.report_until.is_some_and(|end| tag <= end)
+    }
+
     // Reserve before emitting the request. A failed downstream transfer stops the run.
-    fn submit(&mut self, mut request: Out<Frame>) -> ReactionResult {
+    fn submit(&mut self, tag: Tag, mut request: Out<Frame>) -> ReactionResult {
         if self.outstanding.is_some() {
             return Ok(());
         }
@@ -64,6 +72,9 @@ impl Tracker {
             return Ok(());
         };
         request.set(frame.clone())?;
+        if self.reporting(tag) {
+            self.totals.requests += 1;
+        }
         self.skipped += frame.id - self.last_id - 1;
         self.last_id = frame.id;
         self.outstanding = Some(frame);
@@ -74,9 +85,11 @@ impl Tracker {
 #[reactions]
 impl Tracker {
     #[init]
-    fn new((clock, config): (Clock, ScenarioConfig)) -> Self {
+    fn new((config, report_until): (ScenarioConfig, Option<Tag>)) -> Self {
         Self {
-            clock,
+            report_until,
+            frames: 0,
+            totals: Totals::default(),
             last_capture: None,
             last_fresh: None,
             observation: None,
@@ -90,6 +103,7 @@ impl Tracker {
 
     #[reaction]
     fn capture(&mut self, #[trigger(frame)] frame: &Frame) {
+        self.frames += 1;
         if self
             .last_capture
             .replace(frame.captured)
@@ -102,20 +116,28 @@ impl Tracker {
 
     #[mode(Phase::Idle)]
     #[reaction(idle)]
-    fn sample_idle(&mut self, #[write(request)] request: Out<Frame>) -> ReactionResult {
-        self.submit(request)
+    fn sample_idle(&mut self, tag: Tag, #[write(request)] request: Out<Frame>) -> ReactionResult {
+        self.submit(tag, request)
     }
 
     #[mode(Phase::Tracking)]
     #[reaction(tracking)]
-    fn sample_tracking(&mut self, #[write(request)] request: Out<Frame>) -> ReactionResult {
-        self.submit(request)
+    fn sample_tracking(
+        &mut self,
+        tag: Tag,
+        #[write(request)] request: Out<Frame>,
+    ) -> ReactionResult {
+        self.submit(tag, request)
     }
 
     #[mode(Phase::Degraded)]
     #[reaction(degraded)]
-    fn sample_degraded(&mut self, #[write(request)] request: Out<Frame>) -> ReactionResult {
-        self.submit(request)
+    fn sample_degraded(
+        &mut self,
+        tag: Tag,
+        #[write(request)] request: Out<Frame>,
+    ) -> ReactionResult {
+        self.submit(tag, request)
     }
 
     #[reaction(watchdog)]
@@ -125,7 +147,7 @@ impl Tracker {
         #[write(status)] mut status: Out<Status>,
         #[reset(Phase::Degraded)] degraded: Transition,
     ) -> ReactionResult {
-        let now = self.clock.now(tag);
+        let now = tag.offset();
         if self.policy.mode != Phase::Degraded
             && self
                 .outstanding
@@ -133,6 +155,9 @@ impl Tracker {
                 .is_some_and(|job| now.saturating_sub(job.captured) > self.policy.budget)
         {
             self.policy.expire();
+            if self.reporting(tag) {
+                self.totals.transitions += 1;
+            }
             degraded.request()?;
         }
         status.set(Status {
@@ -165,9 +190,15 @@ impl Tracker {
             .detections
             .as_ref()
             .map_err(|_| "inference worker failed")?;
-        let now = self.clock.now(tag);
+        let now = tag.offset();
         let latency = now.saturating_sub(frame.captured);
         let stale = latency > self.policy.budget;
+        if self.reporting(tag) {
+            self.totals.replies += 1;
+            self.totals.stale += u64::from(stale);
+            self.totals.age_ns += latency.as_nanos();
+            self.totals.max_age = self.totals.max_age.max(latency);
+        }
         if !stale {
             self.last_fresh = Some(frame.captured);
         }
@@ -184,6 +215,9 @@ impl Tracker {
             },
         }));
         if previous != self.policy.mode {
+            if self.reporting(tag) {
+                self.totals.transitions += 1;
+            }
             select.now(self.policy.mode)?;
         }
         Ok(())

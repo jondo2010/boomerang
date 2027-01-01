@@ -1,5 +1,4 @@
 //! Camera sources for device frames and synthetic scenes.
-use super::tracker::Clock;
 use crate::{
     interfaces::CameraPorts,
     messages::{Frame, Image, Settings},
@@ -9,19 +8,20 @@ use crate::{
 use boomerang::prelude::*;
 use std::{
     sync::{Arc, Mutex},
-    time::Instant,
+    time::Duration,
 };
 
-pub type ReadFrame = Box<dyn FnMut() -> anyhow::Result<(Instant, Image)> + Send>;
+pub type ReadFrame = Box<dyn FnMut(&ExecutionClock) -> anyhow::Result<(Duration, Image)> + Send>;
 
 #[derive(Default, Resources)]
 pub(crate) struct CameraEvents {
     ready: Physical<()>,
+    retry: Logical<()>,
     failed: Physical<()>,
 }
 
 #[derive(Reactor)]
-#[reactor(interface = CameraPorts, resources = CameraEvents, config = (Instant, OpenDevice<ReadFrame>))]
+#[reactor(interface = CameraPorts, resources = CameraEvents, config = OpenDevice<ReadFrame>)]
 pub(crate) struct Camera {
     latest: Arc<Mutex<Option<Frame>>>,
     _worker: Worker,
@@ -31,11 +31,11 @@ pub(crate) struct Camera {
 impl Camera {
     #[init(fallible)]
     fn new(
-        config: (Instant, OpenDevice<ReadFrame>),
+        open: OpenDevice<ReadFrame>,
+        #[clock] clock: ExecutionClock,
         #[sender(ready)] ready: PhysicalSender<()>,
         #[sender(failed)] failed: PhysicalSender<()>,
     ) -> Result<Self, Error> {
-        let (start, open) = config;
         let Device {
             operation: mut capture,
             stop,
@@ -47,7 +47,7 @@ impl Camera {
         let slot = latest.clone();
         let worker = Worker::start(stop, move || {
             for id in 1.. {
-                let (captured, image) = match capture() {
+                let (captured, image) = match capture(&clock) {
                     Ok(sample) => sample,
                     Err(error) => {
                         // Shutdown also interrupts a blocked read. The inbox then rejects the error.
@@ -59,7 +59,7 @@ impl Camera {
                 };
                 let frame = Frame {
                     id,
-                    captured: captured.saturating_duration_since(start),
+                    captured,
                     image: Arc::new(image),
                 };
                 // A notification covers all replacements until the reaction takes the frame.
@@ -80,15 +80,27 @@ impl Camera {
         Err("camera capture failed")
     }
 
-    #[reaction]
-    fn receive(&self, #[trigger(ready)] _: &(), mut frame: Out<Frame>) -> ReactionResult {
-        let latest = self
-            .latest
-            .lock()
-            .unwrap()
-            .take()
-            .ok_or("missing camera frame")?;
-        frame.set(latest)
+    #[reaction(ready, retry)]
+    fn receive(
+        &self,
+        tag: Tag,
+        #[read(ready)] _: Option<&()>,
+        #[schedule(retry)] mut retry: Schedule<()>,
+        mut frame: Out<Frame>,
+    ) -> ReactionResult {
+        let mut slot = self.latest.lock().unwrap();
+        let captured = slot.as_ref().ok_or("missing camera frame")?.captured;
+        // A replacement can arrive after admission of the original notification.
+        // Keep the slot occupied until the scheduler reaches its capture offset.
+        if captured > tag.offset() {
+            let delay = (captured - tag.offset())
+                .as_nanos()
+                .try_into()
+                .map_err(|_| "camera timestamp exceeds logical range")?;
+            retry.after(delay, ())?;
+            return Ok(());
+        }
+        frame.set(slot.take().unwrap())
     }
 }
 
@@ -99,9 +111,8 @@ pub struct Capture {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = CameraPorts, resources = Capture, config = Clock)]
+#[reactor(interface = CameraPorts, resources = Capture)]
 pub struct SyntheticCamera {
-    clock: Clock,
     id: u64,
     image: Arc<Image>,
 }
@@ -109,9 +120,8 @@ pub struct SyntheticCamera {
 #[reactions]
 impl SyntheticCamera {
     #[init]
-    fn new(clock: Clock) -> Self {
+    fn new(_: ()) -> Self {
         Self {
-            clock,
             id: 0,
             image: Arc::new(synthetic::scene(false)),
         }
@@ -127,8 +137,62 @@ impl SyntheticCamera {
         self.id += 1;
         frame.set(Frame {
             id: self.id,
-            captured: self.clock.now(tag),
+            captured: tag.offset(),
             image: Arc::clone(&self.image),
         })
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod controlled {
+    use super::*;
+    use std::sync::mpsc::Receiver;
+
+    /// Delay the first slot read until the capture worker replaces its pending frame.
+    #[derive(Reactor)]
+    #[reactor(interface = CameraPorts, resources = CameraEvents, config = (OpenDevice<ReadFrame>, Receiver<()>))]
+    pub(crate) struct ControlledCamera {
+        camera: Camera,
+        replaced: Receiver<()>,
+        pub delivered: Option<Tag>,
+    }
+
+    #[reactions]
+    impl ControlledCamera {
+        #[init(fallible)]
+        fn new(
+            (open, replaced): (OpenDevice<ReadFrame>, Receiver<()>),
+            #[clock] clock: ExecutionClock,
+            #[sender(ready)] ready: PhysicalSender<()>,
+            #[sender(failed)] failed: PhysicalSender<()>,
+        ) -> Result<Self, Error> {
+            Ok(Self {
+                camera: Camera::new(open, clock, ready, failed)?,
+                replaced,
+                delivered: None,
+            })
+        }
+
+        #[reaction]
+        fn fail(&self, #[trigger(failed)] failed: &()) -> ReactionResult {
+            self.camera.fail(failed)
+        }
+
+        #[reaction(ready, retry)]
+        fn receive(
+            &mut self,
+            #[read(ready)] ready: Option<&()>,
+            #[schedule(retry)] retry: Schedule<()>,
+            tag: Tag,
+            frame: Out<Frame>,
+        ) -> ReactionResult {
+            if self.delivered.is_none() {
+                self.replaced
+                    .recv_timeout(Duration::from_secs(2))
+                    .map_err(|_| "camera slot did not advance")?;
+            }
+            self.delivered = Some(tag);
+            self.camera.receive(tag, ready, retry, frame)
+        }
     }
 }

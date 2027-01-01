@@ -22,6 +22,18 @@ pub(crate) use execution::Inputs;
 mod execution;
 pub use execution::{run, Run};
 
+/// Select the schedule checks for recorded input and termination verification.
+#[cfg(feature = "replay")]
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Playback {
+    /// No recorded inputs or termination guard.
+    Off,
+    /// Check physical influences once the runner selects pacing.
+    Deliveries,
+    /// Validate the schedule at compile time and require logical pacing.
+    Guarded,
+}
+
 /// Rejects unsupported initializer capabilities before state construction.
 fn check_requirements<I: Initialize>(
     name: &str,
@@ -75,8 +87,10 @@ pub struct TypedExport<V: PayloadSet> {
     symbols: BTreeMap<String, BindingKind>,
     /// Resolves reaction and handler symbols to callable methods.
     methods: BTreeMap<String, plan::Method>,
+    /// Whether this initializer requires native pacing.
+    requires_clock: bool,
     /// Owns the configuration until the factory runs after preflight.
-    initialize: Box<dyn FnOnce() -> Result<Callback>>,
+    initialize: Box<dyn FnOnce(Option<ExecutionClock>) -> Result<Callback>>,
 }
 impl<V: PayloadSet> TypedExport<V> {
     /// Resolve the actual target implementation. Defer construction until after preflight.
@@ -105,8 +119,16 @@ impl<V: PayloadSet> TypedExport<V> {
         <I::Declaration as super::Reactor>::Config: 'static,
     {
         let plan = build::<I>(&config).map_err(anyhow::Error::msg)?;
-        Self::from_plan::<I>((contract, 1), implementation, config, bounds, factory, plan)
-            .map(|(_, export)| export)
+        Self::from_plan::<I>(
+            (contract, 1),
+            implementation,
+            config,
+            bounds,
+            move |config, _| factory(config),
+            false,
+            plan,
+        )
+        .map(|(_, export)| export)
     }
 
     /// Derives the compiler component and deferred factory from one plan.
@@ -115,7 +137,12 @@ impl<V: PayloadSet> TypedExport<V> {
         implementation: &str,
         config: <I::Declaration as super::Reactor>::Config,
         bounds: DescriptorBounds,
-        factory: impl FnOnce(<I::Declaration as super::Reactor>::Config) -> Result<I, Error> + 'static,
+        factory: impl FnOnce(
+                <I::Declaration as super::Reactor>::Config,
+                Option<ExecutionClock>,
+            ) -> Result<I, Error>
+            + 'static,
+        requires_clock: bool,
         plan: plan::Plan,
     ) -> Result<(ConfiguredComponent, Self)>
     where
@@ -167,8 +194,10 @@ impl<V: PayloadSet> TypedExport<V> {
             symbols.insert(symbol.clone(), BindingKind::Reaction);
             methods.insert(symbol, m);
         }
-        let initialize = Box::new(move || -> Result<Callback> {
-            Ok(Box::new(factory(config).map_err(anyhow::Error::msg)?))
+        let initialize = Box::new(move |clock| -> Result<Callback> {
+            Ok(Box::new(
+                factory(config, clock).map_err(anyhow::Error::msg)?,
+            ))
         });
         Ok((
             component,
@@ -179,6 +208,7 @@ impl<V: PayloadSet> TypedExport<V> {
                 children: plan.children,
                 symbols,
                 methods,
+                requires_clock,
                 initialize,
             },
         ))

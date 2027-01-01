@@ -306,6 +306,8 @@ pub trait Bindings<P> {
     /// Enable verification points for a closed logical run with no external arrivals.
     /// This also enables accepted occurrence reporting and replaces the legacy guard.
     const VERIFY: bool = false;
+    /// Restore an external replay cutoff even when a graceful request arrives earlier.
+    const EXTERNAL_CUTOFF: bool = false;
     /// Bound verification independently of application shutdown.
     /// An included limit permits all work at its tag. An excluded limit permits none.
     /// At the limit the machine drains as an abort without injecting shutdown reactions.
@@ -535,6 +537,7 @@ fn release_binding_commands<P>(bindings: &mut impl Bindings<P>) {
 impl<P, B: Bindings<P>, F: FailureSignal> RetainedResults<P> for (&mut B, &F) {
     const CAPTURE: bool = B::CAPTURE || B::VERIFY;
     const VERIFY: bool = B::VERIFY;
+    const EXTERNAL_CUTOFF: bool = B::EXTERNAL_CUTOFF;
     fn verification_limit(&self) -> core::ops::Bound<Tag> {
         self.0.verification_limit()
     }

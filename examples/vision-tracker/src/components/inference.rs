@@ -81,7 +81,7 @@ pub fn worker(
             if reply
                 .send(Reply {
                     id: frame.id,
-                    detections,
+                    detections: detections.into(),
                 })
                 .is_err()
             {

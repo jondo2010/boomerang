@@ -9,20 +9,23 @@ use boomerang_runtime::{
 };
 use boomerang_runtime_types::image::ActionIndex;
 use crossbeam_channel::{bounded, never, select_biased, Receiver, SendError, Sender, TrySendError};
+use std::sync::{atomic::AtomicBool, Arc};
+/// A storage stop requires acknowledgement from the execution owner.
+pub(crate) type Background = Option<Arc<AtomicBool>>;
 use std::time::{Duration, Instant};
 
-/// Cloneable control for one live execution. A regular stop handle keeps an idle execution awake.
+/// Cloneable control for one execution. A regular stop handle keeps an idle execution awake.
 /// Transfer it to a worker during initialization. Reactions use their ordered stop capability.
 #[derive(Clone)]
-pub struct StopHandle(Sender<()>);
+pub struct StopHandle(Sender<Background>);
 
 impl StopHandle {
     /// Request the configured stop or failure without waiting for the execution owner.
     /// Repeated requests coalesce. A closed execution rejects further requests.
     pub fn request(&self) -> Result<(), boomerang_runtime::error::ExecutionError> {
-        match self.0.try_send(()) {
-            Ok(()) | Err(TrySendError::Full(())) => Ok(()),
-            Err(TrySendError::Disconnected(())) => {
+        match self.0.try_send(None) {
+            Ok(()) | Err(TrySendError::Full(_)) => Ok(()),
+            Err(TrySendError::Disconnected(_)) => {
                 Err(boomerang_runtime::error::ExecutionError::Platform)
             }
         }
@@ -37,6 +40,8 @@ pub(crate) enum InboxStatus {
     Closed,
     /// A producer requested graceful shutdown.
     Stop,
+    /// A background service requested a controlled stop.
+    Storage(Arc<AtomicBool>),
     /// A background service failed.
     Failed,
 }
@@ -85,9 +90,9 @@ pub struct LocalInbox<V> {
     /// Source for stop handles before startup.
     stop: Option<StopHandle>,
     /// Receives shutdown requests independently of input traffic.
-    control: Option<Receiver<()>>,
+    control: Option<Receiver<Background>>,
     /// Keep both endpoints so dropping a background worker cannot signal failure.
-    failure: Option<Box<(StopHandle, Receiver<()>)>>,
+    failure: Option<Box<(StopHandle, Receiver<Background>)>>,
     /// Refill indexed inputs between logical scheduler turns.
     #[cfg(feature = "replay")]
     pub(crate) refill: Option<Box<dyn Fn() -> bool + Send + Sync>>,
@@ -145,11 +150,26 @@ impl<V> LocalInbox<V> {
     pub fn failure_handle(&mut self) -> StopHandle {
         self.failure
             .get_or_insert_with(|| {
-                let (tx, rx) = bounded(1);
+                let (tx, rx) = bounded(2);
                 Box::new((StopHandle(tx), rx))
             })
             .0
             .clone()
+    }
+
+    /// Signal storage pressure without extending the lifetime of live producers.
+    #[cfg(feature = "replay")]
+    pub fn storage_control(&mut self) -> impl FnOnce(Arc<AtomicBool>) + Send + 'static + use<V> {
+        let handle = self.failure_handle();
+        move |ack| {
+            let _ = handle.0.try_send(Some(ack));
+        }
+    }
+
+    /// Close admission and release producers waiting for a rendezvous.
+    pub(crate) fn close_admission(&mut self) {
+        self.receiver = None;
+        self.control = None;
     }
 
     /// Register a blocking logical refill outside dispatch and admission locks.
@@ -165,7 +185,7 @@ impl<V> LocalInbox<V> {
     }
 
     /// Only the failure-aware execution loop calls this method.
-    pub(crate) fn failure_wake(&self) -> &Receiver<()> {
+    pub(crate) fn failure_wake(&self) -> &Receiver<Background> {
         &self.failure.as_ref().expect("failure handle registered").1
     }
 
@@ -260,7 +280,7 @@ impl<V> LocalInbox<V> {
             ($($extra:tt)*) => {
                 if WATCH {
                     let failed = &self.failure.as_ref().unwrap().1;
-                    service!([recv(failed) -> _ => return InboxStatus::Failed,] $($extra)*);
+                    service!([recv(failed) -> signal => return match signal { Ok(Some(ack)) => InboxStatus::Storage(ack), _ => InboxStatus::Failed },] $($extra)*);
                 } else {
                     service!([] $($extra)*);
                 }

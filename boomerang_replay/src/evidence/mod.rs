@@ -333,6 +333,8 @@ impl Progress {
 
 /// Prepared metadata and borrowed source histories.
 pub struct Export<'a> {
+    /// Original interleaving for imported histories.
+    order: &'a [StreamIndex],
     /// Validated stream set and settings.
     manifest: Manifest,
     /// Sealed source.
@@ -374,6 +376,7 @@ impl<C: Facet<'static>> RecordingBundle<C> {
             FinalEvidence::Execution(Completion::new(history, boundary)?)
         };
         Ok(Export {
+            order: &self.order,
             manifest,
             history,
             end,
@@ -466,27 +469,46 @@ impl Export<'_> {
             .bindings
             .as_ref()
             .context("incompatible recording without persistence")?;
+        let mut channels = tinymap::TinySecondaryMap::new();
         for ((point, &i), channel) in history.index.iter().zip(&self.manifest.streams) {
-            let mut progress = Progress::new(channel)?;
             let codec = bindings.get(i).context("incompatible missing codec")?.codec;
-            let mut validated = history.validated.get(&i).into_iter().flatten();
-            history.streams[i].1.visit(&mut |tag, value| {
-                let fresh;
-                let payload = if let Some(Some(bytes)) = validated.next() {
+            channels.insert(i, (point, codec, Progress::new(channel)?));
+        }
+        let mut write = |i: StreamIndex| -> Result<()> {
+            let (point, codec, progress) = channels.get_mut(i).context("missing channel")?;
+            let index = usize::try_from(progress.count)?;
+            let (tag, value) = history.streams[i]
+                .1
+                .occurrence(index)
+                .context("missing occurrence")?;
+            let fresh;
+            let payload =
+                if let Some(Some(bytes)) = history.validated.get(&i).and_then(|v| v.get(index)) {
                     bytes.as_ref()
                 } else {
                     fresh = (codec.encode)(value)?;
                     &fresh
                 };
-                let event = Event {
-                    point,
-                    tag,
-                    ordinal: progress.ordinal(tag),
-                    payload,
-                };
-                progress.accept(event)?;
-                emit(event)
-            })?;
+            let event = Event {
+                point,
+                tag,
+                ordinal: progress.ordinal(tag),
+                payload,
+            };
+            progress.accept(event)?;
+            emit(event)
+        };
+        if self.order.is_empty() {
+            for &i in history.index.values() {
+                for _ in 0..history.streams[i].1.count() {
+                    write(i)?;
+                }
+            }
+        } else {
+            self.order.iter().copied().try_for_each(write)?;
+        }
+        for (point, &i) in &history.index {
+            let progress = &channels.get(i).context("missing channel")?.2;
             summaries.push(progress.summary(point, history.complete_boundary()?)?);
         }
         Ok(())
@@ -693,6 +715,9 @@ impl<C: Facet<'static>> Import<C> {
         }
         history.bindings = Some(bindings);
         let bundle = RecordingBundle {
+            order: Vec::new(),
+            storage_stop: None,
+            profiles: Vec::new(),
             parent: None,
             change: None,
             history,
@@ -714,6 +739,7 @@ impl<C: Facet<'static>> Import<C> {
         let value = (binding.codec.decode)(event.payload)
             .with_context(|| format!("corrupt payload at {}", event.point))?;
         history.streams[i].1.push(event.tag, value.as_ref())?;
+        self.bundle.order.push(i);
         self.validation.failed = false;
         Ok(())
     }
@@ -721,6 +747,17 @@ impl<C: Facet<'static>> Import<C> {
     pub fn finish(mut self, end: &Completion) -> Result<RecordingBundle<C>> {
         self.bundle.history = self.validation.finish(end, self.bundle.history)?;
         Ok(self.bundle)
+    }
+
+    /// Retain validated storage metadata when exporting this history again.
+    pub fn with_storage_evidence(
+        mut self,
+        stop: Option<crate::streaming::StoragePressure>,
+        profiles: crate::streaming::Profiles,
+    ) -> Self {
+        self.bundle.storage_stop = stop;
+        self.bundle.profiles = profiles;
+        self
     }
 
     /// Restore an optional change from the storage adapter.

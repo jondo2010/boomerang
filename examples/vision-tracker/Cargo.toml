@@ -17,10 +17,11 @@ live = [
 
 [dependencies]
 anyhow.workspace = true
+blake3.workspace = true
 facet.workspace = true
 boomerang_codec.workspace = true
 boomerang = { workspace = true, features = ["mcap"] }
-boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry"] }
+boomerang_util = { workspace = true, features = ["recorded-inputs", "hosted-telemetry"] }
 crossterm.workspace = true
 clap = { version = "4", features = ["derive"] }
 burn = { version = "=0.22.1", default-features = false, features = [

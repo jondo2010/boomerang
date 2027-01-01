@@ -2,6 +2,10 @@
 
 #[cfg(feature = "generated-runner")]
 mod generated;
+#[cfg(feature = "recorded-inputs")]
+mod inputs;
+#[cfg(feature = "recorded-inputs")]
+pub use inputs::{InputRunnerCli, InputSession};
 #[cfg(feature = "runner")]
 mod summary;
 #[cfg(all(feature = "runner", feature = "hosted-telemetry"))]
@@ -94,8 +98,13 @@ impl RunnerCli {
 impl RunnerCli {
     /// Compile a deployment. Diagram export returns no execution state.
     pub fn run(self, deployment: boomerang::Deployment<'_>) -> Result<Option<Run>> {
+        self.execute(deployment.compile()?)
+    }
+
+    /// Return the run when the command executes the compiled schedule.
+    fn execute(self, compiled: CompiledApplication) -> Result<Option<Run>> {
         let mut completed = None;
-        self.dispatch_compiled(deployment.compile()?, |runner, compiled| {
+        self.dispatch_compiled(compiled, |runner, compiled| {
             completed = Some(runner.run_compiled(compiled)?);
             Ok(())
         })?;

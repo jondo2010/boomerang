@@ -3,7 +3,7 @@
 //! The driver lends each callback a [`Staging`] buffer before it runs.
 //! Handwritten callbacks use [`Context`] directly. Generated bindings borrow a [`Writer`] on the executing worker.
 //! The driver collects the final typed outputs after the writer expires.
-//! The scalar and live adapters use [`Submission`] when each write requires a separate command.
+//! The scalar and runtime-compiled adapters use [`Submission`] when each write requires a separate command.
 //! Both paths keep values outside the scheduler until the callback returns.
 
 use crate::{error::ExecutionError, sched::lifecycle::StopRequest, time::Tag};

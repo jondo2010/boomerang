@@ -9,7 +9,10 @@ use crate::{
         vision::VisionTracker,
     },
     interfaces::{CameraPorts, CommandPorts, DisplayPorts, InferencePorts, VisionPorts},
-    messages::{Command, Frame},
+    messages::{
+        Command, Frame, FrameRef, Reply, ReplyDecision, Settings, Status, StatusEvidence,
+        WatchdogDecision,
+    },
     worker::OpenDevice,
 };
 use anyhow::Result;
@@ -42,6 +45,13 @@ pub fn declare() -> Result<VisionTrackerApp> {
     let streams = Streams {
         command: app.record_delivery(&vision.ports.command)?,
         frame: app.record_delivery(&vision.ports.frame)?,
+        reply: app.record_delivery(&vision.ports.reply)?,
+        request: app.project_publication::<Frame, FrameRef>(&vision.ports.request)?,
+        settings: app.record_publication(&vision.ports.settings)?,
+        status: app.project_publication_at::<Status, StatusEvidence>("vision/tracker", "status")?,
+        mode: app.record_mode("vision/tracker", "modes")?,
+        watchdog: app.record_publication_at("vision/tracker", "watchdog_decision")?,
+        decision: app.record_publication_at("vision/tracker", "reply_decision")?,
     };
     Ok(VisionTrackerApp {
         topology: app.finish()?,
@@ -72,19 +82,70 @@ impl VisionTrackerApp {
         &self.topology
     }
 
+    /// Declare the two inputs that replace the physical producers.
+    pub(crate) fn inputs(&self) -> Result<boomerang::InputProfile<'_, crate::LiveConfig>> {
+        use crate::messages::{CommandOrder, FrameOrder};
+        let mut inputs = self
+            .topology
+            .inputs()
+            .with_source_revision(option_env!("VISION_TRACKER_REVISION"));
+        inputs.checked_delivery(
+            &self.camera,
+            &self.streams.frame,
+            FrameOrder::default(),
+            FrameOrder::validate,
+            |_| Ok(()),
+        )?;
+        inputs.checked_delivery_with_stop(
+            &self.commands,
+            &self.streams.command,
+            CommandOrder::default(),
+            CommandOrder::validate,
+            |order, external| if external { Ok(()) } else { order.finish() },
+        )?;
+        Ok(inputs)
+    }
+
+    pub(crate) fn profiles<'a>(
+        &'a self,
+        inputs: boomerang::InputProfile<'a, crate::LiveConfig>,
+    ) -> Result<boomerang::InputProfiles<'a, crate::LiveConfig>> {
+        let mut profiles =
+            boomerang::InputProfiles::new("footage", inputs).free_space_floor(512 << 20);
+        profiles.isolated("tracker", self.topology.boundary([self.vision.id()])?)?;
+        let s = &self.streams;
+        profiles.publication("tracker", &s.request)?;
+        profiles.publication("tracker", &s.settings)?;
+        profiles.publication("tracker", &s.status)?;
+        profiles.publication("tracker", &s.watchdog)?;
+        profiles.publication("tracker", &s.decision)?;
+        profiles.publication("tracker", &s.mode)?;
+        crate::messages::FrameHistory::bind(
+            &mut profiles,
+            &s.frame,
+            &s.request,
+            &s.reply,
+            &s.status,
+        )?;
+        Ok(profiles)
+    }
+
+    pub(crate) fn tracker(&self, config: ScenarioConfig) -> Result<Deployment<'_>> {
+        config.validate()?;
+        self.topology
+            .deployment()
+            .bind::<VisionTracker>(&self.vision, config)
+    }
+
     // Live inputs and recorded deliveries drive the same tracker and detector.
     pub(crate) fn processing(
         &self,
         config: ScenarioConfig,
-        report_until: Option<Tag>,
         detector: DetectorLoop,
         display: Display,
     ) -> Result<Deployment<'_>> {
-        config.validate()?;
         let deployment = self
-            .topology
-            .deployment()
-            .bind::<VisionTracker>(&self.vision, (config, report_until))?
+            .tracker(config)?
             .bind::<Detector>(&self.inference, detector)?;
         match display {
             Display::Viewer(open) => deployment.bind::<Viewer>(&self.display, open),
@@ -102,14 +163,14 @@ impl VisionTrackerApp {
         detector: DetectorLoop,
         display: Display,
     ) -> Result<Deployment<'_>> {
-        self.processing(config, None, detector, display)?
+        self.processing(config, detector, display)?
             .bind::<Camera>(&self.camera, camera)?
             .bind::<Keyboard>(&self.commands, false)
     }
 
     pub(crate) fn synthetic(&self, config: ScenarioConfig) -> Result<Deployment<'_>> {
         let detector = inference::worker(|image| Ok(crate::synthetic::detect(image)));
-        self.processing(config, None, detector, Display::Terminal)?
+        self.processing(config, detector, Display::Terminal)?
             .bind::<SyntheticCamera>(&self.camera, ())?
             .bind::<Keyboard>(&self.commands, true)
     }
@@ -130,4 +191,11 @@ pub(crate) struct Devices {
 pub struct Streams {
     pub command: Stream<Command>,
     pub frame: Stream<Frame>,
+    pub reply: Stream<Reply>,
+    request: Stream<Frame>,
+    settings: Stream<Settings>,
+    status: Stream<Status>,
+    pub(crate) mode: Stream<String>,
+    pub(crate) watchdog: Stream<WatchdogDecision>,
+    decision: Stream<ReplyDecision>,
 }

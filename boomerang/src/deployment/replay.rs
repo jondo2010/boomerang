@@ -94,6 +94,42 @@ impl ApplicationBuilder {
         self.observation(ObservationPoint::Publication(port.id().clone()))
     }
 
+    /// Observe effective transitions of the named reactor mode group.
+    #[cfg(feature = "persistence")]
+    pub fn record_mode(&self, path: &str, group: &str) -> Result<Stream<String>> {
+        let port = ReactorDeclaration::port_id(path, group)?;
+        self.mode.streams.declare(
+            ObservationPoint::Publication(port),
+            "boomerang/mode/v1",
+            crate::PayloadCodec::of::<String>(),
+        )
+    }
+    /// Select a compact persistent representation of this publication.
+    #[cfg(feature = "persistence")]
+    pub fn project_publication<T: PortPayload, E: crate::Projection<T>>(
+        &mut self,
+        port: &TopologyOutput<T>,
+    ) -> Result<Stream<T>> {
+        self.mode.draft.output(port)?;
+        self.mode
+            .streams
+            .project::<T, E>(ObservationPoint::Publication(port.id().clone()))
+    }
+
+    /// Select a compact persistent representation of a nested publication.
+    #[cfg(feature = "persistence")]
+    pub fn project_publication_at<T: PortPayload, E: crate::Projection<T>>(
+        &mut self,
+        path: &str,
+        name: &str,
+    ) -> Result<Stream<T>> {
+        self.mode
+            .streams
+            .project::<T, E>(ObservationPoint::Publication(ReactorDeclaration::port_id(
+                path, name,
+            )?))
+    }
+
     /// Select a nested public output. Compilation checks the path and payload after expansion.
     pub fn record_publication_at<T: PortPayload + Clone + Send + Sync>(
         &self,
@@ -130,6 +166,14 @@ impl<'a> Deployment<'a> {
 
     /// Resolve all selected roots and input providers before compiling a new static program.
     pub fn compile(self) -> Result<CompiledApplication> {
+        self.compile_with_counts(None)
+    }
+
+    /// Enable completeness checks only for a prepared input profile.
+    pub(super) fn compile_with_counts(
+        self,
+        counts: Option<std::collections::BTreeMap<crate::builder::compiler::PortId, u64>>,
+    ) -> Result<CompiledApplication> {
         #[cfg(feature = "hosted-tracing")]
         if !matches!(self.playback, PlaybackPlan::Off) || self.capture.is_some() {
             let _attempt = match &self.playback {
@@ -137,13 +181,18 @@ impl<'a> Deployment<'a> {
                 _ => diagnostics::attempt(),
             }
             .entered();
-            return self.compile_selection().inspect_err(diagnostics::reject);
+            return self
+                .compile_selection(counts)
+                .inspect_err(diagnostics::reject);
         }
-        self.compile_selection()
+        self.compile_selection(counts)
     }
 
     /// Bind observations and replay providers to the resolved image.
-    fn compile_selection(mut self) -> Result<CompiledApplication> {
+    fn compile_selection(
+        mut self,
+        counts: Option<std::collections::BTreeMap<crate::builder::compiler::PortId, u64>>,
+    ) -> Result<CompiledApplication> {
         let application = self.application;
         let output = self.capture.take();
         let mode = self.playback.mode(output.is_some())?;
@@ -158,6 +207,9 @@ impl<'a> Deployment<'a> {
         };
         let mut providers = 0;
         let mut workers = Vec::new();
+        if let Some(setup) = &validation {
+            workers.extend(setup.checks.workers());
+        }
         let mut builder = self.expand(
             TopologyBuilder::immediate(&application.name)?,
             |builder, edge| {
@@ -202,7 +254,15 @@ impl<'a> Deployment<'a> {
         );
         let instances = std::mem::take(&mut builder.mode.instances_by_path);
         let mut graph = builder.finish()?;
-        let check = |point: &ObservationPoint, ty| {
+        #[cfg(feature = "persistence")]
+        let mut groups = std::collections::BTreeSet::new();
+        #[allow(unused_mut)]
+        let mut check = |point: &ObservationPoint, ty| {
+            #[cfg(feature = "persistence")]
+            if ty == TypeId::of::<String>() && application.streams.is_mode(point) {
+                groups.insert(point.port().clone());
+                return Ok(());
+            }
             ensure!(
                 instances
                     .values()
@@ -224,9 +284,13 @@ impl<'a> Deployment<'a> {
             }
             None => None,
         };
+        #[cfg(feature = "persistence")]
+        {
+            graph.inputs.groups = groups;
+        }
         graph.inputs.workers = workers;
         graph.inputs.replay = mode;
-        graph.compile_observed(capture, validation)
+        graph.compile_observed(capture, validation, counts)
     }
 }
 

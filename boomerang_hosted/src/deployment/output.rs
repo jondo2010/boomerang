@@ -88,7 +88,7 @@ struct Mailbox {
     epoch: ExecutionEpoch,
     /// Exact worker identity.
     enclave: EnclaveId<'static>,
-    /// The live runner supplies the origin after setup.
+    /// The deployment runner supplies the origin after setup.
     origin: OnceLock<Instant>,
     /// Deployment failures wake observers even when a callback blocks.
     control: Option<Arc<Control>>,

@@ -1,7 +1,7 @@
 //! Bind reactor declarations to live state and hosted execution.
 //! Reject unsupported capabilities before any initializer runs.
 //!
-//! A live application binds the compiled schedule to local Rust factories.
+//! A runtime-compiled application binds the compiled schedule to local Rust factories.
 //! The host supplies input endpoints, storage and a runner that waits between scheduler turns.
 //! Each run consumes its own configuration. A schedule can serve several compatible configurations.
 

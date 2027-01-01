@@ -16,6 +16,8 @@ use std::{
 
 /// A verified recording with bounded indexed access to input deliveries.
 pub struct StreamingRecording<C> {
+    profiles: Profiles,
+    storage_stop: Option<StoragePressure>,
     evidence: Validated<C>,
     storage: Arc<Storage>,
     slots: Vec<usize>,
@@ -86,30 +88,61 @@ impl Reader {
 
     /// Inspect borrowed decoded values during preflight. Do not perform application effects here.
     pub fn stream_with<C: Facet<'static>>(
-        mut self,
+        self,
         app: &impl Declarations,
         mut visit: impl FnMut(&str, Tag, &dyn Any) -> Result<()>,
     ) -> Result<StreamingRecording<C>> {
+        self.stream_bound(
+            app,
+            |_| Ok(()),
+            |_, path, tag, value| visit(path, tag, value),
+        )
+        .map(|(recording, _)| recording)
+    }
+
+    /// Bind one validator state per manifest channel, including silent channels.
+    /// Return the states in the same order as [StreamingRecording::streams].
+    pub fn stream_bound<C: Facet<'static>, S>(
+        mut self,
+        app: &impl Declarations,
+        mut bind: impl FnMut(&str) -> Result<S>,
+        mut visit: impl FnMut(&mut S, &str, Tag, &dyn Any) -> Result<()>,
+    ) -> Result<(StreamingRecording<C>, Vec<S>)> {
         let limit = self.buffer_bytes.unwrap_or(64 << 20);
         ensure!(limit > 0, "buffer_bytes must be positive");
         let mut directory = Directory::new(self.index_bytes.unwrap_or(16 << 20))?;
-        let (evidence, _) = self.with_digest(|file| {
+        let ((evidence, states, storage_stop, profiles), _) = self.with_digest(|file| {
             Self::validate(
                 file,
-                |manifest| Preflight::<C>::new(app, manifest),
-                |state, event| state.push(event, &mut visit),
+                |manifest| {
+                    let preflight = Preflight::<C>::new(app, manifest)?;
+                    let states = manifest
+                        .streams
+                        .iter()
+                        .map(|channel| bind(&channel.path))
+                        .collect::<Result<Vec<_>>>()?;
+                    Ok((preflight, states))
+                },
+                |(preflight, states), event| {
+                    preflight.push_indexed(event, |index, path, tag, value| {
+                        visit(&mut states[index], path, tag, value)
+                    })
+                },
                 Some(&mut directory),
-                Preflight::finish,
+                |(preflight, states), end, parent, change, dependencies, stop, profiles| {
+                    Ok((
+                        preflight.finish(end, parent, change, dependencies)?,
+                        states,
+                        stop,
+                        profiles,
+                    ))
+                },
             )
         })?;
         let mut remaining = limit;
         let mut slots = Vec::new();
         for p in &evidence.profiles {
-            let required = if p.delivery {
-                p.count.min(2) as usize
-            } else {
-                0
-            };
+            let required = p.group.saturating_add(1).min(usize::try_from(p.count)?);
             let cost = p
                 .peak
                 .checked_add(size_of::<Item>())
@@ -126,25 +159,57 @@ impl Reader {
         let extra = remaining / slots.iter().filter(|n| **n != 0).count().max(1);
         for (p, n) in evidence.profiles.iter().zip(&mut slots) {
             if *n != 0 {
-                *n = (*n + extra / (p.peak + size_of::<Item>())).min(p.count.min(256) as usize);
+                *n = (*n + extra / (p.peak + size_of::<Item>()))
+                    .min(usize::try_from(p.count)?.min(256.max(*n)));
             }
         }
-        Ok(StreamingRecording {
-            evidence,
-            slots,
-            storage: Arc::new(Storage {
-                disk: Mutex::new(Disk {
-                    file: self.input.into_inner(),
-                    cached: None,
-                    chunk: Vec::new(),
+        Ok((
+            StreamingRecording {
+                profiles,
+                storage_stop,
+                evidence,
+                slots,
+                storage: Arc::new(Storage {
+                    disk: Mutex::new(Disk {
+                        file: self.input.into_inner(),
+                        cached: None,
+                        chunk: Vec::new(),
+                    }),
+                    entries: directory.entries,
                 }),
-                entries: directory.entries,
-            }),
-        })
+            },
+            states,
+        ))
     }
 }
 
 impl<C> StreamingRecording<C> {
+    /// Reference metadata for the isolated deployment compiler.
+    #[doc(hidden)]
+    pub fn reference(&self) -> &boomerang_replay::Recording {
+        self.evidence.reference()
+    }
+
+    /// Bind one publication cursor to the same bounded cache as the deliveries.
+    #[doc(hidden)]
+    pub fn publication(&self, port: &PortId) -> Result<Box<dyn HostedPlayback>> {
+        let path = port.to_canonical_string();
+        let i = self
+            .evidence
+            .profiles
+            .iter()
+            .position(|p| !p.delivery && p.path == path)
+            .context("missing publication evidence")?;
+        self.open_cursor(i)
+    }
+    /// Names and membership of validated profiles. Empty for legacy footage.
+    pub fn profiles(&self) -> &Profiles {
+        &self.profiles
+    }
+    /// Return a storage stop only after validation of its graceful cutoff.
+    pub fn storage_stop(&self) -> Option<StoragePressure> {
+        self.storage_stop
+    }
     /// Recorded application configuration.
     pub fn configuration(&self) -> &C {
         self.evidence.configuration()
@@ -172,35 +237,39 @@ impl Disk {
     fn load(&mut self, row: &Entry, queue: &Queue) -> Result<bool> {
         self.cached = None;
         self.file.seek(SeekFrom::Start(row.offset))?;
-        let mut header = [0; 49];
-        self.file.read_exact(&mut header)?;
-        let mut h = header.as_slice();
+        let mut header = [0; 53];
+        let header = &mut header[..49 + row.codec.name().len()];
+        self.file.read_exact(header)?;
+        let mut h = &header[..];
         ensure!(
             fixed::<1>(&mut h)? == [op::CHUNK]
-                && u64::from_le_bytes(fixed(&mut h)?) == row.size as u64 + 40
+                && u64::from_le_bytes(fixed(&mut h)?)
+                    == row.encoded as u64 + 40 + row.codec.name().len() as u64
                 && u64::from_le_bytes(fixed(&mut h)?) == row.first
                 && u64::from_le_bytes(fixed(&mut h)?) == row.last
                 && u64::from_le_bytes(fixed(&mut h)?) == row.size as u64
                 && u32::from_le_bytes(fixed(&mut h)?) == row.crc
-                && field(&mut h)?.is_empty()
-                && u64::from_le_bytes(fixed(&mut h)?) == row.size as u64,
+                && field(&mut h)? == row.codec.name()
+                && u64::from_le_bytes(fixed(&mut h)?) == row.encoded as u64,
             "MCAP chunk header changed after validation"
         );
-        if self.chunk.capacity() < row.size {
-            self.chunk = Vec::new();
-            self.chunk.try_reserve_exact(row.size)?;
-        }
-        self.chunk.resize(row.size, 0);
+        self.chunk.clear();
+        self.chunk.try_reserve_exact(row.encoded)?;
+        self.chunk.resize(row.encoded, 0);
         for block in self.chunk.chunks_mut(256 << 10) {
             if queue.cancelled() {
                 return Ok(false);
             }
             self.file.read_exact(block)?;
         }
-        ensure!(
-            crc32fast::hash(&self.chunk) == row.crc,
-            "MCAP chunk CRC changed after validation"
-        );
+        if row.codec == Compression::Zstd {
+            self.chunk = row.codec.decode(&self.chunk, row.size, row.crc)?;
+        } else {
+            ensure!(
+                crc32fast::hash(&self.chunk) == row.crc,
+                "MCAP chunk CRC changed after validation"
+            );
+        }
         self.cached = Some(row.offset);
         Ok(true)
     }
@@ -249,6 +318,11 @@ impl<C> DeliverySource for StreamingRecording<C> {
         ty: TypeId,
     ) -> Result<Box<dyn HostedPlayback>> {
         let i = self.evidence.delivery(owner, destination, ty)?;
+        self.open_cursor(i)
+    }
+}
+impl<C> StreamingRecording<C> {
+    fn open_cursor(&self, i: usize) -> Result<Box<dyn HostedPlayback>> {
         let p = &self.evidence.profiles[i];
         let mut values = VecDeque::new();
         values.try_reserve_exact(self.slots[i])?;
@@ -256,6 +330,7 @@ impl<C> DeliverySource for StreamingRecording<C> {
             state: Mutex::new(State {
                 values,
                 left: p.count,
+                window: p.group.saturating_add(1),
                 error: None,
                 cancel: false,
             }),
@@ -331,13 +406,14 @@ impl ChannelReader {
 struct State {
     values: VecDeque<Item>,
     left: u64,
+    window: usize,
     cancel: bool,
     error: Option<String>,
 }
 
 impl State {
     fn needed(&self) -> usize {
-        self.left.min(2) as usize
+        self.left.min(self.window as u64) as usize
     }
     fn check(&self) -> Result<()> {
         if let Some(error) = &self.error {
@@ -374,6 +450,7 @@ impl Queue {
             // This worker exclusively owns the vacant slot until it publishes or fails.
             drop(s);
             let Some(item) = reader.next(self)? else {
+                ensure!(self.cancelled(), "incomplete indexed stream {}", self.path);
                 return Ok(());
             };
             self.state.lock().unwrap().values.push_back(item);
@@ -467,7 +544,7 @@ impl HostedPlayback for Cursor {
         if s.error.is_some() {
             return None;
         }
-        if s.values.len() < s.needed() || s.values.front()?.0 != tag {
+        if s.values.len() < s.left.min(2) as usize || s.values.front()?.0 != tag {
             s.error = Some(format!(
                 "MCAP prefetch underrun at {} tag {tag}: missing delivery or lookahead",
                 q.path

@@ -235,13 +235,22 @@ impl DependencyEvidence {
         export: &Export<'_>,
         end: &Completion,
     ) -> Result<Self> {
+        Self::from_history(summary, export.history, &export.manifest, end)
+    }
+
+    /// Bind the resolved graph to a streaming recording after all channel summaries are final.
+    pub(crate) fn from_history(
+        summary: &DependencySummary,
+        history: &Recording,
+        manifest: &Manifest,
+        end: &Completion,
+    ) -> Result<Self> {
         check(
             summary,
-            export
-                .history
+            history
                 .index
                 .keys()
-                .zip(&export.manifest.streams)
+                .zip(&manifest.streams)
                 .map(|(point, channel)| (point, channel.contract.as_str(), channel.version)),
         )?;
         let mut evidence = Self {
@@ -249,7 +258,7 @@ impl DependencyEvidence {
             graph: Graph::new(summary),
             digest: vec![],
         };
-        evidence.digest = evidence.digest(blake3::hash(&export.manifest.encode()?), end)?;
+        evidence.digest = evidence.digest(blake3::hash(&manifest.encode()?), end)?;
         Ok(evidence)
     }
 

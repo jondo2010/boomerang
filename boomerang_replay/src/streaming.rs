@@ -3,7 +3,10 @@ use super::*;
 use evidence::{Channel, Completion, Event, Manifest, Progress, Representation};
 use std::{
     collections::LinkedList,
-    sync::{Condvar, Mutex},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Condvar, Mutex,
+    },
     thread::JoinHandle,
 };
 
@@ -28,6 +31,42 @@ impl Destination {
         }
     }
 }
+/// Reason for an early, orderly recording stop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StoragePressure {
+    /// The final file approaches its configured byte cap.
+    FileLimit,
+    /// The destination volume approaches its free space floor.
+    FreeSpace,
+}
+
+/// Profile names and sorted canonical observation paths. Channel contracts define schema revisions.
+pub type Profiles = Vec<(String, Vec<String>)>;
+
+/// Require an unambiguous union that covers the manifest.
+pub fn check_profiles(profiles: &Profiles, manifest: &Manifest) -> Result<()> {
+    use std::collections::BTreeSet;
+    let mut names = BTreeSet::new();
+    let mut all = BTreeSet::new();
+    for (name, paths) in profiles {
+        anyhow::ensure!(
+            !name.is_empty()
+                && names.insert(name)
+                && !paths.is_empty()
+                && paths.windows(2).all(|pair| pair[0] < pair[1]),
+            "invalid replay profile {name}"
+        );
+        all.extend(paths.iter());
+    }
+    anyhow::ensure!(
+        !profiles.is_empty()
+            && all.len() == manifest.streams.len()
+            && manifest.streams.iter().all(|s| all.remove(&s.path)),
+        "profile membership does not match recorded streams"
+    );
+    Ok(())
+}
+
 /// A private recording. Drop discards uncommitted output.
 pub trait Writer: Send {
     /// Write one validated occurrence.
@@ -35,6 +74,22 @@ pub trait Writer: Send {
     /// Index capacity reserved through publication, including summary construction.
     fn peak_index_bytes(&self) -> usize {
         0
+    }
+    /// Return the configured hard file limit, if any.
+    fn file_limit(&self) -> Option<u64> {
+        None
+    }
+    /// Request an orderly stop while allowing admitted work to drain.
+    fn pressure(&mut self, _queue_bytes: usize) -> Result<Option<StoragePressure>> {
+        Ok(None)
+    }
+    /// Bind profile membership to the resolved implementation graph.
+    fn profiles(&mut self, _: Profiles, _: evidence::DependencyEvidence) -> Result<()> {
+        anyhow::bail!("storage adapter does not support replay profiles")
+    }
+    /// Include the storage stop acknowledged by the scheduler.
+    fn storage_stop(&mut self, _reason: StoragePressure) -> Result<()> {
+        anyhow::bail!("writer cannot persist a storage stop")
     }
     /// Commit complete evidence and return the file size.
     fn publish(self: Box<Self>, completion: &Completion) -> Result<u64>;
@@ -59,6 +114,10 @@ pub struct RecordingReport {
     pub destination: String,
     /// Successful writes before publication or failure.
     pub written: BTreeMap<ObservationPoint, u64>,
+    /// Selected file byte cap.
+    pub file_limit: Option<u64>,
+    /// External shutdown requested by storage and accepted by the owner.
+    pub storage_stop: Option<StoragePressure>,
     /// Bytes published, zero on failure.
     pub bytes: u64,
     /// Execution outcome including its shutdown reason.
@@ -82,6 +141,12 @@ impl std::fmt::Display for RecordingReport {
             "Recording complete at {} ({} bytes)",
             self.destination, self.bytes
         )?;
+        if let Some(cap) = self.file_limit {
+            writeln!(f, "  File limit {cap} bytes")?;
+        }
+        if let Some(reason) = self.storage_stop {
+            writeln!(f, "  Storage stop {reason:?}")?;
+        }
         for (point, count) in &self.written {
             writeln!(f, "  {point}  {count}")?;
         }
@@ -95,6 +160,8 @@ impl std::fmt::Display for RecordingReport {
 /// Options retained only until the deployment resolves the selected streams.
 #[derive(Default)]
 pub(crate) struct Options {
+    /// Named selections that share this capture.
+    profiles: Profiles,
     /// Deferred adapter.
     destination: Option<Destination>,
     /// Initial application settings.
@@ -107,6 +174,11 @@ pub(crate) struct Options {
     policy: Overload,
 }
 impl PersistentCapture {
+    /// Persist declared profiles and the implementation graph with the execution.
+    pub fn profiles(mut self, profiles: Profiles) -> Self {
+        self.options().profiles = profiles;
+        self
+    }
     /// Configure the streaming destination before selection completes.
     fn options(&mut self) -> &mut Options {
         self.0.options.get_or_insert_with(Default::default)
@@ -152,6 +224,8 @@ fn configuration<C: facet::Facet<'static>>(value: &C) -> Result<(Representation,
 }
 /// A deferred destination with all stream contracts resolved.
 pub(crate) struct Prepared {
+    /// Capture membership.
+    profiles: Profiles,
     /// Output selected by the application.
     destination: Destination,
     /// Stable channel order.
@@ -192,7 +266,11 @@ impl Options {
             configuration,
             streams,
         };
+        if !self.profiles.is_empty() {
+            check_profiles(&self.profiles, &manifest)?;
+        }
         Ok(Prepared {
+            profiles: self.profiles,
             destination,
             manifest,
             policy: self.policy,
@@ -267,7 +345,12 @@ impl Shared {
         Ok(())
     }
     /// Drain pending writes after normal shutdown. Discard the queue after failure.
-    fn drain(&self, output: &mut Output) -> Result<()> {
+    fn drain(
+        &self,
+        output: &mut Output,
+        limit: usize,
+        mut control: Option<impl FnOnce(Arc<AtomicBool>)>,
+    ) -> Result<()> {
         loop {
             let mut q = self.queue.lock().unwrap();
             while q.failure.is_none() && !q.closed && q.items.is_empty() {
@@ -293,6 +376,13 @@ impl Shared {
                 .write(event)
                 .with_context(|| format!("write {point} at {tag}"))?;
             *count += 1;
+            if control.is_some() {
+                if let Some(reason) = output.writer.pressure(limit)? {
+                    let ack = Arc::new(AtomicBool::new(false));
+                    output.stop = Some((reason, ack.clone()));
+                    control.take().unwrap()(ack);
+                }
+            }
             let charge = ENTRY + bytes.capacity();
             drop(bytes);
             self.queue.lock().unwrap().used -= charge;
@@ -302,6 +392,8 @@ impl Shared {
 }
 /// Only the writer owns the container and incremental channel digests.
 struct Output {
+    /// A request during final drain cannot change the termination reason.
+    stop: Option<(StoragePressure, Arc<AtomicBool>)>,
     /// Private storage until publication.
     writer: Box<dyn Writer>,
     /// Channel identity, progress and successful writes.
@@ -310,6 +402,8 @@ struct Output {
 
 /// Streaming producer owned by a single recording.
 pub(crate) struct Active {
+    /// Retain the manifest only for the optional dependency attachment.
+    profiles: Option<(Profiles, Manifest)>,
     /// Shared queue, failure and policy.
     shared: Arc<Shared>,
     /// Writer joined before returning from execution.
@@ -395,7 +489,24 @@ impl Failure {
 impl Recorder {
     /// Start private storage before reactor initialization.
     pub fn start_streaming(&mut self, wake: impl Fn() + Send + Sync + 'static) -> Result<Failure> {
+        self.start_inner(None::<fn(Arc<AtomicBool>)>, wake)
+    }
+    /// Start a writer with separate graceful and fatal controls.
+    pub fn start_controlled(
+        &mut self,
+        control: impl FnOnce(Arc<AtomicBool>) + Send + 'static,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Failure> {
+        self.start_inner(Some(control), wake)
+    }
+    /// Prepare the bounded writer before starting the worker.
+    fn start_inner(
+        &mut self,
+        control: Option<impl FnOnce(Arc<AtomicBool>) + Send + 'static>,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> Result<Failure> {
         let Prepared {
+            profiles,
             destination,
             manifest,
             limit,
@@ -410,6 +521,7 @@ impl Recorder {
             .map(|((p, &i), c)| Ok((i, (p.clone(), Progress::new(c)?, 0))))
             .collect::<Result<_>>()?;
         let mut output = Output {
+            stop: None,
             writer: (destination.open)(&manifest)?,
             channels,
         };
@@ -424,7 +536,7 @@ impl Recorder {
             .name("recording".into())
             .spawn(move || {
                 match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    worker.drain(&mut output)
+                    worker.drain(&mut output, limit, control)
                 })) {
                     Ok(Ok(())) => {}
                     Ok(Err(error)) => worker.fail(format!("{error:#}")),
@@ -433,6 +545,7 @@ impl Recorder {
                 output
             })?;
         self.active = Some(Box::new(Active {
+            profiles: (!profiles.is_empty()).then_some((profiles, manifest)),
             shared: shared.clone(),
             thread: Some(thread),
             accepted: Default::default(),
@@ -449,12 +562,16 @@ impl Recorder {
     pub fn finish_streaming(mut self) -> Result<RecordingReport> {
         let mut active = self.active.take().context("streaming not started")?;
         let Output {
-            writer,
+            stop,
+            mut writer,
             mut channels,
         } = active.join()?;
         let q = active.shared.queue.lock().unwrap();
         let mut report = RecordingReport {
             destination: active.name.clone(),
+            storage_stop: stop
+                .and_then(|(reason, ack)| ack.load(Ordering::Acquire).then_some(reason)),
+            file_limit: writer.file_limit(),
             peak_queued_bytes: q.peak,
             peak_index_bytes: writer.peak_index_bytes(),
             failure: q.failure.clone(),
@@ -482,6 +599,19 @@ impl Recorder {
                     "incomplete capture at {point}"
                 );
                 end.streams.push(progress.summary(point, boundary)?);
+            }
+            if let Some(reason) = report.storage_stop {
+                ensure!(end.graceful, "storage stop requires graceful shutdown");
+                writer.storage_stop(reason)?;
+            }
+            if let Some((profiles, manifest)) = active.profiles.take() {
+                let graph = history
+                    .dependencies()
+                    .context("missing profile dependency graph")?;
+                writer.profiles(
+                    profiles,
+                    evidence::DependencyEvidence::from_history(graph, &history, &manifest, &end)?,
+                )?;
             }
             writer.publish(&end)
         };

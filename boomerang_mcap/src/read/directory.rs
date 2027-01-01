@@ -1,12 +1,12 @@
 //! Bind native navigation to the exact bytes accepted during preflight.
 use super::*;
 
-const PREFIX: usize = 40;
-
 #[derive(Clone, Copy, Default)]
 pub(super) struct Entry {
     pub offset: u64,
     pub size: usize,
+    pub encoded: usize,
+    pub codec: Compression,
     pub crc: u32,
     pub stream: Option<usize>,
     pub channel: u16,
@@ -25,7 +25,7 @@ pub(super) struct Directory {
     start: usize,
     remaining: usize,
     checked: usize,
-    attachments: [Option<(u64, u64, blake3::Hash, u64)>; 5],
+    attachments: [Option<(u64, u64, blake3::Hash, u64)>; 6],
     attachment_count: usize,
     groups: [Option<(u8, u64, u64)>; 5],
     offsets: bool,
@@ -56,7 +56,7 @@ impl Directory {
             start: 0,
             remaining: 0,
             checked: 0,
-            attachments: [None; 5],
+            attachments: [None; 6],
             attachment_count: 0,
             groups: [None; 5],
             offsets: false,
@@ -92,7 +92,7 @@ impl Directory {
                 "duplicate message index"
             );
             // Scan actual record boundaries. Offsets into arbitrary payload bytes never qualify.
-            let records = &self.chunk[PREFIX..];
+            let records = self.chunk.as_slice();
             let mut data = records;
             while !data.is_empty() {
                 let position = (records.len() - data.len()) as u64;
@@ -134,17 +134,24 @@ impl Directory {
         if op == op::ATTACHMENT {
             self.attachment(section)?;
         }
-        if op != op::CHUNK {
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    pub fn chunk(&mut self, offset: u64, chunk: Chunk) -> Result<()> {
+        ensure!(self.remaining == 0, "missing MCAP message indexes");
         self.chunks += 1;
         self.start = self.entries.len();
-        let first = number(&mut body)?;
-        let last = number(&mut body)?;
-        let size = usize::try_from(number(&mut body)?)?;
-        let crc = u32::from_le_bytes(fixed(&mut body)?);
-        ensure!(field(&mut body)?.is_empty(), "compressed MCAP chunk");
-        let mut data = long_field(&mut body)?;
+        let Chunk {
+            first,
+            last,
+            codec,
+            encoded,
+            crc,
+            records,
+        } = chunk;
+        let size = records.len();
+        self.chunk = records;
+        let mut data = self.chunk.as_slice();
         let mut range = (u64::MAX, 0);
         while !data.is_empty() {
             let [kind] = fixed(&mut data)?;
@@ -167,6 +174,8 @@ impl Directory {
         self.add(Entry {
             offset,
             size,
+            encoded,
+            codec,
             crc,
             first,
             last,
@@ -182,7 +191,7 @@ impl Directory {
             number(&mut body)? == row.first
                 && number(&mut body)? == row.last
                 && number(&mut body)? == row.offset
-                && number(&mut body)? == size + 49,
+                && number(&mut body)? == row.encoded as u64 + 49 + row.codec.name().len() as u64,
             "inconsistent MCAP chunk index"
         );
         let mut total = 0;
@@ -210,8 +219,8 @@ impl Directory {
         ensure!(
             rows.iter().all(|e| e.mapped || e.stream.is_none())
                 && number(&mut body)? == total
-                && field(&mut body)?.is_empty()
-                && number(&mut body)? == size
+                && field(&mut body)? == row.codec.name()
+                && number(&mut body)? == row.encoded as u64
                 && number(&mut body)? == size
                 && body.is_empty(),
             "incomplete MCAP chunk directory"

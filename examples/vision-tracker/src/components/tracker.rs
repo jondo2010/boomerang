@@ -1,4 +1,6 @@
-use crate::messages::{Frame, ObjectClass, Observation, Reply, Status};
+use crate::messages::{
+    Command, Frame, ObjectClass, Observation, Reply, ReplyDecision, Status, WatchdogDecision,
+};
 use crate::policy::{Phase, Policy};
 use crate::scenario::ScenarioConfig;
 use boomerang::prelude::*;
@@ -7,10 +9,13 @@ use std::time::Duration;
 
 #[derive(Default, Interface)]
 pub struct TrackerPorts {
+    pub command: Input<Command>,
     pub frame: Input<Frame>,
     pub request: Output<Frame>,
     pub reply: Input<Reply>,
     pub status: Output<Status>,
+    pub watchdog_decision: Output<WatchdogDecision>,
+    pub reply_decision: Output<ReplyDecision>,
 }
 
 #[derive(Resources)]
@@ -42,12 +47,10 @@ pub struct Totals {
 }
 
 #[derive(Reactor)]
-#[reactor(interface = TrackerPorts, resources = Events, config = (ScenarioConfig, Option<Tag>))]
+#[reactor(interface = TrackerPorts, resources = Events, config = ScenarioConfig)]
 pub struct Tracker {
-    // Count every delivered input, even if native shutdown drains work after Quit.
-    pub frames: u64,
     pub totals: Totals,
-    report_until: Option<Tag>,
+    quit: Option<Tag>,
     last_capture: Option<Duration>,
     last_fresh: Option<Duration>,
     observation: Option<Arc<Observation>>,
@@ -59,8 +62,40 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    pub(crate) fn report(&self) {
+        let Some(quit) = self.quit else { return };
+        let totals = self.totals;
+        let seconds = quit.offset().as_secs_f64();
+        let rate = if seconds == 0.0 {
+            0.0
+        } else {
+            totals.replies as f64 / seconds
+        };
+        println!("Through Quit: requests={} completed={} stale={} outstanding at Quit={} mode transitions={}",
+            totals.requests, totals.replies, totals.stale, totals.requests - totals.replies, totals.transitions);
+        println!("Completed replies per elapsed second through Quit: {rate:.2}");
+        if totals.replies == 0 {
+            println!("Capture-to-reply age: mean=n/a max=n/a");
+        } else {
+            println!(
+                "Capture-to-reply age: mean={:.3} ms max={:.3} ms",
+                totals.age_ns as f64 / totals.replies as f64 / 1e6,
+                totals.max_age.as_secs_f64() * 1e3
+            );
+        }
+    }
+
     fn reporting(&self, tag: Tag) -> bool {
-        self.report_until.is_some_and(|end| tag <= end)
+        self.quit.is_none_or(|end| tag <= end)
+    }
+
+    fn record_reply(&mut self, tag: Tag, latency: Duration, stale: bool) {
+        if self.reporting(tag) {
+            self.totals.replies += 1;
+            self.totals.stale += u64::from(stale);
+            self.totals.age_ns += latency.as_nanos();
+            self.totals.max_age = self.totals.max_age.max(latency);
+        }
     }
 
     // Reserve before emitting the request. A failed downstream transfer stops the run.
@@ -85,10 +120,9 @@ impl Tracker {
 #[reactions]
 impl Tracker {
     #[init]
-    fn new((config, report_until): (ScenarioConfig, Option<Tag>)) -> Self {
+    fn new(config: ScenarioConfig) -> Self {
         Self {
-            report_until,
-            frames: 0,
+            quit: None,
             totals: Totals::default(),
             last_capture: None,
             last_fresh: None,
@@ -102,8 +136,14 @@ impl Tracker {
     }
 
     #[reaction]
+    fn command(&mut self, tag: Tag, #[trigger(command)] command: &Command) {
+        if *command == Command::Quit {
+            self.quit.get_or_insert(tag);
+        }
+    }
+
+    #[reaction]
     fn capture(&mut self, #[trigger(frame)] frame: &Frame) {
-        self.frames += 1;
         if self
             .last_capture
             .replace(frame.captured)
@@ -145,6 +185,7 @@ impl Tracker {
         &mut self,
         tag: Tag,
         #[write(status)] mut status: Out<Status>,
+        #[write(watchdog_decision)] mut watchdog_decision: Out<WatchdogDecision>,
         #[reset(Phase::Degraded)] degraded: Transition,
     ) -> ReactionResult {
         let now = tag.offset();
@@ -154,6 +195,10 @@ impl Tracker {
                 .as_ref()
                 .is_some_and(|job| now.saturating_sub(job.captured) > self.policy.budget)
         {
+            watchdog_decision.set(WatchdogDecision {
+                previous: self.policy.mode,
+                id: self.outstanding.as_ref().unwrap().id,
+            })?;
             self.policy.expire();
             if self.reporting(tag) {
                 self.totals.transitions += 1;
@@ -176,6 +221,7 @@ impl Tracker {
         &mut self,
         #[trigger(reply)] result: &Reply,
         tag: Tag,
+        #[write(reply_decision)] mut reply_decision: Out<ReplyDecision>,
         #[schedule(select)] mut select: Schedule<Phase>,
     ) -> ReactionResult {
         let frame = self
@@ -186,24 +232,24 @@ impl Tracker {
             return Err("inference reply does not match the outstanding frame");
         }
         let previous = self.policy.mode;
-        let detections = result
-            .detections
-            .as_ref()
-            .map_err(|_| "inference worker failed")?;
+        let crate::messages::DetectorResult::Detections(detections) = &result.detections else {
+            return Err("inference worker failed");
+        };
         let now = tag.offset();
         let latency = now.saturating_sub(frame.captured);
         let stale = latency > self.policy.budget;
-        if self.reporting(tag) {
-            self.totals.replies += 1;
-            self.totals.stale += u64::from(stale);
-            self.totals.age_ns += latency.as_nanos();
-            self.totals.max_age = self.totals.max_age.max(latency);
-        }
+        self.record_reply(tag, latency, stale);
         if !stale {
             self.last_fresh = Some(frame.captured);
         }
         let person = detections.iter().any(|d| d.class == ObjectClass::Person);
         self.policy.observe(frame.captured, now, person);
+        reply_decision.set(ReplyDecision {
+            id: frame.id,
+            stale,
+            previous,
+            selected: self.policy.mode,
+        })?;
         self.observation = Some(Arc::new(Observation {
             frame,
             latency,
@@ -258,4 +304,17 @@ impl Tracker {
         }
         Ok(())
     }
+}
+
+#[test]
+fn quit_includes_decisions_at_the_same_tag_only() {
+    let mut tracker = Tracker::new(ScenarioConfig::interactive(None));
+    let quit = Tag::new(Duration::from_millis(20), 2);
+    let latency = Duration::from_millis(5);
+    tracker.command(quit, &Command::Quit);
+    tracker.record_reply(quit, latency, false);
+    tracker.record_reply(Tag::new(quit.offset(), 3), latency * 2, true);
+    assert_eq!(tracker.totals.replies, 1);
+    assert_eq!(tracker.totals.stale, 0);
+    assert_eq!(tracker.totals.max_age, latency);
 }

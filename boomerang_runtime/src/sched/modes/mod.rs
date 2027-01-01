@@ -166,6 +166,13 @@ pub(crate) struct ModalWork {
 }
 
 impl ModalWork {
+    /// Report only completed transitions. Initial activation has no transition.
+    pub fn committed(&self) -> Option<(boomerang_runtime_types::image::ModeIndex, Tag)> {
+        self.effect
+            .filter(|_| matches!(self.stage, Stage::Done))
+            .map(|effect| (effect.target, self.tag))
+    }
+
     /// A removed event keeps its queue slot until the reinsertion unit.
     pub fn holds_event(&self) -> bool {
         self.pending.is_some()

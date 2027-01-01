@@ -42,7 +42,8 @@ fn execute(graph: ConfiguredTopology) -> anyhow::Result<()> {
 ```
 
 `Runner::from_cli()` now returns `RunnerCli`. Use this type for flattened Clap options.
-Replace CLI calls to `run` with `dispatch`. Only execution calls the completion callback.
+Use `dispatch` for a configured topology. Use `run` for a reusable application’s deployment.
+Only execution calls the completion callback.
 Start external producers inside `dispatch_compiled` to skip them during export.
 The `runner::run` CLI helper returns `Result<()>`. Programmatic `Runner::run` still returns `Result<Run>`.
 
@@ -66,11 +67,11 @@ The CLI uses native pacing by default.
 
 ## Shared diagnostics
 
-The live runner and [Snake](../examples/snake) use `RunnerOptions` for diagnostics.
-The live runner also controls pacing, timeout and graph inspection.
+The runtime-compiled runner and [Snake](../examples/snake) use `RunnerOptions` for diagnostics.
+The runtime-compiled runner also controls pacing, timeout and graph inspection.
 Generated deployments retain their own execution policy.
 
-- Enable `hosted-tracing` for streaming CLI options without the live builder.
+- Enable `hosted-tracing` for streaming CLI options without the runtime-compiled builder.
 - Add `bounded-tracing` for capture at shutdown.
 - Add `hosted-telemetry` for UDP configuration and publication.
 
@@ -148,3 +149,22 @@ Enable `generated-runner` for `Runner::from_cli().run_generated::<generated::Hos
 Generated deployments use native pacing and reject runtime compilation options before preparation.
 Enable `federated-runner` for `Runner::run_federate::<member::HostedParts>(address)`.
 Pass `None` to inspect a member without connecting to an RTI.
+
+## Record and replay declared inputs
+
+Enable `recorded-inputs`. Flatten `InputRunnerCli` into the application options.
+Declare each delivery on a versioned destination interface. Register its producer and typed stream with `Application::inputs`.
+Call `prepare_inputs` before opening devices. Use `session.config()` for effective settings.
+Call `session.run(deployment)` with the usual component bindings.
+The runner checks accepted deliveries through shutdown. Physical inputs or outputs preclude a full-system determinism guarantee.
+See the [minimal round trip](tests/inputs.rs) and [vision tracker](../examples/vision-tracker/src/application.rs).
+
+### Named recording profiles
+
+Use `InputRunnerCli::prepare_profiles` to select a deployment before device setup.
+The default profile replaces only its declared producers. An isolated profile uses logical pacing.
+Use `--replay FILE --profile NAME` to select it.
+
+Use `--record FILE` to capture the union of the profiles.
+The optional `--record-limit` accepts positive integer bytes or a KiB, MiB or GiB suffix.
+Use `--compression zstd` to compress individual chunks. The default is `none`.

@@ -745,6 +745,12 @@ fn indexed_input_refills_while_streaming_the_candidate() -> Result<()> {
     builder.connections([connect(&source.ports.output, &sink.ports.input)])?;
     let input = builder.record_delivery(&sink.ports.input)?;
     let app = builder.finish()?;
+    let mut profile = app.inputs::<u32>();
+    let mut foreign = ApplicationBuilder::new("refill")?;
+    let wrong = foreign.component::<Producer>("source", (Arc::default(), 0))?;
+    assert!(profile.delivery(&wrong, &input).is_err());
+    profile.delivery(&source, &input)?;
+    assert!(profile.delivery(&source, &input).is_err());
     let mut scenario = Recording::persistent().capture(&input).scenario(&app)?;
     for n in 0..512u32 {
         scenario.deliver(&input, Tag::new(Duration::ZERO, u64::from(n)), Reading(n))?;
@@ -789,5 +795,124 @@ fn indexed_input_refills_while_streaming_the_candidate() -> Result<()> {
     std::fs::File::create(&path)?;
     assert!(run().is_err());
     assert_eq!(std::fs::read(&candidate)?, prior);
+    Ok(())
+}
+
+#[cfg(feature = "mcap")]
+#[test]
+fn profile_requires_each_delivery_through_shutdown() -> Result<()> {
+    use boomerang::InputMode;
+    let mut builder = ApplicationBuilder::new("delivery-count")?;
+    let count = Arc::new(AtomicUsize::new(0));
+    let source = builder.component::<Producer>("source", (count.clone(), 42))?;
+    let sink = builder.component::<Sink>("sink", Some(20))?;
+    let silent = builder.component::<Sink>("silent", None)?;
+    builder.connections([
+        connect(&source.ports.output, &sink.ports.input).after(Duration::from_millis(7)),
+        connect(&source.ports.output, &silent.ports.input).after(Duration::from_secs(1)),
+    ])?;
+    let input = builder.record_delivery(&sink.ports.input)?;
+    let other = builder.record_delivery(&silent.ports.input)?;
+    let app = builder.finish()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("test.mcap");
+    let profile = || -> Result<_> {
+        let mut p = app.inputs::<u32>();
+        p.delivery(&source, &input)?;
+        p.delivery(&source, &other)?;
+        Ok(p)
+    };
+    let mut profiles = boomerang::InputProfiles::new("footage", profile()?);
+    profiles.isolated("sink", app.boundary([sink.id(), silent.id()])?)?;
+    assert!(profiles
+        .isolated("sink", app.boundary([sink.id()])?)
+        .is_err());
+    let union = dir.path().join("profiles.mcap");
+    profiles
+        .prepare(InputMode::Record(union.clone()), None, 5)?
+        .compile(app.deployment())?
+        .run_logical(None)?;
+    let inspection = boomerang::replay::Mcap::inspect(&union, None)?;
+    assert!(inspection.recording.dependencies.is_some());
+    assert_eq!(inspection.recording.streams.len(), 2);
+    assert_eq!(inspection.profiles.len(), 2);
+    let before = count.load(Ordering::SeqCst);
+    let mut profiles = boomerang::InputProfiles::new("footage", profile()?);
+    profiles.isolated("sink", app.boundary([sink.id(), silent.id()])?)?;
+    profiles
+        .prepare(InputMode::Replay(union), None, 0)?
+        .compile(app.deployment())?
+        .run_logical(None)?;
+    assert_eq!(count.load(Ordering::SeqCst), before);
+    let mut incomplete = app.inputs::<u32>();
+    incomplete.delivery(&source, &input)?;
+    assert!(incomplete
+        .prepare(InputMode::Record(path.clone()), 5)
+        .is_err());
+    profile()?
+        .prepare(InputMode::Record(path.clone()), 5)?
+        .compile(app.deployment())?
+        .run_logical(None)?;
+    let replay = |stop| -> Result<_> {
+        let session = profile()?.prepare(InputMode::Replay(path.clone()), 0)?;
+        assert_eq!(*session.config(), 5);
+        session
+            .compile(app.deployment().bind::<Sink>(&sink, Some(stop))?)?
+            .run_logical(None)
+    };
+    let run = replay(20)?;
+    assert_eq!(run.state::<Sink>("sink").unwrap().latest, 42);
+    assert_eq!(count.load(Ordering::SeqCst), before + 1);
+    let Err(err) = replay(0) else {
+        panic!("premature stop accepted")
+    };
+    assert!(format!("{err:#}").contains("sink/input"), "{err:#}");
+    Ok(())
+}
+
+#[cfg(feature = "mcap")]
+#[test]
+fn storage_stop_preserves_the_native_cutoff() -> Result<()> {
+    use boomerang::replay::Mcap;
+    use boomerang_replay::streaming::StoragePressure;
+    let mut builder = ApplicationBuilder::new("storage")?;
+    let source = builder.component::<Producer>("source", (Arc::default(), 42))?;
+    let sink = builder.component::<Sink>("sink", Some(1500))?;
+    builder.connections([connect(&source.ports.output, &sink.ports.input)])?;
+    let input = builder.record_delivery(&sink.ports.input)?;
+    let app = builder.finish()?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("limit.mcap");
+    let capture = Recording::persistent()
+        .configuration(&5u32)
+        .capture(&input)
+        .write_to(Mcap::create(&path)?.file_bytes(2 << 20));
+    let run = app
+        .deployment()
+        .record(capture)
+        .compile()?
+        .run(Default::default())?;
+    let report = run.recording_report().unwrap();
+    assert_eq!(report.storage_stop, Some(StoragePressure::FileLimit));
+    assert!(report.bytes <= 2 << 20);
+    let file = Mcap::inspect(&path, None)?;
+    assert_eq!(file.storage_stop, report.storage_stop);
+    let indexed = Mcap::open(&path)?.stream::<u32>(&app)?;
+    assert_eq!(indexed.storage_stop(), report.storage_stop);
+    let copy = dir.path().join("copy.mcap");
+    Mcap::write(&copy, &Mcap::open(&path)?.load::<u32>(&app)?)?;
+    assert_eq!(Mcap::inspect(copy, None)?.storage_stop, report.storage_stop);
+    assert_eq!(indexed.streams().next().unwrap().1, 1);
+    let mut profile = app.inputs::<u32>();
+    profile.delivery(&source, &input)?;
+    let playback = profile
+        .prepare(boomerang::InputMode::Replay(path), 0)?
+        .compile(app.deployment().bind::<Sink>(&sink, Some(0))?)?
+        .run_logical(None)?;
+    assert_eq!(
+        playback.delivery_report().unwrap().boundary(),
+        report.boundary
+    );
+    assert_eq!(playback.state::<Sink>("sink").unwrap().latest, 42);
     Ok(())
 }

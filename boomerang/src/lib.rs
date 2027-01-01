@@ -187,11 +187,13 @@ pub mod runtime {
     pub use boomerang_runtime_types::time::Tag;
 }
 
+#[cfg(feature = "replay")]
+pub use boomerang_hosted::DeliveryReport;
 #[cfg(feature = "persistence")]
 pub use boomerang_replay::streaming::{Overload, RecordingReport};
 #[cfg(feature = "persistence")]
 pub use boomerang_replay::{
-    PayloadCodec, PersistentCapture, PersistentPayload, RecordingBundle, Scenario,
+    PayloadCodec, PersistentCapture, PersistentPayload, Projection, RecordingBundle, Scenario,
 };
 
 /// Select persistent derive output using facade features.
@@ -246,7 +248,7 @@ pub use boomerang_replay::{
 /// Hosted recording storage.
 #[cfg(feature = "mcap")]
 pub mod replay {
-    pub use boomerang_mcap::{Mcap, Reader, StreamingRecording};
+    pub use boomerang_mcap::{Compression, Mcap, McapDestination, Reader, StreamingRecording};
 }
 #[cfg(feature = "builder")]
 mod deployment;

@@ -32,7 +32,7 @@ Both Enclaves share one clock origin and stop decision.
 | `src/single.rs` | Start the generated application on the core0 executor. |
 | `src/dual.rs` | Supply static route backing and start the generated Sink task on core1. |
 
-The hosted [deployment example](../deployment/README.md) shares its topology with the live hosted test.
+The hosted [deployment example](../deployment/README.md) shares its topology with the runtime-compiled test.
 Each build script uses the same `boomerang::prelude` declarations as its executable.
 The build host supplies a GPIO signature for type checks.
 Only the board factory binds an actual output pin after preflight.

@@ -10,8 +10,28 @@ pub(crate) const MANIFEST: &str = "boomerang.manifest.v1";
 pub(crate) const PARENT: &str = "boomerang.parent.blake3.v1";
 /// Optional application-defined change to the source settings.
 pub(crate) const OVERRIDE: &str = "boomerang.override.v1";
+/// Profile membership and the dependency evidence for this execution.
+pub(crate) const PROFILES: &str = "boomerang.profiles.v1";
+
 /// Optional reference implementation evidence before execution completion.
 pub(crate) const DEPENDENCIES: &str = "boomerang.dependencies.v1";
+/// External storage stop bound to the manifest and graceful completion.
+pub(crate) const STORAGE: &str = "boomerang.storage.v1";
+
+pub(crate) fn storage(
+    reason: boomerang_replay::streaming::StoragePressure,
+    manifest: blake3::Hash,
+    completion: &[u8],
+) -> Vec<u8> {
+    use boomerang_replay::streaming::StoragePressure;
+    let mut bytes = vec![match reason {
+        StoragePressure::FileLimit => 1,
+        StoragePressure::FreeSpace => 2,
+    }];
+    bytes.extend_from_slice(manifest.as_bytes());
+    bytes.extend_from_slice(blake3::hash(completion).as_bytes());
+    bytes
+}
 /// Final evidence attachment and digest context.
 pub(crate) const COMPLETION: &str = "boomerang.completion.v1";
 /// Exclusive authored input horizon and stream summaries.

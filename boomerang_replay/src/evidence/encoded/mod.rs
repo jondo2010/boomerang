@@ -103,6 +103,7 @@ impl Scan {
             dependencies,
         )?;
         Ok(Encoded {
+            storage_stop: None,
             selection: self.selection,
             summaries,
             requests: history.requests,
@@ -113,6 +114,8 @@ impl Scan {
 
 /// Complete logical evidence from one validated pass.
 pub struct Encoded {
+    /// Authenticated by the storage adapter against the execution evidence.
+    pub storage_stop: Option<crate::streaming::StoragePressure>,
     /// Configuration, channel identities and optional histories.
     selection: Selection,
     /// Counts and digests checked against the recomputed values.
@@ -253,12 +256,17 @@ impl Encoded {
                 detail: format!("expected {}, actual {}", describe(a), describe(b)),
             }
         });
-        let shutdown = (expected != observed || left != right).then(|| Difference {
-            tag: left.min(right),
-            name: "shutdown".into(),
-            observation: "shutdown".into(),
-            detail: format!("expected {expected:?} at {left}, actual {observed:?} at {right}"),
-        });
+        let shutdown =
+            (expected != observed || left != right || self.storage_stop != actual.storage_stop)
+                .then(|| Difference {
+                    tag: left.min(right),
+                    name: "shutdown".into(),
+                    observation: "shutdown".into(),
+                    detail: format!(
+                    "expected {expected:?} at {left} ({:?}), actual {observed:?} at {right} ({:?})",
+                    self.storage_stop, actual.storage_stop
+                ),
+                });
         request.into_iter().chain(shutdown).min()
     }
 }

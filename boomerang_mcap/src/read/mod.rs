@@ -1,8 +1,9 @@
-//! Sequential validation of the uncompressed v1 writer profile.
-use crate::{format, Mcap};
+//! Sequential validation of the v1 writer profile.
+use crate::{format, Compression, Mcap};
 mod directory;
 mod stream;
 use anyhow::{bail, ensure, Context, Result};
+use boomerang_replay::streaming::{Profiles, StoragePressure};
 use boomerang_replay::{
     evidence::{
         Completion, DependencyEvidence, Encoded, Event, FinalEvidence, Import, Inspect, Inspection,
@@ -36,6 +37,10 @@ pub struct Reader {
 
 /// Validated recording metadata and identity of its container.
 pub struct FileInspection {
+    /// Declared profile names and their selected paths.
+    pub profiles: Profiles,
+    /// Validated external stop cause at the execution boundary.
+    pub storage_stop: Option<StoragePressure>,
     /// File length in bytes.
     pub bytes: u64,
     /// BLAKE3 digest of the validated bytes.
@@ -50,17 +55,25 @@ impl Mcap {
         let path = path.as_ref();
         Self::open(path)
             .and_then(|mut reader| {
-                let (recording, digest) = reader.with_digest(|file| {
+                let ((recording, storage_stop, profiles), digest) = reader.with_digest(|file| {
                     Reader::validate(
                         file,
                         |manifest| Inspect::new(manifest, stream),
                         Inspect::push,
                         None,
-                        Inspect::finish,
+                        |inspect, end, parent, change, dependencies, stop, profiles| {
+                            Ok((
+                                inspect.finish(end, parent, change, dependencies)?,
+                                stop,
+                                profiles,
+                            ))
+                        },
                     )
                 })?;
                 let bytes = reader.input.get_ref().metadata()?.len();
                 Ok(FileInspection {
+                    profiles,
+                    storage_stop,
                     bytes,
                     digest,
                     recording,
@@ -239,32 +252,35 @@ impl Catalog {
         ensure!(body.is_empty(), "trailing MCAP declaration bytes");
         Ok(())
     }
+}
 
-    /// Check the chunk before dispatching its records.
-    fn chunk(
-        &mut self,
-        mut body: &[u8],
-        manifest: &Manifest,
-        push: &mut impl FnMut(Event<'_>) -> Result<()>,
-    ) -> Result<()> {
-        let _times = fixed::<16>(&mut body)?;
-        let size = u64::from_le_bytes(fixed(&mut body)?);
-        let crc = u32::from_le_bytes(fixed(&mut body)?);
-        ensure!(
-            field(&mut body)?.is_empty(),
-            "unsupported chunk compression"
-        );
-        let mut data = long_field(&mut body)?;
-        ensure!(
-            body.is_empty() && usize::try_from(size)? == data.len() && crc32fast::hash(data) == crc,
-            "corrupt chunk"
-        );
-        while !data.is_empty() {
-            let [op] = fixed(&mut data)?;
-            self.record(op, long_field(&mut data)?, manifest, push)?;
-        }
-        Ok(())
-    }
+/// Decode each chunk once. Directory validation retains records until all indexes arrive.
+struct Chunk {
+    first: u64,
+    last: u64,
+    codec: Compression,
+    encoded: usize,
+    crc: u32,
+    records: Vec<u8>,
+}
+
+fn decode_chunk(mut body: &[u8]) -> Result<Chunk> {
+    let first = u64::from_le_bytes(fixed(&mut body)?);
+    let last = u64::from_le_bytes(fixed(&mut body)?);
+    let size = usize::try_from(u64::from_le_bytes(fixed(&mut body)?))?;
+    let crc = u32::from_le_bytes(fixed(&mut body)?);
+    let codec = Compression::parse(field(&mut body)?)?;
+    let data = long_field(&mut body)?;
+    ensure!(body.is_empty(), "trailing bytes in MCAP chunk");
+    let records = codec.decode(data, size, crc)?;
+    Ok(Chunk {
+        first,
+        last,
+        codec,
+        encoded: data.len(),
+        crc,
+        records,
+    })
 }
 
 /// Track physical offsets and CRCs independently of optional message indexes.
@@ -393,8 +409,10 @@ impl Reader {
                 |manifest| Scan::new(manifest, retain),
                 Scan::push,
                 None,
-                |scan, end, parent, _, dependencies| {
-                    scan.finish_with_dependencies(end, parent, dependencies)
+                |scan, end, parent, _, dependencies, stop, _| {
+                    let mut result = scan.finish_with_dependencies(end, parent, dependencies)?;
+                    result.storage_stop = stop;
+                    Ok(result)
                 },
             )
         })
@@ -424,8 +442,9 @@ impl Reader {
             |manifest| Import::<C>::new(app, manifest),
             Import::push,
             None,
-            |import, end, parent, change, dependencies| {
+            |import, end, parent, change, dependencies, stop, profiles| {
                 import
+                    .with_storage_evidence(stop, profiles)
                     .with_override_evidence(change)
                     .finish_with_dependencies(end, parent, dependencies)
             },
@@ -444,6 +463,8 @@ impl Reader {
             Option<[u8; 32]>,
             Option<OverrideEvidence>,
             Option<DependencyEvidence>,
+            Option<StoragePressure>,
+            Profiles,
         ) -> Result<T>,
     ) -> Result<T> {
         let mut magic = [0; 8];
@@ -500,16 +521,44 @@ impl Reader {
             opcode = section.next(file)?;
         }
         let mut dependencies = None;
+        let mut storage = None;
+        let mut profiles = Vec::new();
         let completion = loop {
             if let Some(d) = &mut directory {
-                d.data(opcode, &section, &catalog)?;
+                if opcode != op::CHUNK {
+                    d.data(opcode, &section, &catalog)?;
+                }
             }
             let body = &section.body;
             match opcode {
                 op::ATTACHMENT => {
                     let name = attachment_name(body)?;
-                    if name == format::DEPENDENCIES {
-                        dependencies = Some(DependencyEvidence::decode(attachment(body, name)?)?);
+                    if name == format::STORAGE {
+                        let bytes = attachment(body, name)?;
+                        ensure!(bytes.len() == 65, "invalid storage evidence");
+                        storage = Some(bytes.to_vec());
+                        opcode = section.next(file)?;
+                        ensure!(
+                            opcode == op::ATTACHMENT
+                                && matches!(
+                                    attachment_name(&section.body)?,
+                                    format::DEPENDENCIES | format::PROFILES | format::COMPLETION
+                                ),
+                            "invalid storage evidence order"
+                        );
+                        continue;
+                    }
+                    if matches!(name, format::DEPENDENCIES | format::PROFILES) {
+                        let bytes = attachment(body, name)?;
+                        dependencies = Some(if name == format::PROFILES {
+                            let (membership, graph): (Profiles, DependencyEvidence) =
+                                boomerang_codec::decode(bytes)?;
+                            boomerang_replay::streaming::check_profiles(&membership, &manifest)?;
+                            profiles = membership;
+                            graph
+                        } else {
+                            DependencyEvidence::decode(bytes)?
+                        });
                         opcode = section.next(file)?;
                         ensure!(
                             opcode == op::ATTACHMENT
@@ -529,14 +578,19 @@ impl Reader {
                     };
                 }
                 op::DATA_END => bail!("incomplete recording: missing completion"),
-                op::CHUNK => catalog.chunk(body, &manifest, &mut emit)?,
+                op::CHUNK => {
+                    let chunk = decode_chunk(body)?;
+                    let mut data = chunk.records.as_slice();
+                    while !data.is_empty() {
+                        let [kind] = fixed(&mut data)?;
+                        catalog.record(kind, long_field(&mut data)?, &manifest, &mut emit)?;
+                    }
+                    if let Some(d) = &mut directory {
+                        d.chunk(section.offset - body.len() as u64 - 9, chunk)?;
+                    }
+                }
                 op::MESSAGE_INDEX => (),
                 _ => catalog.record(opcode, body, &manifest, &mut emit)?,
-            }
-            if opcode == op::CHUNK {
-                if let Some(d) = &mut directory {
-                    std::mem::swap(&mut d.chunk, &mut section.body);
-                }
             }
             opcode = section.next(file)?;
         };
@@ -594,6 +648,37 @@ impl Reader {
             ensure!(catalog.copies.is_empty(), "missing summary declaration");
             d.finish()?;
         }
-        finish(state, completion, parent, change, dependencies)
+        let stop = storage
+            .map(|bytes| -> Result<_> {
+                let FinalEvidence::Execution(end) = &completion else {
+                    bail!("storage stop requires execution");
+                };
+                let reason = match bytes[0] {
+                    1 => StoragePressure::FileLimit,
+                    2 => StoragePressure::FreeSpace,
+                    _ => bail!("unknown storage stop"),
+                };
+                ensure!(
+                    end.graceful
+                        && bytes
+                            == format::storage(
+                                reason,
+                                blake3::hash(&manifest.encode()?),
+                                &end.encode()?
+                            ),
+                    "invalid storage stop evidence"
+                );
+                Ok(reason)
+            })
+            .transpose()?;
+        finish(
+            state,
+            completion,
+            parent,
+            change,
+            dependencies,
+            stop,
+            profiles,
+        )
     }
 }

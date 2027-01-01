@@ -89,7 +89,15 @@ impl Capture {
             ensure!(Arc::ptr_eq(&owner.0, origin), "foreign recording stream");
             #[cfg(feature = "hosted-tracing")]
             tracing::debug!(target: "boomerang::replay", stream = %point, "Capture explicit observation");
-            validate(point, stream.payload())?;
+            #[cfg(feature = "persistence")]
+            let ty = recording
+                .bindings
+                .as_ref()
+                .and_then(|b| b.get(index))
+                .map_or_else(|| stream.payload(), |b| b.codec.ty);
+            #[cfg(not(feature = "persistence"))]
+            let ty = stream.payload();
+            validate(point, ty)?;
             #[cfg(feature = "persistence")]
             if let Some(bindings) = &recording.bindings {
                 let declared = owner.capture_binding(point)?;
@@ -347,6 +355,31 @@ impl PersistentCapture {
             owner: owner.0.clone(),
             points: points.into_iter().collect(),
         });
+        Ok(self)
+    }
+
+    /// Merge declared observations across named selections before image binding.
+    pub fn union(
+        mut self,
+        owner: &Streams,
+        points: impl IntoIterator<Item = ObservationPoint>,
+    ) -> Result<Self> {
+        let recording = &mut self.0.recording;
+        for point in points {
+            if recording.index.contains_key(&point) {
+                continue;
+            }
+            let binding = owner.capture_binding(&point)?;
+            let index = recording
+                .streams
+                .insert((owner.0.clone(), (binding.codec.empty)()));
+            recording.index.insert(point, index);
+            recording
+                .bindings
+                .as_mut()
+                .context("missing persistent capture")?
+                .insert(index, binding);
+        }
         Ok(self)
     }
 

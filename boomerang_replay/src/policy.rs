@@ -83,7 +83,7 @@ pub enum PlaybackPlan<'a, V> {
     /// Substitute deliveries and verify termination at an independent limit.
     Guarded(&'a dyn DeliverySource, Tag),
     /// Verify a whole-root boundary against its own reference.
-    Isolated(&'a Recording, V),
+    Isolated(&'a dyn DeliverySource, V),
 }
 
 impl<'a, V> PlaybackPlan<'a, V> {

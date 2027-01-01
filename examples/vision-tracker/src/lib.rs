@@ -1,7 +1,6 @@
 //! Track people from a camera or replay recorded camera inputs.
 mod application;
 mod components;
-mod footage;
 mod interfaces;
 #[cfg(feature = "live")]
 mod live;
@@ -20,68 +19,62 @@ pub use scenario::{DetectorBackend, LiveConfig, ScenarioConfig};
 pub use synthetic::{scene, FRAME_PERIOD};
 
 use anyhow::Result;
-use boomerang_util::runner::RunnerCli;
+use boomerang_util::runner::InputRunnerCli;
 use clap::Parser;
 
 #[derive(Parser)]
-#[command(group(clap::ArgGroup::new("execution")
-    .args(["replay", "record"])
-    .conflicts_with_all(["synthetic", "timeout", "reaction_graph", "fast_forward"])))]
 struct TrackerOptions {
     /// Run the keyboard-driven synthetic camera.
-    #[arg(long)]
+    #[arg(long, conflicts_with_all = ["record","replay"])]
     synthetic: bool,
     /// Start with extra inference latency. Press d to toggle it.
-    #[arg(long)]
+    #[arg(long, conflicts_with = "replay")]
     delay_ms: Option<u64>,
-    /// Save delivered camera frames and keyboard commands to MCAP.
-    #[arg(long)]
-    record: Option<std::path::PathBuf>,
     /// Override the recording's freshness limit in milliseconds.
     #[arg(long, requires = "replay", value_parser = clap::value_parser!(u64).range(1..))]
     freshness_budget_ms: Option<u64>,
     /// Run live tracking, recording or replay without the Rerun viewer.
     #[arg(long, conflicts_with = "synthetic")]
     headless: bool,
-    /// Run Burn on recorded camera inputs at native speed.
-    #[arg(long, conflicts_with = "delay_ms")]
-    replay: Option<std::path::PathBuf>,
     #[command(flatten)]
     live: live::LiveOptions,
     #[command(flatten)]
-    runner: RunnerCli,
+    runner: InputRunnerCli,
 }
 
 /// Run the tracker with the selected providers.
 pub fn run() -> Result<()> {
-    let mut options = TrackerOptions::parse();
-    let graph_only = options.runner.graph_only();
-    anyhow::ensure!(
-        !graph_only || (options.record.is_none() && options.replay.is_none()),
-        "recording and playback require execution"
-    );
+    let options = TrackerOptions::parse();
     let app = declare()?;
-    #[cfg(not(feature = "live"))]
-    if options.replay.is_some() {
-        anyhow::bail!("Camera replay requires --features live.");
+    if options.synthetic {
+        let config = ScenarioConfig::interactive(options.delay_ms);
+        options.runner.runner.run(app.synthetic(config)?)?;
+        return Ok(());
     }
 
-    let _diagnostics = options.runner.start_tracing()?;
-    let footage = options
-        .replay
-        .map(|path| {
-            let reader = boomerang::replay::Mcap::open(path)?;
-            footage::Footage::open(&app, reader, options.freshness_budget_ms)
-        })
-        .transpose()?;
-
-    let compiled = if options.synthetic {
-        app.synthetic(ScenarioConfig::interactive(options.delay_ms))?
-            .compile()?
+    let isolated = options.runner.profile() == Some("tracker");
+    anyhow::ensure!(
+        !isolated
+            || (!options.live.cpu && !options.headless && options.freshness_budget_ms.is_none()),
+        "tracker replay uses the recorded configuration and no physical devices"
+    );
+    let config = LiveConfig::new(options.delay_ms, options.live.cpu);
+    let inputs = app.inputs()?.resolve_config(move |original, effective| {
+        if isolated {
+            original.validate()?;
+            println!("Recorded tracker settings {original:?}");
+            Ok(())
+        } else {
+            effective.select(original, config.backend, options.freshness_budget_ms)
+        }
+    });
+    let session = options
+        .runner
+        .prepare_profiles(app.profiles(inputs)?, config)?;
+    let deployment = if session.isolated() {
+        app.tracker(session.config().scenario)?
     } else {
-        let cpu = options.live.cpu;
-        // Validate the recording before loading Burn. Only bound reactors open devices.
-        let Some(devices) = options.live.prepare(graph_only)? else {
+        let Some(devices) = options.live.prepare(session.graph_only())? else {
             return Ok(());
         };
         let display = if options.headless {
@@ -89,31 +82,20 @@ pub fn run() -> Result<()> {
         } else {
             application::Display::Viewer(devices.viewer)
         };
-        if let Some(source) = &footage {
-            source.describe(cpu);
-            source.compile(&app, devices.detector, display)?
-        } else {
-            let config = LiveConfig::new(options.delay_ms, cpu);
-            let mut deployment =
-                app.live(config.scenario, devices.camera, devices.detector, display)?;
-            if let Some(path) = options.record {
-                deployment = deployment.record(config.capture(&app.streams, &path)?);
-            }
-            deployment.compile()?
-        }
+        app.live(
+            session.config().scenario,
+            devices.camera,
+            devices.detector,
+            display,
+        )?
     };
-    options
-        .runner
-        .dispatch_compiled(compiled, |runner, compiled| {
-            let run = runner.run_compiled(compiled)?;
-            if let Some(report) = run.recording_report() {
-                println!("{report}");
-            }
-            if let Some(source) = footage {
-                source.report(source.results(&run)?);
-            }
-            Ok(())
-        })
+    if let Some(run) = session.run(deployment)? {
+        let tracker = run
+            .state::<components::tracker::Tracker>("vision/tracker")
+            .ok_or_else(|| anyhow::anyhow!("missing tracker state"))?;
+        tracker.report();
+    }
+    Ok(())
 }
 
 #[cfg(not(feature = "live"))]
@@ -130,7 +112,9 @@ mod live {
 
     impl LiveOptions {
         pub fn prepare(self, _: bool) -> anyhow::Result<Option<crate::application::Devices>> {
-            anyhow::bail!("This build supports --synthetic.\n{HELP}")
+            anyhow::bail!(
+                "This build supports --synthetic and --replay FILE --profile tracker.\n{HELP}"
+            )
         }
     }
 }

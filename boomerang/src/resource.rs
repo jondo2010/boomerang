@@ -69,7 +69,7 @@ pub trait Visitor {
     fn end_index(&mut self);
     /// Enter a child reactor with the selected implementation type.
     fn child(&mut self, implementation: TypeId);
-    /// Collect a configured child for compilation or live execution.
+    /// Collect a configured child for compilation or runtime-compiled execution.
     #[cfg(feature = "builder")]
     fn configured_child(
         &mut self,

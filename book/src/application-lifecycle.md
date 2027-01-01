@@ -70,4 +70,27 @@ A physical detector can still finish at a different time.
 Any physical input or output rules out a full-system determinism guarantee.
 The deterministic replay guarantee applies to the recorded deliveries at the boundary.
 
+### Reproduce an incident
+
+Record one session with both declared profiles.
+
+```sh
+cargo run --profile examples -p vision-tracker --features live -- --record incident.mcap --record-limit 2GiB --compression zstd
+```
+
+Replay camera footage with new physical inference.
+
+```sh
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --headless
+```
+
+Verify the isolated vision subsystem without physical devices.
+
+```sh
+cargo run -p vision-tracker -- --replay incident.mcap --profile tracker
+```
+
+The isolated run verifies feedback before it delivers dependent replies.
+It checks policy decisions and effective mode changes separately. Shutdown can interrupt a pending transition.
+
 Continue with [static federation](static-federation.md) to move the sink into a separate process.

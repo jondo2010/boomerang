@@ -21,6 +21,12 @@ pub struct Provenance {
 
 /// A sealed history and the settings that produced it.
 pub struct RecordingBundle<C> {
+    /// Preserve interleaving for cross-stream validation of eager copies.
+    pub(crate) order: Vec<StreamIndex>,
+    /// External storage event that ended the execution.
+    pub(crate) storage_stop: Option<streaming::StoragePressure>,
+    /// Stream membership validated by the storage adapter.
+    pub(crate) profiles: streaming::Profiles,
     /// BLAKE3 digest of the immediate source file.
     pub(crate) parent: Option<[u8; 32]>,
     /// Explicit change made during this execution.
@@ -34,9 +40,20 @@ pub struct RecordingBundle<C> {
 }
 
 impl<C> RecordingBundle<C> {
+    /// External cause of an orderly storage stop, if present.
+    pub fn storage_stop(&self) -> Option<streaming::StoragePressure> {
+        self.storage_stop
+    }
+    /// Recorded profile names and their stream membership.
+    pub fn profiles(&self) -> &streaming::Profiles {
+        &self.profiles
+    }
     /// Associate settings with the results of a run.
     pub fn new(configuration: C, history: Recording) -> Self {
         Self {
+            order: Vec::new(),
+            storage_stop: None,
+            profiles: Vec::new(),
             parent: None,
             change: None,
             configuration,

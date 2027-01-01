@@ -18,6 +18,10 @@ type Equal = fn(&dyn Any, &dyn Any) -> Result<bool>;
 pub struct Checks<'a> {
     /// Sealed reference history.
     reference: &'a Recording,
+    /// Bounded publication inputs and the accepted application stop ledger.
+    indexed: BTreeMap<ObservationPoint, Box<dyn HostedPlayback>>,
+    /// Require exact termination for a complete indexed run.
+    strict_end: bool,
     /// Per-observation application equality.
     explicit: BTreeMap<ObservationPoint, Equal>,
 }
@@ -27,8 +31,34 @@ impl<'a> Checks<'a> {
     pub fn new(reference: &'a Recording) -> Self {
         Self {
             reference,
+            indexed: Default::default(),
+            strict_end: false,
             explicit: BTreeMap::new(),
         }
+    }
+    /// Select an indexed publication. Compare its canonical representation.
+    pub fn publication(
+        &mut self,
+        point: ObservationPoint,
+        cursor: Box<dyn HostedPlayback>,
+    ) -> Result<()> {
+        ensure!(
+            self.indexed.insert(point, cursor).is_none(),
+            "duplicate publication"
+        );
+        Ok(())
+    }
+    /// Require the exact stop ledger and cutoff from an execution.
+    pub fn verify_termination(&mut self, external: bool) -> Result<()> {
+        if !external {
+            self.reference.requested_boundary()?;
+        }
+        self.strict_end = true;
+        Ok(())
+    }
+    /// Return all reader controls before the monitor takes ownership.
+    pub fn workers(&self) -> impl Iterator<Item = Arc<dyn Prefetch>> + '_ {
+        self.indexed.values().filter_map(|p| p.prefetch())
     }
     /// Require typed comparison of this observation, even under open-loop playback.
     pub fn compare<T: PartialEq + 'static>(&mut self, stream: &Stream<T>) -> Result<()> {
@@ -48,7 +78,7 @@ impl<'a> Checks<'a> {
     /// Resolve the selected streams against compiled slots. Keep immediate paths under every policy.
     /// Pass all selected delivery identities, including inputs without feedback paths.
     pub fn bind<'d>(
-        self,
+        mut self,
         owner: &Streams,
         ports: &BTreeMap<PortId, PortIndex>,
         deliveries: impl IntoIterator<Item = &'d PortId>,
@@ -71,13 +101,19 @@ impl<'a> Checks<'a> {
             stop: None,
             feedback_stop: false,
             comparison_stop: false,
+            matched: self.indexed.keys().cloned().map(|p| (p, 0)).collect(),
             differences: BTreeMap::new(),
             feedback_differences: BTreeMap::new(),
             deliveries: deliveries.into_iter().cloned().collect(),
             invalidations: BTreeMap::new(),
         };
-        let mut selected: BTreeMap<_, Vec<_>> =
-            self.explicit.keys().cloned().map(|p| (p, vec![])).collect();
+        let mut selected: BTreeMap<_, Vec<_>> = self
+            .explicit
+            .keys()
+            .chain(self.indexed.keys())
+            .cloned()
+            .map(|p| (p, vec![]))
+            .collect();
         for path in paths {
             ensure!(
                 report.deliveries.contains(&path.target),
@@ -104,6 +140,11 @@ impl<'a> Checks<'a> {
             let port = *ports
                 .get(point.port())
                 .with_context(|| format!("missing validation endpoint {point}"))?;
+            let indexed = self.indexed.remove(&point);
+            ensure!(
+                !self.strict_end || indexed.is_some(),
+                "missing indexed publication {point}"
+            );
             let history = reference.streams[i].1.share();
             let explicit = self.explicit.get(&point).copied();
             let feedback = policy != FeedbackPolicy::OpenLoop && !paths.is_empty();
@@ -112,7 +153,7 @@ impl<'a> Checks<'a> {
                 .bindings
                 .as_ref()
                 .and_then(|b| b.get(i))
-                .filter(|_| feedback)
+                .filter(|_| feedback || indexed.is_some())
                 .map(|b| b.codec);
             #[cfg(feature = "persistence")]
             let canonical = codec.is_some();
@@ -133,6 +174,7 @@ impl<'a> Checks<'a> {
                 point,
                 port,
                 history,
+                indexed,
                 explicit,
                 paths,
                 feedback,
@@ -142,6 +184,9 @@ impl<'a> Checks<'a> {
             });
         }
         Ok(Validation {
+            requests: self
+                .strict_end
+                .then(|| reference.requests.iter().copied().collect()),
             cursors,
             report,
             on_difference,
@@ -155,6 +200,8 @@ struct Cursor {
     point: ObservationPoint,
     /// Compiled storage slot, possibly shared with other observations.
     port: PortIndex,
+    /// An indexed cursor supersedes the empty typed history.
+    indexed: Option<Box<dyn HostedPlayback>>,
     /// Shared reference occurrences.
     history: Box<dyn History>,
     /// Next zero-based occurrence.
@@ -173,7 +220,9 @@ struct Cursor {
 impl Cursor {
     /// A retired stream has no more absence obligations.
     fn expected(&self) -> Option<Tag> {
-        if self.feedback || self.explicit.is_some() {
+        if let Some(cursor) = &self.indexed {
+            cursor.next_tag()
+        } else if self.feedback || self.explicit.is_some() {
             self.history.occurrence(self.next).map(|e| e.0)
         } else {
             None
@@ -189,6 +238,51 @@ impl Cursor {
         actual: Option<&dyn Any>,
         encoded: &mut Option<Arc<[u8]>>,
     ) -> Result<()> {
+        #[cfg(feature = "persistence")]
+        if let Some(cursor) = &mut self.indexed {
+            let expected = if cursor.next_tag() == Some(tag) {
+                Some(
+                    cursor
+                        .take_boxed(tag)
+                        .context("indexed reference underrun")?,
+                )
+            } else {
+                None
+            };
+            let codec = self.codec.context("missing publication codec")?;
+            let left = expected.as_deref().map(|v| (codec.encode)(v)).transpose()?;
+            let right = actual.map(codec.encode).transpose()?;
+            self.next += 1;
+            if left == right {
+                *report.matched.get_mut(&self.point).unwrap() += 1;
+                return Ok(());
+            }
+            let difference = Difference {
+                stream: self.point.clone(),
+                tag,
+                occurrence: self.next,
+                detail: Some(Difference::payload_detail(
+                    left.as_deref(),
+                    right.as_deref(),
+                )),
+                expected: expected.map(Arc::from),
+                actual: right
+                    .as_deref()
+                    .map(codec.transfer)
+                    .transpose()?
+                    .map(Arc::from),
+            };
+            if self.feedback {
+                report.feedback_stop = true;
+                report
+                    .feedback_differences
+                    .insert(self.point.clone(), difference);
+            } else {
+                report.comparison_stop = true;
+                report.differences.insert(self.point.clone(), difference);
+            }
+            return Ok(());
+        }
         let expected = self
             .history
             .occurrence(self.next)
@@ -230,6 +324,7 @@ impl Cursor {
             stream: self.point.clone(),
             tag,
             occurrence: self.next,
+            detail: None,
             expected: expected.map(|v| self.history.snapshot(v)).transpose()?,
             actual: actual.map(|v| self.history.snapshot(v)).transpose()?,
         };
@@ -281,6 +376,8 @@ impl Cursor {
 
 /// Owned online verification state for a single compiled execution.
 pub struct Validation {
+    /// Pending requests in acceptance order, independent of the effective boundary.
+    requests: Option<std::collections::VecDeque<(Tag, StopRequest)>>,
     /// Independent histories in stable endpoint order.
     cursors: Vec<Cursor>,
     /// Authoritative evidence, including interrupted execution.
@@ -290,6 +387,40 @@ pub struct Validation {
 }
 
 impl Validation {
+    /// A validated indexed execution fixes its effective shutdown tag.
+    pub fn cutoff(&self) -> Option<Tag> {
+        self.requests.as_ref().map(|_| self.report.horizon)
+    }
+    /// Compare application intent independently from shutdown.
+    pub fn accepted_stop(&mut self, tag: Tag, request: StopRequest) -> Result<()> {
+        if let Some(requests) = &mut self.requests {
+            let expected = requests.pop_front();
+            ensure!(
+                expected == Some((tag, request)),
+                "stop request at {tag}: expected {expected:?}, actual {request:?}"
+            );
+        }
+        Ok(())
+    }
+    /// Require every published value and stop request through the terminal boundary.
+    pub fn check_end(&self, tag: Tag) -> Result<()> {
+        if let Some(requests) = &self.requests {
+            ensure!(
+                requests.is_empty(),
+                "missing stop request {:?}",
+                requests.front()
+            );
+            ensure!(
+                tag == self.report.horizon,
+                "expected shutdown at {}, actual {tag}",
+                self.report.horizon
+            );
+            for c in &self.cursors {
+                ensure!(c.expected().is_none(), "unconsumed publication {}", c.point);
+            }
+        }
+        Ok(())
+    }
     /// Inspect partial evidence without consuming the validation state.
     pub fn report(&self) -> &ReplayReport {
         &self.report
@@ -348,7 +479,9 @@ impl Validation {
         }
         let mut encoded = None;
         for cursor in &mut self.cursors {
-            if cursor.port == port && (cursor.feedback || cursor.explicit.is_some()) {
+            if cursor.port == port
+                && (cursor.indexed.is_some() || cursor.feedback || cursor.explicit.is_some())
+            {
                 ensure!(
                     cursor.expected().is_none_or(|t| t >= tag),
                     "unchecked advancement to {tag}"

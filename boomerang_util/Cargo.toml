@@ -39,7 +39,11 @@ generated-runner = ["hosted-tracing", "dep:humantime", "dep:boomerang_runtime", 
 ## Inspect and run generated TCP members.
 federated-runner = ["generated-runner", "boomerang_hosted/federated"]
 
+## Record or replay a typed MCAP input profile.
+recorded-inputs = ["runner", "boomerang/mcap", "dep:facet"]
+
 [dependencies]
+facet = {workspace = true, optional = true}
 boomerang_runtime = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 humantime = { workspace = true, optional = true }
@@ -59,5 +63,6 @@ boomerang_hosted = { workspace = true, optional = true }
 boomerang_telemetry = { workspace = true, optional = true }
 
 [dev-dependencies]
+tempfile.workspace = true
 serde_json.workspace = true
 tracing-subscriber = { workspace = true }

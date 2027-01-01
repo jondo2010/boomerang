@@ -77,6 +77,8 @@ mod capture;
 mod monitor;
 pub use capture::CaptureBinding;
 #[cfg(feature = "replay")]
+pub use monitor::DeliveryReport;
+#[cfg(feature = "replay")]
 #[doc(hidden)]
 pub use monitor::ReplayMonitor;
 mod clock;

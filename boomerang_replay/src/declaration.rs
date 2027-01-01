@@ -7,6 +7,15 @@ use std::sync::Mutex;
 /// Opt in to canonical payload encoding. The facade derive supplies this marker.
 pub trait PersistentPayload: facet::Facet<'static> {}
 impl PersistentPayload for u32 {}
+impl PersistentPayload for String {}
+
+/// Pure, versioned representation of an accepted publication.
+pub trait Projection<T>: PersistentPayload + Clone + Send + Sync + 'static {
+    /// Stable semantic key including the conversion revision.
+    const KEY: &'static str;
+    /// Derive evidence from the original immutable publication.
+    fn project(value: &T) -> Self;
+}
 
 /// Read the stream declarations without constructing a deployment.
 pub trait Declarations {
@@ -35,6 +44,8 @@ impl DeclarationView<'_> {
 pub struct PayloadCodec {
     /// Rust identity for detecting conflicting declarations within one process.
     pub(crate) ty: TypeId,
+    /// Evidence type for a projected publication.
+    projection: Option<TypeId>,
     /// Compute the effective schema at preflight or storage time.
     pub schema: fn() -> Result<Schema>,
     /// Encode an event value from the typed vector.
@@ -52,9 +63,30 @@ pub struct PayloadCodec {
 }
 
 impl PayloadCodec {
+    /// Encode either a fresh publication or already decoded evidence.
+    fn projected<T: 'static, E: Projection<T>>() -> Self {
+        Self {
+            ty: TypeId::of::<T>(),
+            projection: Some(TypeId::of::<E>()),
+            encode: |v| match v.downcast_ref::<E>() {
+                Some(e) => encode(e),
+                None => encode(&E::project(
+                    v.downcast_ref::<T>().context("wrong projection source")?,
+                )),
+            },
+            encode_bounded: |v, n| {
+                encode_bounded(
+                    &E::project(v.downcast_ref::<T>().context("wrong projection source")?),
+                    n,
+                )
+            },
+            ..Self::of::<E>()
+        }
+    }
     /// Bind functions without evaluating the schema.
     pub fn of<T: PersistentPayload + Clone + Send + Sync + 'static>() -> Self {
         Self {
+            projection: None,
             ty: TypeId::of::<T>(),
             schema: schema::<T>,
             encode: |v| encode(v.downcast_ref::<T>().context("wrong persistence payload")?),
@@ -133,6 +165,33 @@ impl Streams {
         self.1.roots.insert(path.into(), contract);
     }
 
+    /// Register one conversion for a publication before the declaration is sealed.
+    pub fn project<T: 'static, E: Projection<T>>(
+        &mut self,
+        point: ObservationPoint,
+    ) -> Result<Stream<T>> {
+        ensure!(
+            matches!(point, ObservationPoint::Publication(_))
+                && TypeId::of::<T>() != TypeId::of::<E>(),
+            "invalid projection at {point}"
+        );
+        if let Some(field) = self.1.fields.get(&point) {
+            ensure!(
+                field.payload.0 == TypeId::of::<T>(),
+                "wrong projection type at {point}"
+            );
+        }
+        ensure!(
+            !self
+                .1
+                .points
+                .get_mut()
+                .map_err(|_| anyhow::anyhow!("declaration lock failed"))?
+                .contains_key(&point),
+            "duplicate publication at {point}"
+        );
+        self.declare(point, E::KEY, PayloadCodec::projected::<T, E>())
+    }
     /// Add a typed observation before capture selection.
     pub fn declare<T: 'static>(
         &self,
@@ -155,7 +214,10 @@ impl Streams {
                 .entry(stream.point.clone())
                 .and_modify(|old| {
                     if old.is_some_and(|b| {
-                        b.codec.ty != codec.ty || b.key != key || b.contract != contract
+                        b.codec.ty != codec.ty
+                            || b.codec.projection != codec.projection
+                            || b.key != key
+                            || b.contract != contract
                     }) {
                         *old = None;
                     }
@@ -174,8 +236,22 @@ impl Streams {
         Ok(binding)
     }
 
+    /// Mode observations bind against reactor declarations instead of port fields.
+    pub fn is_mode(&self, point: &ObservationPoint) -> bool {
+        self.binding(point)
+            .is_ok_and(|binding| binding.key == "boomerang/mode/v1")
+    }
     /// Resolve an exact role and port against this owner's declarations.
     pub(super) fn binding(&self, point: &ObservationPoint) -> Result<Binding> {
+        if let Some(binding) = self
+            .1
+            .points
+            .lock()
+            .map_err(|_| anyhow::anyhow!("declaration lock failed"))?
+            .get(point)
+        {
+            return binding.with_context(|| format!("ambiguous persistent binding at {point}"));
+        }
         if let Some(field) = self.1.fields.get(point) {
             let contract = self
                 .contract(point)
@@ -189,13 +265,6 @@ impl Streams {
                 codec,
             });
         }
-        self.1
-            .points
-            .lock()
-            .map_err(|_| anyhow::anyhow!("declaration lock failed"))?
-            .get(point)
-            .copied()
-            .flatten()
-            .with_context(|| format!("missing or ambiguous persistent binding at {point}"))
+        anyhow::bail!("missing persistent binding at {point}")
     }
 }

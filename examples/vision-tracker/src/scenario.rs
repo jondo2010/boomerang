@@ -1,10 +1,7 @@
 //! Settings that determine the initial state and timing of the processing subsystem.
-use crate::application::Streams;
 use crate::policy::Phase;
 use anyhow::{ensure, Result};
-use boomerang::{replay::Mcap, Capture, Recording};
 use facet::Facet;
-use std::path::Path;
 use std::time::Duration;
 
 /// Reproduce the processing conditions independently of current defaults.
@@ -88,12 +85,38 @@ impl LiveConfig {
         }
     }
 
-    pub(crate) fn capture(&self, streams: &Streams, path: &Path) -> Result<Capture> {
-        Ok(Recording::persistent()
-            .configuration(self)
-            .with_source_revision(option_env!("VISION_TRACKER_REVISION"))
-            .capture(&streams.frame)
-            .capture(&streams.command)
-            .write_to(Mcap::create(path)?))
+    /// Check shared timing before either replay profile opens resources.
+    pub(crate) fn validate(&self) -> Result<()> {
+        ensure!(
+            self.shared_origin_version == Self::SHARED_ORIGIN_VERSION,
+            "Unsupported camera clock. Record the footage again."
+        );
+        ensure!(
+            !self.scenario.freshness_budget.is_zero(),
+            "freshness budget must be positive"
+        );
+        self.scenario.validate()
+    }
+    /// Keep recorded timing and select the detector for this run.
+    pub(crate) fn select(
+        &mut self,
+        original: &Self,
+        backend: DetectorBackend,
+        budget_ms: Option<u64>,
+    ) -> Result<()> {
+        self.validate()?;
+        self.backend = backend;
+        if let Some(ms) = budget_ms {
+            let budget = Duration::from_millis(ms);
+            ensure!(!budget.is_zero(), "freshness budget must be positive");
+            ensure!(
+                budget != self.scenario.freshness_budget,
+                "freshness budget matches the source"
+            );
+            self.scenario.freshness_budget = budget;
+        }
+        println!("Detector backend: recorded={:?} selected={:?}. Freshness budget: recorded={:?} selected={:?}.",
+            original.backend, self.backend, original.scenario.freshness_budget, self.scenario.freshness_budget);
+        Ok(())
     }
 }

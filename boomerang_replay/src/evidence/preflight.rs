@@ -10,6 +10,8 @@ pub struct Profile {
     pub peak: usize,
     /// Number of occurrences.
     pub count: u64,
+    /// Largest number of occurrences at one full tag.
+    pub group: usize,
     /// Exact final tag for checking shutdown delivery.
     last: Option<Tag>,
     /// Concrete decoder bound to this declaration.
@@ -52,6 +54,7 @@ impl<C: Facet<'static>> Preflight<C> {
             .map(|(&i, c)| Profile {
                 path: c.path.clone(),
                 peak: 0,
+                group: 0,
                 count: 0,
                 last: None,
                 codec: bindings[i].codec,
@@ -67,6 +70,15 @@ impl<C: Facet<'static>> Preflight<C> {
         event: Event<'_>,
         visit: &mut impl FnMut(&str, Tag, &dyn Any) -> Result<()>,
     ) -> Result<()> {
+        self.push_indexed(event, |_, path, tag, value| visit(path, tag, value))
+    }
+
+    /// Supply the validated manifest index for a visitor with per-channel state.
+    pub fn push_indexed(
+        &mut self,
+        event: Event<'_>,
+        mut visit: impl FnMut(usize, &str, Tag, &dyn Any) -> Result<()>,
+    ) -> Result<()> {
         let i = self.import.validation.accept(event)?;
         self.import.validation.failed = true;
         let profile = &mut self.profiles[i.index()];
@@ -75,7 +87,12 @@ impl<C: Facet<'static>> Preflight<C> {
             .max((profile.codec.decoded_bytes)(event.payload)?);
         let value = (profile.codec.decode)(event.payload)
             .with_context(|| format!("corrupt payload at {}", event.point))?;
-        visit(&profile.path, event.tag, value.as_ref())?;
+        visit(i.index(), &profile.path, event.tag, value.as_ref())?;
+        profile.group = profile.group.max(
+            usize::try_from(event.ordinal)?
+                .checked_add(1)
+                .context("ordinal overflow")?,
+        );
         profile.last = Some(event.tag);
         profile.count += 1;
         self.import.validation.failed = false;
@@ -102,6 +119,11 @@ impl<C: Facet<'static>> Preflight<C> {
 }
 
 impl<C> Validated<C> {
+    /// Access the reference graph and termination for indexed validation.
+    #[doc(hidden)]
+    pub fn reference(&self) -> &Recording {
+        self.bundle.history()
+    }
     /// Original application settings.
     pub fn configuration(&self) -> &C {
         self.bundle.configuration()

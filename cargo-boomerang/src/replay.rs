@@ -208,7 +208,7 @@ impl Report<'_> {
         };
         let mut fields = json!({
             "file": self.file,
-            "bytes": self.data.bytes,
+            "bytes": self.data.bytes, "storage_stop": self.data.storage_stop.map(|reason| format!("{reason:?}")),
             "kind": kind,
             "end": end,
             "integrity": "verified",
@@ -287,6 +287,9 @@ impl Report<'_> {
             "Recording    {} ({} bytes)",
             self.file, self.data.bytes
         )?;
+        if let Some(reason) = self.data.storage_stop {
+            writeln!(out, "Storage stop {reason:?}")?;
+        }
         match r.end {
             InspectionEnd::Scenario(t) => {
                 writeln!(out, "Kind         scenario\nHorizon      {t} (exclusive)")?

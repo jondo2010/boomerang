@@ -187,7 +187,7 @@ where
 type Prepare =
     fn(&mut PendingInputs<'_>, &str, &str, SizingHints, Box<dyn Any>) -> Result<Prepared>;
 
-/// Factory information for a live implementation before the builder configures it.
+/// Factory information for a component implementation before the builder configures it.
 #[doc(hidden)]
 #[derive(Clone)]
 pub struct Registration {
@@ -237,7 +237,7 @@ pub(crate) struct LiveBindings {
 }
 
 impl crate::TopologyBuilder {
-    /// Supply this graph's stop handle to a live initializer through its configuration.
+    /// Supply this graph's stop handle to a component initializer through its configuration.
     /// A worker can request graceful shutdown without a physical input.
     /// Drop all handles to permit automatic idle termination.
     pub fn stop_handle(&mut self) -> boomerang_hosted::StopHandle {
@@ -295,7 +295,7 @@ impl crate::TopologyBuilder {
             .get(&TypeId::of::<I>())
             .cloned()
             .or_else(I::registration)
-            .with_context(|| format!("no live initializer registered for {path}"))?;
+            .with_context(|| format!("no component initializer registered for {path}"))?;
         let mut inputs = PendingInputs {
             identity,
             installed: &self.mode.live.inputs,
@@ -469,7 +469,7 @@ impl ConfiguredTopology {
     fn implementation_types(&self) -> Result<Vec<TypeId>> {
         ensure!(
             self.exports.len() == self.graph.components().count(),
-            "live execution requires a factory for every component"
+            "runtime-compiled execution requires a factory for every component"
         );
         self.graph
             .components()
@@ -503,6 +503,8 @@ impl ConfiguredTopology {
             None,
             #[cfg(feature = "replay")]
             None,
+            #[cfg(feature = "replay")]
+            None,
         )
     }
 
@@ -511,6 +513,7 @@ impl ConfiguredTopology {
         self,
         #[cfg(feature = "replay")] recording: Option<boomerang_replay::Resolved>,
         #[cfg(feature = "replay")] mut validation: Option<crate::deployment::validation::Setup<'_>>,
+        #[cfg(feature = "replay")] counts: Option<BTreeMap<PortId, u64>>,
     ) -> Result<CompiledApplication> {
         let types = self.implementation_types()?;
         let target = TargetTriple::new(format!(
@@ -527,7 +530,8 @@ impl ConfiguredTopology {
         #[cfg(feature = "replay")]
         let mut ports = BTreeMap::new();
         #[cfg(feature = "replay")]
-        let mappings = (recording.is_some() || validation.is_some()).then_some(&mut ports);
+        let mappings =
+            (recording.is_some() || validation.is_some() || counts.is_some()).then_some(&mut ports);
         #[cfg(feature = "replay")]
         let providers = validation.as_mut().map(|setup| &mut setup.providers);
         #[cfg(not(feature = "replay"))]
@@ -574,6 +578,48 @@ impl ConfiguredTopology {
         #[cfg(feature = "replay")]
         let inputs = {
             let mut inputs = inputs;
+            #[cfg(feature = "persistence")]
+            if !inputs.groups.is_empty() {
+                use boomerang_runtime_types::image::{ModeIndex, PortIndex};
+                let (image, _) = program.parts();
+                let ids = LocalProgram::mode_ids(&self.graph);
+                ensure!(
+                    ids.len() == image.modes().len(),
+                    "mode mapping does not match schedule"
+                );
+                for (offset, group) in std::mem::take(&mut inputs.groups).into_iter().enumerate() {
+                    let (owner, _, _) = image
+                        .reactor_declarations()
+                        .find(|(owner, decl, _)| {
+                            decl.fields.iter().any(|field| {
+                                let ReactorField::Modes(name, _) = field else {
+                                    return false;
+                                };
+                                ReactorDeclaration::port_id(&owner.to_string(), name)
+                                    .is_ok_and(|id| id == group)
+                            })
+                        })
+                        .with_context(|| format!("missing mode group {group}"))?;
+                    let slot = PortIndex::new((image.ports().len() + offset).try_into()?);
+                    ensure!(
+                        ports.insert(group.clone(), slot).is_none(),
+                        "ambiguous mode group {group}"
+                    );
+                    for (i, id) in ids.iter().enumerate() {
+                        if id
+                            .path()
+                            .segments()
+                            .split_last()
+                            .is_some_and(|(_, parent)| parent == owner.path().segments())
+                        {
+                            let name = id.to_string().rsplit('/').next().unwrap().to_owned();
+                            inputs
+                                .modes
+                                .insert(ModeIndex::new(i.try_into()?), (slot, name));
+                        }
+                    }
+                }
+            }
             if inputs.replay.requires_logical() {
                 let (image, local) = program.parts();
                 boomerang_replay::validate_schedule(
@@ -581,6 +627,9 @@ impl ConfiguredTopology {
                     image.reactions().as_slice(),
                     local.image().reactions.as_slice(),
                 )?;
+            }
+            if let Some(counts) = counts {
+                inputs.deliveries = Some(Box::new(crate::DeliveryReport::bind(&ports, counts)?));
             }
             if let Some(validation) = validation {
                 inputs.validation = Some(Box::new(validation.bind(&ports)?));
@@ -635,6 +684,17 @@ impl std::fmt::Debug for CompiledApplication {
 }
 
 impl CompiledApplication {
+    /// Set a validated external storage cutoff for indexed footage.
+    #[cfg(feature = "mcap")]
+    pub(crate) fn external_stop(&mut self, cutoff: crate::runtime::Tag) -> Result<()> {
+        self.configuration
+            .inputs
+            .deliveries
+            .as_mut()
+            .ok_or_else(|| anyhow::anyhow!("missing playback counters"))?
+            .external_stop(cutoff);
+        Ok(())
+    }
     /// Observe one instance through its compiled state binding.
     /// Register the supervisor before execution. Wait outside reactions.
     #[cfg(feature = "output-observation")]

@@ -12,6 +12,10 @@ use std::any::{type_name, TypeId};
 
 #[cfg(feature = "replay")]
 mod boundary;
+#[cfg(feature = "mcap")]
+mod inputs;
+#[cfg(feature = "mcap")]
+pub use inputs::{InputMode, InputProfile, InputProfiles, PreparedInputs};
 #[cfg(all(feature = "replay", feature = "hosted-tracing"))]
 pub(crate) mod diagnostics;
 #[cfg(feature = "replay")]

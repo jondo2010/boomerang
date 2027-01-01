@@ -105,6 +105,42 @@ impl Application {
 }
 
 impl<'a> Deployment<'a> {
+    /// Resolve strict file-backed verification against the same dependency graph as memory replay.
+    #[cfg(feature = "mcap")]
+    pub(super) fn indexed<C>(
+        mut self,
+        source: &'a boomerang_mcap::StreamingRecording<C>,
+        boundary: &Boundary<'a>,
+    ) -> Result<Self> {
+        let reference = source.reference();
+        let paths = self.application.paths(reference, &boundary.cut)?;
+        let mut checks = Checks::new(reference);
+        checks.verify_termination(source.storage_stop().is_some())?;
+        let mut observations = Vec::new();
+        for point in &boundary.cut.observations {
+            if let ObservationPoint::Publication(port) = point {
+                checks.publication(point.clone(), source.publication(port)?)?;
+                observations.push((point.clone(), reference.payload_type(point)?));
+            }
+        }
+        self.selection.include_only(&boundary.cut.roots)?;
+        self.playback = PlaybackPlan::Isolated(
+            source,
+            Box::new(Setup {
+                owner: boundary.streams,
+                checks,
+                observations,
+                paths,
+                providers: Default::default(),
+                policy: FeedbackPolicy::Strict,
+                on_difference: OnDifference::Stop,
+                #[cfg(feature = "hosted-tracing")]
+                span: diagnostics::attempt(),
+            }),
+        );
+        Ok(self)
+    }
+
     /// Resolve a single isolated replay. Excluded factories never run.
     ///
     /// Execution recordings require reference dependencies to establish delivery order.
@@ -206,7 +242,7 @@ pub(crate) struct Setup<'a> {
     /// Reference declaration.
     owner: &'a Streams,
     /// Selected comparison operations.
-    checks: Checks<'a>,
+    pub(super) checks: Checks<'a>,
     /// Candidate types for explicit observations.
     pub(super) observations: Vec<(ObservationPoint, TypeId)>,
     /// Ordering constraints apply even when feedback verification is off.

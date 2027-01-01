@@ -1,4 +1,4 @@
-//! Shared callback projection and indexed command submission for live and portable execution.
+//! Shared callback projection and indexed command submission for runtime-compiled and portable execution.
 
 use super::*;
 use boomerang_runtime::{
@@ -50,7 +50,7 @@ impl Member<'_> {
     };
 }
 
-/// Temporary caller-owned storage. The live lane and portable stack supply the same slices.
+/// Temporary caller-owned storage. The hosted worker and portable stack supply the same slices.
 pub(crate) struct FrameStorage<'a> {
     /// One slot per signature parameter.
     pub slots: &'a mut [Slot<'a>],

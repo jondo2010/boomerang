@@ -122,6 +122,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         {
             return Ok(false);
         }
+        // A verified native run can drain beyond the application request.
+        // The monitor checks that request independently at its acceptance tag.
+        if let Some(cutoff) = typed.guard() {
+            self.set_stop_boundary(cutoff);
+        }
         let next = self
             .storage
             .parts()
@@ -153,7 +158,7 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     }
 
     /// Bound a closed logical replay only when ordinary work below the limit has drained.
-    /// An earlier application boundary always wins. Never suppress shutdown work at its tag.
+    /// Ordinary guards defer to an earlier application stop. External replay restores the recorded drain.
     #[inline]
     pub(super) fn check_guard<R: RetainedResults<E::Permits>>(
         &mut self,
@@ -168,6 +173,18 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         let Some(limit) = typed.guard() else {
             return Ok(false);
         };
+        if R::EXTERNAL_CUTOFF {
+            if self.current.is_none()
+                && matches!(self.phase, Phase::Work)
+                && self.lifecycle.pending.is_none()
+                && !self.lifecycle.shutdown_started
+                && !self.lifecycle.abort
+                && self.failure.is_none()
+            {
+                self.set_stop_boundary(limit);
+            }
+            return Ok(false);
+        }
         if self.current.is_none()
             && matches!(self.phase, Phase::Work)
             && self.lifecycle.pending.is_none()

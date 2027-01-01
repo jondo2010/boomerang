@@ -16,11 +16,11 @@ pub struct VisionTracker;
 impl Reactor for VisionTracker {
     type Interface = VisionPorts;
     type Resources = VisionChildren;
-    type Config = (ScenarioConfig, Option<Tag>);
+    type Config = ScenarioConfig;
 
     fn configure(config: &Self::Config) -> Result<VisionChildren, Error> {
         Ok(VisionChildren {
-            controls: Child::new(config.0)?,
+            controls: Child::new(*config)?,
             tracker: Child::new(*config)?,
             display: Child::new(())?,
         })
@@ -32,6 +32,7 @@ impl Reactor for VisionTracker {
     ) -> impl IntoIterator<Item = Connection> {
         [
             connect(&ports.command, &children.controls.command),
+            connect(&ports.command, &children.tracker.command),
             connect(&children.controls.settings, &ports.settings),
             connect(&children.controls.settings, &children.display.settings),
             connect(&ports.frame, &children.tracker.frame),
@@ -46,7 +47,7 @@ impl Reactor for VisionTracker {
 #[reactions]
 impl VisionTracker {
     #[init]
-    fn new(_: (ScenarioConfig, Option<Tag>)) -> Self {
+    fn new(_: ScenarioConfig) -> Self {
         Self
     }
 }

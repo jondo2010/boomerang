@@ -67,9 +67,48 @@ pub struct Difference {
     pub(super) expected: Option<Value>,
     /// Accepted value at the divergent tag, if present.
     pub(super) actual: Option<Value>,
+    /// First differing byte in the canonical indexed payloads.
+    pub(super) detail: Option<String>,
+}
+
+impl std::fmt::Display for Difference {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} at {}, occurrence {} differs",
+            self.stream, self.tag, self.occurrence
+        )?;
+        if let Some(detail) = &self.detail {
+            write!(f, " ({detail})")?;
+        }
+        Ok(())
+    }
 }
 
 impl Difference {
+    #[cfg(feature = "persistence")]
+    /// Describe the first mismatch without printing complete captured payloads.
+    pub(super) fn payload_detail(expected: Option<&[u8]>, actual: Option<&[u8]>) -> String {
+        let offset = expected
+            .unwrap_or_default()
+            .iter()
+            .zip(actual.unwrap_or_default())
+            .take_while(|(a, b)| a == b)
+            .count();
+        let describe = |bytes: Option<&[u8]>| match bytes {
+            None => "absent".to_owned(),
+            Some(bytes) => match bytes.get(offset) {
+                Some(byte) => format!("{byte:02x}"),
+                None => "end of payload".to_owned(),
+            },
+        };
+        format!(
+            "encoded byte {offset}, expected {}, actual {}",
+            describe(expected),
+            describe(actual)
+        )
+    }
+
     /// Read expected and actual snapshots. None denotes absence at this tag.
     pub fn values<'a, T: 'static>(&'a self) -> Result<(Option<&'a T>, Option<&'a T>)> {
         let read = |value: &'a Value| {
@@ -110,6 +149,8 @@ pub struct ReplayReport {
     pub feedback_stop: bool,
     /// A selected comparison caused a stop, possibly together with strict feedback.
     pub comparison_stop: bool,
+    /// Successful indexed publication comparisons, including silent streams.
+    pub matched: BTreeMap<ObservationPoint, u64>,
     /// First typed difference per explicit comparison.
     pub differences: BTreeMap<ObservationPoint, Difference>,
     /// First feedback divergence per prerequisite publication.

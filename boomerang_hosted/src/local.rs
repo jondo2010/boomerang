@@ -170,7 +170,7 @@ impl<'i, S: SchedulerStorage> PreparedLocal<'i, S> {
     }
 }
 
-/// Drive a live application with interruptible physical waits.
+/// Drive a runtime-compiled application with interruptible physical waits.
 /// The inbox drops before the application on failure so producers can exit during cleanup.
 fn run_with_inputs<
     const WATCH: bool,
@@ -200,6 +200,24 @@ fn run_with_inputs<
         app.with_input(|gate, clock, pool| inbox.start(actions, gate, clock, pool, scope))?;
     }
     let mut wait = None;
+    macro_rules! background {
+        ($signal:expr) => {{
+            let Some(ack) = $signal else {
+                return Err(ExecutionError::Invocation);
+            };
+            if !app.stopped() {
+                inbox.close_admission();
+                if open {
+                    open = false;
+                    app.retire_producers();
+                }
+                app.stop(StopRequest::Graceful {
+                    delay: std::time::Duration::ZERO,
+                })?;
+                ack.store(true, std::sync::atomic::Ordering::Release);
+            }
+        }};
+    }
     loop {
         // The final commit precedes the terminal driver turn.
         if app.stopped() {
@@ -211,6 +229,7 @@ fn run_with_inputs<
                 inbox.service::<WATCH>(gate, clock, pool, wait.take(), scope)
             }) {
                 InboxStatus::Open => {}
+                InboxStatus::Storage(ack) => background!(Some(ack)),
                 InboxStatus::Failed => return Err(ExecutionError::Invocation),
                 InboxStatus::Stop => app.stop(StopRequest::Graceful {
                     delay: std::time::Duration::ZERO,
@@ -220,8 +239,10 @@ fn run_with_inputs<
                     app.retire_producers();
                 }
             }
-        } else if WATCH && inbox.failure_wake().try_recv().is_ok() {
-            return Err(ExecutionError::Invocation);
+        } else if WATCH {
+            if let Ok(signal) = inbox.failure_wake().try_recv() {
+                background!(signal);
+            }
         }
         #[cfg(feature = "replay")]
         if WATCH && !app.stopped() && inbox.refill.as_ref().is_some_and(|ready| !ready()) {
@@ -289,7 +310,7 @@ fn run_with_inputs<
                         let end = requested.map_or(deadline, |at| at.min(deadline));
                         if WATCH {
                             crossbeam_channel::select_biased! {
-                                recv(inbox.failure_wake()) -> _ => return Err(ExecutionError::Invocation),
+                                recv(inbox.failure_wake()) -> signal => background!(signal.unwrap_or_default()),
                                 recv(wake) -> _ => {},
                                 default(end.saturating_duration_since(std::time::Instant::now())) => {}
                             }
@@ -302,8 +323,8 @@ fn run_with_inputs<
                     }
                     if WATCH {
                         let deadline = app.clock().deadline(release)?;
-                        if inbox.failure_wake().recv_deadline(deadline).is_ok() {
-                            return Err(ExecutionError::Invocation);
+                        if let Ok(signal) = inbox.failure_wake().recv_deadline(deadline) {
+                            background!(signal);
                         }
                         continue;
                     }

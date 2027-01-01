@@ -14,6 +14,8 @@ pub trait CaptureBinding {
     const ENABLED: bool;
     /// Activate scheduler verification independently of output recording.
     const VERIFY: bool = false;
+    /// Restore an external replay cutoff even when a graceful request arrives earlier.
+    const EXTERNAL_CUTOFF: bool = false;
     /// Bound logical execution without requesting application shutdown.
     #[cfg(feature = "replay")]
     fn verification_limit(&self) -> core::ops::Bound<Tag> {
@@ -74,6 +76,7 @@ impl CaptureBinding for Box<Recorder> {
                 .capture_port(port, tag, value(port)?)
                 .map_err(|_| ExecutionError::Invocation)?,
             Accepted::Stop(request, tag) => self.accepted_stop(tag, request),
+            Accepted::Mode(..) => {}
             Accepted::Guard => self.reached_limit(),
             Accepted::End(terminal, boundary) => self.end(terminal, boundary),
         }

@@ -108,7 +108,7 @@ pub mod initialization {
     }
 }
 
-/// Typed constructor shared by generated and live adapters.
+/// Typed constructor shared by generated and runtime-compiled adapters.
 #[doc(hidden)]
 pub trait InitializeWithSenders: ReactorImplementation {
     /// Producer handles in initializer argument order.
@@ -143,7 +143,7 @@ pub trait Describe: Sized + 'static {
     fn implementation_name() -> &'static str {
         core::any::type_name::<Self>()
     }
-    /// Return the live factory registration when the implementation supports hosted execution.
+    /// Return the factory registration when the implementation supports hosted execution.
     #[doc(hidden)]
     #[cfg(feature = "hosted")]
     fn registration() -> Option<crate::Registration>
@@ -416,7 +416,7 @@ impl<T: crate::payload::Transfer> Out<'_, T> {
     /// Move the value into a publication request at the current logical tag.
     /// The frame retains a publication failure even if the callback ignores the result.
     ///
-    /// Live execution and generated single-Enclave execution use one command slot per accepted write.
+    /// Runtime-compiled execution and generated single-Enclave execution use one command slot per accepted write.
     /// Generated routed execution keeps only the last write to each output in the reaction.
     /// That write retains its position relative to other commands.
     /// For consistent capacity use across deployments, call `set` once per output per reaction.

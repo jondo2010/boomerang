@@ -95,7 +95,9 @@ Plain `replay_from` also supports native pacing with physical inputs or effects.
 Only recorded deliveries have deterministic values and logical tags. Physical inputs or outputs prevent a full-system determinism guarantee.
 Indexed MCAP replay verifies the complete file before execution. Each deployment receives independent cursors.
 Logical playback waits for storage between scheduler turns. Native playback fails on missing data or lookahead.
-Use in-memory histories for termination guards and strict verification.
+Use an isolated input profile for strict indexed verification.
+The monitor checks recorded prerequisites before their dependent deliveries.
+It checks application stop requests separately from the effective native cutoff.
 Applications must expose other nondeterministic inputs at the replay boundary.
 Replay starts from ordinary initialization and restores no private reactor state.
 
@@ -129,7 +131,9 @@ Compilation rejects missing or ambiguous bindings. In-memory capture still accep
 Call `.write_to(Mcap::create(path)?)` instead of `.finish()` on a persistent selection.
 Use `.configuration(&value)` to snapshot the initial settings. Without settings, read the file with configuration type `()`.
 Use `.with_source_revision(revision)` for optional application provenance.
-Streaming requires explicit streams. Automatic feedback selection and online verification require in-memory capture.
+Named profiles stream the union of their observations. Shared inputs appear once.
+An isolated profile compares projected publications through indexed cursors.
+Use in-memory capture for the independent candidate history during online verification.
 
 The queue defaults to 64 MiB including the current write. Set `.buffer_bytes(bytes)` before `.write_to(...)`.
 Each event must fit the queue with its entry metadata. The codec limits a payload to 64 MiB.

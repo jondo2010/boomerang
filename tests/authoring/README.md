@@ -4,7 +4,7 @@ Run these commands at the repository root. Use Rust 1.100 or later for the curre
 
 ## Shared declaration
 
-The [live entry point](live/src/main.rs) and [build script](generated/build.rs) call the same [topology function](shared/src/topology.rs).
+The [runtime-compiled entry point](live/src/main.rs) and [build script](generated/build.rs) call the same [topology function](shared/src/topology.rs).
 The [component module](shared/src/application.rs) imports `rx::prelude::*` in both crates. Cargo names the facade `rx`.
 The build script collects descriptions without calling state initializers.
 The target uses the same module paths and constructs each state after validation.
@@ -41,7 +41,7 @@ Hello checks state continuity between startup and shutdown.
 The [deployment example](../../examples/deployment/src/bin/runtime.rs) and [build script](../../examples/deployment/build.rs) share one [component module](../../examples/deployment/src/components.rs).
 Both use `#[reactions]` and the same topology function.
 
-- Live execution resolves each name once when it builds the plan. It uses the local signature index for each callback.
+- Runtime-compiled execution resolves each name once when it builds the plan. It uses the local signature index for each callback.
 - Generated schedules from shared declarations select a typed method at compile time.
   The method name forms a type key, so the target can declare methods in a different order.
 - The scheduler keeps its own reaction indices. The compiler never stores the local signature index in a portable image.
@@ -92,10 +92,10 @@ Composite keys encode nesting, element order and array length. A key has a 256-b
 The compiler uses local `TypeId` values to check handles and detect conflicting keys.
 Only stable keys enter descriptor fingerprints. A key cannot prove equivalent representations across builds.
 
-Use `boomerang::ApplicationBuilder` for live and generated execution.
+Use `boomerang::ApplicationBuilder` for runtime-compiled and generated execution.
 Call `component::<T>(name, config)` to obtain typed ports. Connect the ports before calling `finish()`.
 The frozen graph supports independent deployment plans through `PlacementBuilder::new(graph.topology())`.
-For live execution, use `ApplicationBuilder::immediate` with the hosted feature.
+For runtime-compiled execution, use `ApplicationBuilder::immediate` with the hosted feature.
 A manual implementation without a generated initializer registration needs `register::<T>` before its first use.
 Build scripts use `ApplicationBuilder::with_bounds` for target metadata without host factories.
 Call `graph.compile_for(target)` to obtain the schedule for `render::local_runner`.
@@ -163,7 +163,7 @@ cargo run -p authoring-live -- --fast-forward
 cargo run -p authoring-generated
 ```
 
-The live application compiles in process. It uses the native clock by default.
+The runtime-compiled application compiles in process. It uses the native clock by default.
 The generated application imports metadata during its build. Its target uses an allocator-free logical driver.
 The fast-forward run and generated run produce the same observations.
 
@@ -181,7 +181,7 @@ At 5 ns both timers fire in one activation.
 Native execution can drain additional periodic events up to the physical shutdown boundary.
 The native check validates every additional tick and requires exactly one observation at 5 ns.
 
-## Live examples and regression suites
+## Runtime-compiled examples and regression suites
 
 Each [public example](../../boomerang/examples) uses the shared CLI runner.
 Run one example with `cargo run -p boomerang --example gain -- --trace`.
@@ -225,7 +225,7 @@ The [build script](generated/build.rs) imports metadata and emits an independent
 The parent writes 42 to its child at tag (0, 0).
 The child schedules a unit action and observes it once at (1 ns, 0).
 Both drivers check the delivery count and shutdown snapshot after execution.
-The live test also registers an unrelated implementation and omits the requested type.
+The runtime-compiled test also registers an unrelated implementation and omits the requested type.
 Assembly reports the missing implementation at `main/probe` before exposing the parent.
 The test registers the requested implementation and retries on the same application.
 The separate two-Gain application covers typed wiring, payloads and constructor selection.
@@ -276,7 +276,7 @@ The container supplies the gain factor once through `Child::new(2)`. One registr
 
 Use `[Output<T>; N]` for fixed lanes. Use `Bank<Input<T>>` for a hosted configured width.
 An `Input<[T; N]>` carries one payload. The aggregate `Inputs<T>` enumerates present lanes in numeric order.
-The [live example](../../boomerang/examples/port_bank_reaction.rs) preserves gaps through index 10.
+The [runtime-compiled example](../../boomerang/examples/port_bank_reaction.rs) preserves gaps through index 10.
 The [generated test](generated/tests/lanes.rs) checks sparse presence and distinct child configuration.
 
 ### Hosted child assembly
@@ -369,11 +369,11 @@ cargo test -p boomerang_codegen --test isolation --test runtime
 ```
 
 The allocation test covers runtime steady operations. The Arm symbol check covers the linked application.
-Live and portable dispatch share argument projection and indexed command routing.
-Live setup reserves frame storage for each worker and batch storage for parallel calls.
+Runtime-compiled and portable dispatch share argument projection and indexed command routing.
+Runtime-compiled setup reserves frame storage for each worker and batch storage for parallel calls.
 Portable execution uses fixed stack arrays.
 The manual `InvokeMethod::call` adapter builds a temporary argument table from named inputs.
-Live payload boxing, command growth and user callbacks can still allocate.
+Runtime-compiled payload boxing, command growth and user callbacks can still allocate.
 
 ## Production limits
 
@@ -382,7 +382,7 @@ Direct child projections use the same payload keys. The topology validates each 
 Generated schedules still supply target configuration separately. Keep it consistent with the parent’s declaration.
 Hosted assembly owns the original configuration. Its registry and configuration storage are absent from portable-only builds.
 The compiler checks the projected interface. It cannot compare arbitrary configuration values.
-Logical actions carry typed values. The live adapter also accepts ordinary physical input.
+Logical actions carry typed values. The runtime-compiled adapter also accepts ordinary physical input.
 Hosted event, command and payload storage grows within configured ceilings.
 The generated adapter uses compiler-sized arrays and typed state fields.
 The generator joins instance path segments with underscores after removing leading underscores from each segment.

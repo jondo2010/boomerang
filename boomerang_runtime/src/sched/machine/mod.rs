@@ -199,6 +199,8 @@ impl<P> StepOutput<P> {
 /// Accepted local execution evidence. Port handles remain valid until the next scheduler unit.
 #[derive(Clone, Copy)]
 pub enum Accepted {
+    /// A committed transition and its effective tag.
+    Mode(boomerang_runtime_types::image::ModeIndex, Tag),
     /// One publication or delayed destination installation.
     Port(PortIndex, Tag),
     /// An application stop command and its invocation tag.
@@ -233,6 +235,8 @@ pub(crate) trait RetainedResults<P> {
     const CAPTURE: bool = false;
     /// Enable verification points for a closed logical run.
     const VERIFY: bool = false;
+    /// Restore an external replay cutoff even when a graceful request arrives earlier.
+    const EXTERNAL_CUTOFF: bool = false;
     /// Bound verification independently of application shutdown and the legacy guard.
     fn verification_limit(&self) -> core::ops::Bound<Tag> {
         core::ops::Bound::Unbounded
@@ -1483,17 +1487,25 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
     }
     /// Applies one canonical work unit without invoking application or device callbacks.
     #[inline(always)]
-    fn unit(
+    fn unit<R: RetainedResults<E::Permits>>(
         &mut self,
         earliest: Option<Tag>,
         output: &mut StepOutput<E::Permits>,
-        typed: Option<&mut impl RetainedResults<E::Permits>>,
+        typed: Option<&mut R>,
         extra: &mut u32,
     ) -> Result<WorkResult, ExecutionError> {
         if self.modal.is_some() || !matches!(self.phase, Phase::Work | Phase::Propagate(..)) {
+            let committed = if R::CAPTURE {
+                self.modal.as_ref().and_then(ModalWork::committed)
+            } else {
+                None
+            };
             let previous = self.current;
             let result = self.step_phase(output, extra)?;
             if let Some(binding) = typed {
+                if let Some((target, tag)) = committed {
+                    self.observe_accepted(binding, Accepted::Mode(target, tag))?;
+                }
                 self.verify_completion(previous, binding)?;
             }
             return Ok(result);

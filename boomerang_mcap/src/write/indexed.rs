@@ -1,4 +1,4 @@
-//! Uncompressed streaming MCAP. The standard writer retains private vectors
+//! Indexed streaming MCAP. The standard writer retains private vectors
 //! and clones its directory at finish. Here the directory is already wire bytes.
 use super::*;
 use crc32fast::Hasher;
@@ -153,7 +153,7 @@ trait Wire: Write {
         Ok(())
     }
 }
-impl<T: Write> Wire for T {}
+impl<T: Write + ?Sized> Wire for T {}
 
 /// Incrementally checksum a section or a chunk body.
 struct Output {
@@ -161,11 +161,18 @@ struct Output {
     file: BufWriter<File>,
     /// Logical file position, including buffered bytes.
     position: u64,
+    cap: u64,
     /// Current checksum.
     crc: Hasher,
 }
 impl Write for Output {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() as u64 > self.cap.saturating_sub(self.position) {
+            return Err(io::Error::other(format!(
+                "recording exceeds {} byte file limit",
+                self.cap
+            )));
+        }
         let n = self.file.write(bytes)?;
         self.crc.update(&bytes[..n]);
         self.position += n as u64;
@@ -276,14 +283,22 @@ pub(super) struct Indexed {
     start: u64,
     /// Data checksum before the current chunk.
     before: Hasher,
+    buffered: Option<Vec<u8>>,
 }
 
 impl Indexed {
     /// Initialize the data section.
-    pub(super) fn start(file: File, manifest: &Manifest, index: Index) -> Result<Self> {
+    pub(super) fn start(
+        file: File,
+        manifest: &Manifest,
+        index: Index,
+        compression: Compression,
+        cap: Option<u64>,
+    ) -> Result<Self> {
         let mut out = Output {
             file: BufWriter::new(file),
             position: 0,
+            cap: cap.unwrap_or(u64::MAX),
             crc: Hasher::new(),
         };
         out.write_all(mcap::MAGIC)?;
@@ -293,6 +308,33 @@ impl Indexed {
         out.field(library)?;
         let attachment = out.attach(format::MANIFEST, &manifest.encode()?)?;
         let declarations = out.declarations(manifest)?;
+        if cap.is_some() {
+            // Encode the smallest legal termination for these channels. Even an
+            // idle execution has one digest per channel and two attachment indexes.
+            let completion = Completion {
+                graceful: false,
+                boundary: manifest.start,
+                requests: Vec::new(),
+                streams: manifest
+                    .streams
+                    .iter()
+                    .map(|_| boomerang_replay::evidence::Summary {
+                        count: 0,
+                        horizon: manifest.start,
+                        digest: vec![0; 32],
+                    })
+                    .collect(),
+            }
+            .encode()?;
+            let fields = |name: &str| (name.len() + format::MEDIA.len()) as u64;
+            let attachment = 9 + 36 + fields(format::COMPLETION) + 32 + completion.len() as u64;
+            let indexes = 2 * (9 + 48) + fields(format::MANIFEST) + fields(format::COMPLETION);
+            let summary = declarations.end - declarations.start + indexes + 13 + 29 + 8;
+            ensure!(
+                out.cap.saturating_sub(out.position) >= attachment + summary,
+                "recording limit cannot hold completion and summary"
+            );
+        }
         Ok(Self {
             out,
             index,
@@ -301,7 +343,21 @@ impl Indexed {
             epoch: manifest.epoch,
             start: 0,
             before: Hasher::new(),
+            buffered: (compression == Compression::Zstd).then(Vec::new),
         })
+    }
+
+    /// Physical extent and conservative remaining bytes before queue drain.
+    pub(super) fn extent(&self) -> (u64, u64) {
+        let pending = self.buffered.as_ref().map_or(0, Vec::len)
+            + self.out.file.buffer().len()
+            + self.index.directory.len()
+            + self.index.active.len() * 16
+            + self.index.channels.len() * 25;
+        (
+            self.out.position,
+            pending as u64 + self.declarations.end - self.declarations.start,
+        )
     }
 
     /// Reserved heap bytes remain constant through finish.
@@ -319,21 +375,37 @@ impl Indexed {
         let prefix = event.header();
         let size = 22 + prefix.len() as u64 + event.payload.len() as u64;
         ensure!(40 + 9 + size <= LIMIT, "MCAP message exceeds chunk limit");
-        if !self.index.active.is_empty() && self.out.position - self.start + size > LIMIT {
+        let current = self.buffered.as_ref().map_or_else(
+            || self.out.position.saturating_sub(self.start + HEADER),
+            |buf| buf.len() as u64,
+        );
+        if !self.index.active.is_empty() && current + HEADER + size > LIMIT {
             self.flush_chunk()?;
         }
-        let out = &mut self.out;
         if self.index.active.is_empty() {
-            self.start = out.position;
-            self.before = std::mem::take(&mut out.crc);
-            out.file.write_all(&[0; HEADER as usize])?;
-            out.position += HEADER;
+            self.start = self.out.position;
+            if self.buffered.is_none() {
+                self.before = std::mem::take(&mut self.out.crc);
+                self.out.write_all(&[0; HEADER as usize])?;
+                self.out.crc.reset();
+            }
         }
+        let offset = match &self.buffered {
+            Some(buf) => buf.len() as u64,
+            None => self.out.position - self.start - HEADER,
+        };
         self.index.active.push(Entry {
             channel,
             time,
-            offset: out.position - self.start - HEADER,
+            offset,
         });
+        let out: &mut dyn Write = match &mut self.buffered {
+            Some(buf) => {
+                buf.try_reserve_exact((size + 9) as usize)?;
+                buf
+            }
+            None => &mut self.out,
+        };
         out.record(op::MESSAGE, size)?;
         out.write_all(&channel.to_le_bytes())?;
         out.write_all(&sequence.to_le_bytes())?;
@@ -341,9 +413,7 @@ impl Indexed {
         out.write_all(&time.to_le_bytes())?;
         out.write_all(&prefix)?;
         out.write_all(event.payload)?;
-        if self.index.active.len() == self.index.active.capacity()
-            || out.position - self.start - HEADER >= TARGET
-        {
+        if self.index.active.len() == self.index.active.capacity() || offset + size + 9 >= TARGET {
             self.flush_chunk()?;
         }
         Ok(())
@@ -367,22 +437,51 @@ impl Indexed {
         let first = entries.iter().map(|e| e.time).min().unwrap();
         let last = entries.iter().map(|e| e.time).max().unwrap();
         let out = &mut self.out;
+        let mut codec = Compression::None;
+        let (size, encoded) = if let Some(raw) = &mut self.buffered {
+            let compressed = zstd::bulk::compress(raw, 3)?;
+            let stored = if compressed.len() + 4 < raw.len()
+                && directory.capacity() - directory.len() >= DIRECTORY + map_size + 4
+            {
+                codec = Compression::Zstd;
+                &compressed
+            } else {
+                &*raw
+            };
+            let size = raw.len() as u64;
+            let encoded = stored.len() as u64;
+            out.record(op::CHUNK, 40 + codec.name().len() as u64 + encoded)?;
+            out.write_all(&first.to_le_bytes())?;
+            out.write_all(&last.to_le_bytes())?;
+            out.write_all(&size.to_le_bytes())?;
+            out.write_all(&crc32fast::hash(raw).to_le_bytes())?;
+            out.field(codec.name())?;
+            out.write_all(&encoded.to_le_bytes())?;
+            out.write_all(stored)?;
+            raw.clear();
+            (size, encoded)
+        } else {
+            let end = out.position;
+            let size = end - self.start - HEADER;
+            let chunk = std::mem::replace(&mut out.crc, std::mem::take(&mut self.before));
+            out.position = out.file.seek(SeekFrom::Start(self.start))?;
+            out.record(op::CHUNK, size + 40)?;
+            out.write_all(&first.to_le_bytes())?;
+            out.write_all(&last.to_le_bytes())?;
+            out.write_all(&size.to_le_bytes())?;
+            out.write_all(&chunk.clone().finalize().to_le_bytes())?;
+            out.field(b"")?;
+            out.write_all(&size.to_le_bytes())?;
+            out.crc.combine(&chunk);
+            out.position = out.file.seek(SeekFrom::Start(end))?;
+            (size, size)
+        };
         let end = out.position;
         let length = end - self.start;
-        let size = length - HEADER;
-        let chunk = std::mem::replace(&mut out.crc, std::mem::take(&mut self.before));
-        out.position = out.file.seek(SeekFrom::Start(self.start))?;
-        out.record(op::CHUNK, length - 9)?;
-        out.write_all(&first.to_le_bytes())?;
-        out.write_all(&last.to_le_bytes())?;
-        out.write_all(&size.to_le_bytes())?;
-        out.write_all(&chunk.clone().finalize().to_le_bytes())?;
-        out.field(b"")?;
-        out.write_all(&size.to_le_bytes())?;
-        out.crc.combine(&chunk);
-        out.position = out.file.seek(SeekFrom::Start(end))?;
-
-        directory.record(op::CHUNK_INDEX, (DIRECTORY - 9 + map_size) as u64)?;
+        directory.record(
+            op::CHUNK_INDEX,
+            (DIRECTORY - 9 + map_size + codec.name().len()) as u64,
+        )?;
         for field in [first, last, self.start, length] {
             directory.extend_from_slice(&field.to_le_bytes());
         }
@@ -401,17 +500,28 @@ impl Indexed {
             }
         }
         directory.extend_from_slice(&(out.position - end).to_le_bytes());
-        directory.field(b"")?;
-        directory.extend_from_slice(&size.to_le_bytes());
+        directory.field(codec.name())?;
+        directory.extend_from_slice(&encoded.to_le_bytes());
         directory.extend_from_slice(&size.to_le_bytes());
         entries.clear();
         Ok(())
     }
 
     /// Close the evidence section and stream the summary without cloning any index.
-    pub(super) fn finish(mut self, completion: Vec<u8>) -> Result<u64> {
+    pub(super) fn finish(
+        mut self,
+        completion: Vec<u8>,
+        stop: Option<Vec<u8>>,
+        profiles: Option<Vec<u8>>,
+    ) -> Result<u64> {
         self.flush_chunk()?;
         let out = &mut self.out;
+        let stop = stop
+            .map(|bytes| out.attach(format::STORAGE, &bytes))
+            .transpose()?;
+        let profiles = profiles
+            .map(|bytes| out.attach(format::PROFILES, &bytes))
+            .transpose()?;
         let completion = out.attach(format::COMPLETION, &completion)?;
         let data_crc = out.crc.clone().finalize();
         out.record(op::DATA_END, 4)?;
@@ -419,7 +529,10 @@ impl Indexed {
         out.crc.reset();
         let summary = out.position;
         out.repeat(self.declarations)?;
-        for a in [self.manifest, completion] {
+        for a in [Some(self.manifest), stop, profiles, Some(completion)]
+            .into_iter()
+            .flatten()
+        {
             out.record(
                 op::ATTACHMENT_INDEX,
                 48 + (a.name.len() + format::MEDIA.len()) as u64,

@@ -92,6 +92,18 @@ impl LocalProgram {
             payload_slots: options.payload_slots,
         })
     }
+    /// Return stable mode identities in image order for a single local enclave.
+    pub fn mode_ids(
+        topology: &crate::compiler::ApplicationTopology,
+    ) -> Vec<&crate::compiler::ModeId> {
+        let mut reactors = topology.reactors().collect::<Vec<_>>();
+        super::sort_by_encoded_identity(&mut reactors);
+        super::enclave::ordered_modes(topology, &reactors)
+            .into_iter()
+            .map(|(id, _)| id)
+            .collect()
+    }
+
     /// Access the closed image and its bound schedule.
     pub fn parts(&self) -> (&OwnedEnclaveImage, &local::OwnedLocalSchedule) {
         (&self.image, &self.local)

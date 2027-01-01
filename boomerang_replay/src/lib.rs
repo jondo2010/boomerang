@@ -22,7 +22,9 @@ mod declaration;
 #[cfg(feature = "persistence")]
 pub use capture::PersistentCapture;
 #[cfg(feature = "persistence")]
-pub use declaration::{Binding, DeclarationView, Declarations, PayloadCodec, PersistentPayload};
+pub use declaration::{
+    Binding, DeclarationView, Declarations, PayloadCodec, PersistentPayload, Projection,
+};
 #[cfg(feature = "persistence")]
 mod bundle;
 #[cfg(feature = "persistence")]
@@ -64,6 +66,11 @@ pub struct Streams(
 );
 
 impl Streams {
+    /// Check whether this declaration issued the typed handle.
+    pub fn owns<T>(&self, stream: &Stream<T>) -> bool {
+        Arc::ptr_eq(&self.0, &stream.owner)
+    }
+
     /// Issue a typed selector after the authoring layer checks its port handle.
     pub fn stream<T>(&self, point: ObservationPoint) -> Stream<T> {
         Stream {
@@ -109,9 +116,6 @@ trait History: Send + Sync {
     fn occurrence(&self, index: usize) -> Option<(Tag, &dyn Any)>;
     /// Retain a single divergent value in the report.
     fn snapshot(&self, value: &dyn Any) -> Result<report::Value>;
-    /// Visit occurrences in capture order without copying the history.
-    #[cfg(feature = "persistence")]
-    fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()>;
     /// Last accepted tag for strict input ordering and coverage checks.
     fn last_tag(&self) -> Option<Tag>;
     /// Keep the concrete clone operation available without a bound on the declared interface.
@@ -142,10 +146,6 @@ impl<T: Clone + 'static + Send + Sync> History for Arc<Vec<RecordedEvent<T>>> {
                 .context("wrong validation payload")?
                 .clone(),
         ))
-    }
-    #[cfg(feature = "persistence")]
-    fn visit(&self, f: &mut dyn FnMut(Tag, &dyn Any) -> Result<()>) -> Result<()> {
-        self.iter().try_for_each(|e| f(e.tag, &e.value))
     }
     fn playback(&self) -> Result<Box<dyn HostedPlayback>> {
         Ok(Box::new(Playback::new(self.clone())?))
@@ -288,6 +288,19 @@ impl Recording {
         Ok(boundary)
     }
 
+    /// Original publication type before persistence projection.
+    #[cfg(feature = "persistence")]
+    #[doc(hidden)]
+    pub fn payload_type(&self, point: &ObservationPoint) -> Result<TypeId> {
+        let i = *self.index.get(point).context("missing reference stream")?;
+        Ok(self
+            .bindings
+            .as_ref()
+            .and_then(|b| b.get(i))
+            .context("missing codec")?
+            .codec
+            .ty)
+    }
     /// Strict replay needs an application stop to reproduce.
     pub fn requested_boundary(&self) -> Result<Tag> {
         let boundary = self.complete_boundary()?;

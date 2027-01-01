@@ -47,7 +47,7 @@ The same tracker runs against real devices and simulated inputs, so tests can re
 
 ## Run with a live camera
 
-Live tracking, recording and replay open Rerun by default. Use `--headless` to skip the viewer.
+Live tracking, recording and footage replay open Rerun by default. Use `--headless` to skip the viewer.
 For visualization, install the viewer that matches Rerun SDK 0.47.0.
 Check that `rerun --version` works in the same terminal.
 
@@ -86,8 +86,14 @@ A slow backend can keep the tracker in Degraded without additional delay.
 ### Record live inputs
 
 ```sh
-cargo run --profile examples -p vision-tracker --features live -- --record session.mcap
+cargo run --profile examples -p vision-tracker --features live -- --record incident.mcap --record-limit 2GiB --compression zstd
 ```
+
+One capture supports both replay profiles. The file contains RGB deliveries, commands, detector replies and logical reference outputs.
+The optional file limit includes all indexes and the footer. Zstandard level 3 compresses chunks losslessly.
+The writer requests graceful shutdown before it reaches the limit or the 512 MiB free-space floor.
+The reserve includes queued data and a drain allowance. A failed drain leaves the previous file intact.
+A validated storage stop replaces the need for Quit. The recorder never inserts a keyboard command.
 
 Press `d` to toggle the detector delay. Press `q` to quit. Wait for the recording report before opening the file.
 You can combine `--record` with `--headless`, `--cpu` and `--delay-ms`.
@@ -95,9 +101,9 @@ At 640×480 and 30 delivered frames per second, RGB pixels alone require about 1
 Queue overflow or a storage failure stops the run with an error. The recorder replaces an existing destination only after successful finalization.
 
 ```sh
-cargo boomerang replay inspect session.mcap --verbose
-cargo boomerang replay inspect session.mcap --stream vision/frame --json
-cargo boomerang replay inspect session.mcap --stream vision/command
+cargo boomerang replay inspect incident.mcap --verbose
+cargo boomerang replay inspect incident.mcap --stream vision/frame --json
+cargo boomerang replay inspect incident.mcap --stream vision/command
 ```
 
 Inspection displays metadata. To read the pixels and commands, use `Mcap::open(path)?.load::<vision_tracker::LiveConfig>(app.topology())?` with `vision_tracker::declare()?`.
@@ -106,14 +112,14 @@ The camera can replace a pending frame before delivery. A gap in source frame ID
 
 ### Replay camera footage offline
 
-Use a new recording that ends with `q` and graceful shutdown.
-Earlier camera files use independent clocks. You can still inspect them. Record the session again for playback.
+Use a complete shared-clock recording. Older shared-clock files with only frames and commands support footage playback.
+Record a new session for tracker verification.
 
 ```sh
-cargo run --profile examples -p vision-tracker --features live -- --replay session.mcap
-cargo run --profile examples -p vision-tracker --features live -- --replay session.mcap --cpu
-cargo run --profile examples -p vision-tracker --features live -- --replay session.mcap --headless
-cargo run --profile examples -p vision-tracker --features live -- --replay session.mcap --freshness-budget-ms 200
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --cpu
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --headless
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --freshness-budget-ms 200
 ```
 
 The tracker validates the file before it loads Burn. It restores the recorded settings, including the initial delay.
@@ -125,16 +131,29 @@ Playback preserves the original silence before the first input.
 It delivers commands and RGB frames in order at each input, with their original logical tags and microsteps.
 The detector receives the requests that this execution generates. Physical replies can change subsequent requests, mode transitions and stale decisions.
 Only the recorded inputs replay deterministically. Any physical input or output prevents a full-system determinism guarantee.
-Replay requires native speed. Use `--record` only with a live camera.
+Footage playback requires native speed. Use `--record` only with a live camera.
 The tracker stops with an error if storage cannot supply a required delivery in time.
 
 The report counts requests, completed replies, stale replies and mode transitions through the exact Quit tag, before display filtering.
-The scheduler can drain additional work before shutdown. The tracker checks every frame delivery, including frames after Quit.
+The scheduler can drain additional work before shutdown. The runner checks every frame delivery, including frames after Quit.
 An outstanding request at Quit has no completed reply. The tracker checks delivery of all recorded inputs separately.
 Capture-to-reply age includes the wait for submission, inference and physical admission up to the reply tag.
 A reply is stale only when its age exceeds the freshness budget.
 The rate divides completed replies by elapsed seconds from execution start through Quit.
 With zero replies, the rate is zero and both age statistics show `n/a`. A zero-length session reports a zero rate.
+
+### Reproduce a tracker incident
+
+```sh
+cargo run -p vision-tracker -- --replay incident.mcap --profile tracker
+```
+
+This profile needs no live feature, camera, keyboard, model or viewer.
+The runtime supplies the recorded replies and verifies the requests and settings that led to them.
+It compares status, watchdog decisions, reply decisions and effective modes at their original logical tags.
+A policy decision can precede a mode change by a microstep. Shutdown can prevent that change.
+The tracker uses the logical tag offset and original capture offset for both age decisions.
+Verification covers only the isolated vision subsystem. The physical camera and detector remain outside this guarantee.
 
 ### Live smoke test
 
@@ -180,7 +199,8 @@ All three modes use the same tracker, bounded detector queue and physical reply 
 | Display | Viewer or Headless | Viewer or Headless | Terminal |
 
 Recording activates only the two delivery streams at the vision inputs.
-[Footage replay](src/footage.rs) excludes the camera and keyboard from the deployment.
+The [input profile](src/application.rs) identifies the camera and keyboard as replaceable sources.
+The utility runner validates the recording before device startup. It substitutes the recorded deliveries during deployment.
 The scheduler delivers each saved value at its recorded tag.
 The tracker generates new detector requests.
 
@@ -221,3 +241,14 @@ Graph export skips execution, camera access and model loading.
 cargo test -p vision-tracker
 cargo run -p vision-tracker -- --synthetic --reaction-graph
 ```
+
+For a repeatable storage check, use a new output path. The ignored test uses a simulated detector.
+It repeats one 640×480 image at 30 Hz. It reports file size, elapsed time and peak queue use.
+
+```sh
+TRACKER_CAPTURE=sample.mcap TRACKER_SECONDS=60 TRACKER_LIMIT=536870912 TRACKER_ZSTD=1 \
+  cargo test -p vision-tracker qualify_incident_capture -- --ignored --nocapture
+```
+
+Omit `TRACKER_ZSTD` to measure raw storage. Set `TRACKER_SAMPLE` to a compatible recording to repeat its first frame.
+The default image is uniform gray. Repeated images compress well. Use real camera footage to estimate field storage requirements.

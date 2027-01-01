@@ -445,3 +445,61 @@ fn reference_wiring_survives_reordering_but_cannot_be_inferred_from_legacy_input
     }
     Ok(())
 }
+
+#[cfg(feature = "mcap")]
+#[test]
+fn indexed_feedback_checks_the_request_before_immediate_and_delayed_replies() -> Result<()> {
+    for delay in [Duration::ZERO, Duration::from_millis(5)] {
+        let mut app = ApplicationBuilder::new("feedback")?;
+        let client = app.component::<Request>("client", Some(1))?;
+        let server = app.contract::<Ports>("server")?;
+        app.connections([
+            connect(&client.ports.output, &server.ports.input),
+            connect(&server.ports.output, &client.ports.input).after(delay),
+        ])?;
+        let reply = app.record_delivery(&client.ports.input)?;
+        let request = app.record_publication(&client.ports.output)?;
+        let app = app.finish()?;
+
+        use boomerang::{InputMode, InputProfiles};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("feedback.mcap");
+        let profiles = || -> Result<_> {
+            let mut inputs = app.inputs::<u32>();
+            inputs.delivery(&server, &reply)?;
+            let mut profiles = InputProfiles::new("default", inputs);
+            profiles.isolated("client", app.boundary([client.id()])?)?;
+            Ok(profiles)
+        };
+        profiles()?
+            .prepare(InputMode::Record(path.clone()), None, 1)?
+            .compile(app.deployment().bind::<Forward>(&server, ())?)?
+            .run_logical(None)?;
+        for actual in [Some(1), Some(2), None] {
+            let run = profiles()?
+                .prepare(InputMode::Replay(path.clone()), Some("client"), 0)?
+                .compile(app.deployment().bind::<Request>(&client, actual)?)?
+                .run_logical(None)?;
+            let report = run.replay_report().unwrap();
+            assert_eq!(report.feedback_stop, actual != Some(1));
+            assert_eq!(
+                run.state::<Request>("client").unwrap().received,
+                actual.filter(|v| *v == 1)
+            );
+            if actual != Some(1) {
+                let diagnostic = report.first_difference().unwrap().to_string();
+                assert!(diagnostic.contains("expected 01"));
+                assert!(diagnostic.contains(if actual.is_some() {
+                    "actual 02"
+                } else {
+                    "actual absent"
+                }));
+                assert_eq!(
+                    report.difference(&request).unwrap().values::<u32>()?,
+                    (Some(&1), actual.as_ref())
+                );
+            }
+        }
+    }
+    Ok(())
+}

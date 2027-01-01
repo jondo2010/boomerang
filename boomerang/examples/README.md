@@ -60,4 +60,4 @@ The wiring suite defines its own reactors. The other suites reuse selected examp
 | [effects](../tests/effects.rs) | Driver outcomes, rejected capabilities and final state |
 
 For example, run `cargo test -p boomerang --test wiring` to check connections.
-The [paired execution tests](../../tests/authoring/README.md) also check shared live and generated behaviour.
+The [paired execution tests](../../tests/authoring/README.md) also check shared runtime-compiled and generated behaviour.

@@ -17,6 +17,8 @@ boomerang_identity.workspace = true
 boomerang_replay = { workspace = true, features = ["persistence"] }
 facet.workspace = true
 mcap.workspace = true
+zstd = { version = "0.14", default-features = false }
+fs2 = "0.4"
 serde_json.workspace = true
 tempfile.workspace = true
 
@@ -26,6 +28,7 @@ boomerang_runtime.workspace = true
 boomerang_codec.workspace = true
 
 [dev-dependencies]
+mcap = { workspace = true, features = ["zstd"] }
 boomerang_runtime_types.workspace = true
 
 [lints]

@@ -1,6 +1,6 @@
 //! Share application ownership across live and generated bindings.
 //!
-//! A live application borrows a compiled schedule and host storage.
+//! A running application borrows a compiled schedule and host storage.
 //! A generated application uses static tables. [`ApplicationDefinition`](crate::execution::application::ApplicationDefinition) selects the default types for generated deployments.
 //! The generated runner supplies fixed storage for a closed application.
 //!

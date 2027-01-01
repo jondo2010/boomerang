@@ -53,6 +53,9 @@ struct Call<'a> {
 struct Execution<'a, V, C> {
     /// Zero-sized for runs without active streams.
     capture: C,
+    /// Mode names resolved once against the compiled image.
+    #[cfg(feature = "persistence")]
+    modes: BTreeMap<ModeIndex, (PortIndex, String)>,
     /// Returns the original reaction error to the runner.
     callback_error: &'a mut Option<Error>,
     /// Records any publication to an output already present at its tag.
@@ -210,6 +213,7 @@ impl<V: PayloadSet> Lane<V> {
 impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<'_, V, C> {
     const CAPTURE: bool = C::ENABLED;
     const VERIFY: bool = C::VERIFY;
+    const EXTERNAL_CUTOFF: bool = C::EXTERNAL_CUTOFF;
     #[cfg(feature = "replay")]
     fn verification_limit(&self) -> core::ops::Bound<Tag> {
         self.capture.verification_limit()
@@ -230,6 +234,15 @@ impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<
         event: Accepted,
         machine: &Machine<'_, S, E>,
     ) -> Result<(), ExecutionError> {
+        #[cfg(feature = "persistence")]
+        if let Accepted::Mode(mode, tag) = event {
+            if let Some((slot, name)) = self.modes.get(&mode) {
+                return self
+                    .capture
+                    .accepted(Accepted::Port(*slot, tag), |_| Ok(name));
+            }
+            return Ok(());
+        }
         self.capture
             .accepted(event, |port| {
                 let handle = machine.port_value(port).ok_or(ExecutionError::Invocation)?;
@@ -335,7 +348,7 @@ impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<
             .failed
         {
             return Err(boomerang_runtime::error::ExecutionError::Capacity {
-                resource: "live batch journal",
+                resource: "runtime-compiled batch journal",
             });
         }
         self.commands.clear();
@@ -416,6 +429,9 @@ pub fn run<V: PayloadSet + Send + Sync>(
 
 /// Terminal outcome and retained reactor states in stable instance order.
 pub struct Run {
+    /// Accepted recorded inputs through shutdown.
+    #[cfg(feature = "replay")]
+    deliveries: Option<Box<crate::DeliveryReport>>,
     /// Final outcome of streaming capture.
     #[cfg(feature = "persistence")]
     streaming: Option<Box<crate::RecordingReport>>,
@@ -435,6 +451,12 @@ pub struct Run {
     states: BTreeMap<String, Callback>,
 }
 impl Run {
+    /// Counts for a completed input profile replay.
+    #[cfg(feature = "replay")]
+    pub fn delivery_report(&self) -> Option<&crate::DeliveryReport> {
+        self.deliveries.as_deref()
+    }
+
     /// Return streaming storage statistics without retaining payloads.
     #[cfg(feature = "persistence")]
     pub fn recording_report(&self) -> Option<&crate::RecordingReport> {
@@ -506,6 +528,15 @@ pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
 }
 /// Connects physical input producers and telemetry to one run.
 pub(crate) struct Inputs<V> {
+    /// Requested stable mode group paths before lowering.
+    #[cfg(feature = "persistence")]
+    pub(crate) groups: std::collections::BTreeSet<PortId>,
+    /// Observation-only slots never enter runtime port storage.
+    #[cfg(feature = "persistence")]
+    pub(crate) modes: BTreeMap<ModeIndex, (PortIndex, String)>,
+    /// Optional acceptance counters for a verified input set.
+    #[cfg(feature = "replay")]
+    pub(crate) deliveries: Option<Box<crate::DeliveryReport>>,
     /// Optional isolated replay checker for this image.
     #[cfg(feature = "replay")]
     pub(crate) validation: Option<Box<boomerang_hosted::ReplayMonitor>>,
@@ -530,8 +561,14 @@ impl<V> Default for Inputs<V> {
         Self {
             #[cfg(feature = "replay")]
             replay: super::Playback::Off,
+            #[cfg(feature = "persistence")]
+            groups: Default::default(),
+            #[cfg(feature = "persistence")]
+            modes: Default::default(),
             #[cfg(feature = "replay")]
             workers: Vec::new(),
+            #[cfg(feature = "replay")]
+            deliveries: None,
             #[cfg(feature = "replay")]
             validation: None,
             #[cfg(feature = "replay")]
@@ -561,6 +598,23 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
         #[cfg(feature = "replay")]
         let inputs = {
             let mut inputs = inputs;
+            if !workers.0.is_empty() {
+                let cancel = workers.cancellation();
+                for worker in &workers.0 {
+                    let wake = inputs.inbox.failure_handle();
+                    let cancel = cancel.clone();
+                    worker.start(Box::new(move || {
+                        cancel();
+                        let _ = wake.request();
+                    }))?;
+                }
+                if options.pacing == Pacing::Logical {
+                    let active = std::mem::take(&mut inputs.workers);
+                    inputs
+                        .inbox
+                        .on_refill(move || active.iter().all(|w| w.ready().is_ok()));
+                }
+            }
             if let Some(mut monitor) = inputs.validation.take() {
                 #[cfg(feature = "hosted-tracing")]
                 let _attempt = monitor.span.clone().entered();
@@ -571,6 +625,7 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                     return Err(error);
                 }
                 let mut options = options;
+                monitor.count_inputs(inputs.deliveries.take());
                 monitor.prepare(inputs.recording.take(), options.timeout.take());
                 let result = execute(
                     view,
@@ -604,22 +659,18 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                     )?;
                 }
             }
-            if !workers.0.is_empty() {
-                let cancel = workers.cancellation();
-                for worker in &workers.0 {
-                    let wake = inputs.inbox.failure_handle();
-                    let cancel = cancel.clone();
-                    worker.start(Box::new(move || {
-                        cancel();
-                        let _ = wake.request();
-                    }))?;
-                }
-                if options.pacing == Pacing::Logical {
-                    let active = std::mem::take(&mut inputs.workers);
-                    inputs
-                        .inbox
-                        .on_refill(move || active.iter().all(|w| w.ready().is_ok()));
-                }
+            if let Some(mut deliveries) = inputs.deliveries.take() {
+                let mut run = execute(
+                    view,
+                    image,
+                    exports,
+                    slots,
+                    options,
+                    inputs,
+                    deliveries.as_mut(),
+                )?;
+                run.deliveries = Some(deliveries);
+                return Ok(run);
             }
             if let Some(recording) = inputs.recording.take() {
                 if !inputs.paths.is_empty()
@@ -638,7 +689,8 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                     let mut recording = recording;
                     let wake = inputs.inbox.failure_handle();
                     let cancel = workers.cancellation();
-                    let failure = recording.start_streaming(move || {
+                    let storage = inputs.inbox.storage_control();
+                    let failure = recording.start_controlled(storage, move || {
                         cancel();
                         let _ = wake.request();
                     })?;
@@ -660,7 +712,14 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
         execute(view, image, exports, slots, options, inputs, ())
     })?;
     #[cfg(feature = "replay")]
-    workers.finish()?;
+    {
+        workers.finish()?;
+        if let Ok(run) = &result {
+            if let Some(report) = run.delivery_report() {
+                report.check_completion(run.terminal)?;
+            }
+        }
+    }
     result
 }
 
@@ -926,6 +985,8 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
             }
             Ok(Execution::<V, C> {
                 capture,
+                #[cfg(feature = "persistence")]
+                modes: inputs.modes,
                 callback_error: &mut callback_error,
                 overwrote_present_output: false,
                 states: core::mem::take(&mut states),
@@ -961,6 +1022,8 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
             recording: bindings.capture.finish(),
             #[cfg(feature = "persistence")]
             streaming: None,
+            #[cfg(feature = "replay")]
+            deliveries: None,
             #[cfg(feature = "replay")]
             report: None,
             identity: None,

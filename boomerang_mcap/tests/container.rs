@@ -135,12 +135,37 @@ fn streaming_publication_replaces_only_after_completion() -> Result<()> {
         "boomerang/u32/v1",
         PayloadCodec::of::<u32>(),
     )?;
-    let open = |path: &std::path::Path| -> Result<_> {
+    let invalid = Recording::persistent()
+        .configuration(&1u32)
+        .capture(&frame)
+        .profiles(vec![("invalid".to_owned(), vec!["missing".to_owned()])])
+        .write_to(Mcap::create(&path)?)
+        .resolve(&owner, None, |_, _| Ok(()))
+        .and_then(|capture| {
+            capture.bind(&[(frame.point().port().clone(), PortIndex::new(0))].into())
+        })
+        .and_then(|mut recorder| recorder.start_streaming(|| {}));
+    assert!(invalid.is_err());
+    let empty = |limit: u64| -> Result<_> {
+        let mut recorder = Recording::persistent()
+            .configuration(&1u32)
+            .capture(&frame)
+            .write_to(Mcap::create(&path)?.file_bytes(limit))
+            .resolve(&owner, None, |_, _| Ok(()))?
+            .bind(&[(frame.point().port().clone(), PortIndex::new(0))].into())?;
+        recorder.start_streaming(|| {})?;
+        recorder.end(Terminal::Idle, Some(Tag::ZERO));
+        Ok(recorder)
+    };
+    let minimum = empty(u64::MAX)?.finish_streaming()?.bytes;
+    assert!(empty(minimum - 1).is_err());
+    std::fs::write(&path, b"prior")?;
+    let limited = |path: &std::path::Path, limit: u64| -> Result<_> {
         let port = PortIndex::new(0);
         let mut recorder = Recording::persistent()
             .configuration(&1u32)
             .capture(&frame)
-            .write_to(Mcap::create(path)?)
+            .write_to(Mcap::create(path)?.file_bytes(limit))
             .resolve(&owner, None, |_, _| Ok(()))?
             .bind(&[(frame.point().port().clone(), port)].into())?;
         recorder.start_streaming(|| {})?;
@@ -150,6 +175,8 @@ fn streaming_publication_replaces_only_after_completion() -> Result<()> {
         recorder.end(Terminal::Idle, Some(bundle.history().complete_boundary()?));
         Ok(recorder)
     };
+    let open = |path: &std::path::Path| limited(path, u64::MAX);
+    assert!(limited(&path, 1).is_err());
     drop(open(&path)?);
     assert_eq!(std::fs::read(&path)?, b"prior");
     assert_eq!(std::fs::read_dir(dir.path())?.count(), 1);
@@ -168,6 +195,16 @@ fn streaming_publication_replaces_only_after_completion() -> Result<()> {
     let report = writer.finish_streaming()?;
     assert_eq!(report.bytes, path.metadata()?.len());
     assert_eq!(report.peak_index_bytes, 16 << 20);
+    assert_eq!(
+        limited(&path, report.bytes)?.finish_streaming()?.bytes,
+        report.bytes
+    );
+    let previous = std::fs::read(&path)?;
+    assert!(limited(&path, report.bytes - 1)?
+        .finish_streaming()
+        .is_err());
+    assert_eq!(std::fs::read(&path)?, previous);
+    assert_eq!(std::fs::read_dir(dir.path())?.count(), 2);
     let data = std::fs::read(&path)?;
     let summary = mcap::Summary::read(&data)?.unwrap();
     assert_eq!(summary.attachment_indexes.len(), 2);
@@ -211,7 +248,11 @@ fn bounded_index_rollover_and_exhaustion() -> Result<()> {
             .configuration(&1u32)
             .capture(&frame)
             .on_overload(policy)
-            .write_to(Mcap::create(path)?.index_bytes(limit))
+            .write_to(
+                Mcap::create(path)?
+                    .index_bytes(limit)
+                    .compression(boomerang_mcap::Compression::Zstd),
+            )
             .resolve(&owner, None, |_, _| Ok(()))?
             .bind(&[(frame.point().port().clone(), port)].into())?;
         recorder.start_streaming(|| {})?;
@@ -230,6 +271,40 @@ fn bounded_index_rollover_and_exhaustion() -> Result<()> {
     let prior = std::fs::read(&path)?;
     let summary = mcap::Summary::read(&prior)?.unwrap();
     assert!(summary.chunk_indexes.len() > 1);
+    assert!(summary
+        .chunk_indexes
+        .iter()
+        .any(|c| c.compression == "zstd"));
+    assert_eq!(
+        mcap::MessageStream::new(&prior)?
+            .collect::<Result<Vec<_>, _>>()?
+            .len(),
+        30
+    );
+    // All 30 publications share one tag. A partial group cannot make progress.
+    assert!(Mcap::open(&path)?
+        .buffer_bytes(256)
+        .stream::<u32>(&owner)
+        .is_err());
+    Mcap::open(&path)?.stream::<u32>(&owner)?;
+    Mcap::inspect(&path, None)?;
+    Mcap::compare(&path, &path)?;
+    let chunk = &summary.chunk_indexes[0];
+    let index = usize::try_from(*chunk.message_index_offsets.values().next().unwrap())?;
+    let start = usize::try_from(chunk.chunk_start_offset)?;
+    let footer = prior.len() - 8 - 29;
+    let summary_start = usize::try_from(u64::from_le_bytes(
+        prior[footer + 9..footer + 17].try_into()?,
+    ))?;
+    for (offset, value) in [(index + 23, 1u64), (start + 25, 1), (start + 25, 129 << 20)] {
+        let mut changed = prior.clone();
+        changed[offset..offset + 8].copy_from_slice(&value.to_le_bytes());
+        let crc = crc32fast::hash(&changed[..summary_start - 13]);
+        changed[summary_start - 4..summary_start].copy_from_slice(&crc.to_le_bytes());
+        std::fs::write(&path, changed)?;
+        assert!(Mcap::open(&path)?.stream::<u32>(&owner).is_err());
+    }
+    std::fs::write(&path, &prior)?;
     assert_eq!(
         Mcap::open(&path)?
             .load::<u32>(&owner)?
@@ -722,5 +797,49 @@ fn invalid_scenario_evidence() -> Result<()> {
         let error = Mcap::compare(&path, &path).err().unwrap();
         assert!(format!("{error:#}").contains(expected), "{error:#}");
     }
+    Ok(())
+}
+
+#[test]
+fn indexed_chunks_fall_back_to_raw_for_incompressible_data() -> Result<()> {
+    #[derive(Clone, facet::Facet)]
+    struct Pixels(Vec<u8>);
+    impl boomerang_replay::PersistentPayload for Pixels {}
+    let mut owner = Streams::default();
+    owner.root("sensor", ("tests.sensor", 1));
+    let stream = owner.declare::<Pixels>(
+        ObservationPoint::Publication(PortId::new("sensor/frame")?),
+        "test/pixels/v1",
+        PayloadCodec::of::<Pixels>(),
+    )?;
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("mixed.mcap");
+    let port = PortIndex::new(0);
+    let mut recorder = Recording::persistent()
+        .configuration(&1u32)
+        .capture(&stream)
+        .write_to(
+            Mcap::create(&path)?
+                .index_bytes(1024)
+                .compression(boomerang_mcap::Compression::Zstd),
+        )
+        .resolve(&owner, None, |_, _| Ok(()))?
+        .bind(&[(stream.point().port().clone(), port)].into())?;
+    recorder.start_streaming(|| {})?;
+    let mut noise = blake3::Hasher::new().finalize_xof();
+    let mut pixels = Pixels(vec![0; 64 << 10]);
+    for i in 0..32 {
+        if i >= 16 {
+            noise.fill(&mut pixels.0);
+        }
+        recorder.capture_port(port, Tag::ZERO, &pixels)?;
+    }
+    recorder.end(Terminal::Idle, Some(Tag::ZERO));
+    recorder.finish_streaming()?;
+    let file = std::fs::read(&path)?;
+    let chunks = mcap::Summary::read(&file)?.unwrap().chunk_indexes;
+    assert!(chunks.iter().any(|c| c.compression == "zstd"));
+    assert!(chunks.iter().any(|c| c.compression.is_empty()));
+    Mcap::open(&path)?.stream::<u32>(&owner)?;
     Ok(())
 }

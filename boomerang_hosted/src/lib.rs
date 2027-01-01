@@ -110,9 +110,9 @@ pub use clock::{ExecutionClock, NativeClock};
 #[cfg(feature = "output-observation")]
 pub use deployment::output::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};
 pub use deployment::{
-    BindingSetup, Deadlines, DeploymentRunner, EnclaveReport, ExecutionHandle, ExecutionObserver,
-    ExecutionOptions, FactoryContext, FailureCause, HostedFailure, JoinedReport, SupervisorClock,
-    TerminalStatus, WorkerInputs, WorkerLauncher, WorkerPhase, WorkerReport,
+    BindingSetup, CompletionError, Deadlines, DeploymentRunner, EnclaveReport, ExecutionHandle,
+    ExecutionObserver, ExecutionOptions, FactoryContext, FailureCause, HostedFailure, JoinedReport,
+    SupervisorClock, TerminalStatus, WorkerInputs, WorkerLauncher, WorkerPhase, WorkerReport,
 };
 pub use ingress::{InputReservation, InputSender, LocalInbox, LocalSender, SharedGate, StopHandle};
 pub use runner::{run, RunOutcome};

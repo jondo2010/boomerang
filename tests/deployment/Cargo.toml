@@ -29,6 +29,7 @@ path = "../../examples/deployment/src/bin/rti.rs"
 test = false
 
 [dependencies]
+boomerang_util = { workspace = true, features = ["federated-runner"] }
 document-features.workspace = true
 boomerang = { path = "../../boomerang", default-features = false, features = ["portable"] }
 deployment = { path = "../../examples/deployment" }

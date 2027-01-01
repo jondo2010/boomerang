@@ -15,20 +15,29 @@ pub(super) struct Options {
         requires = "telemetry_run_id",
         value_name = "IP:PORT"
     )]
-    pub(super) telemetry_endpoint: Option<SocketAddr>,
+    telemetry_endpoint: Option<SocketAddr>,
 
     /// Identify this run with 32 hexadecimal digits.
     #[arg(long, env = "BOOMERANG_TELEMETRY_RUN_ID", value_parser = decode_run_id, value_name = "HEX")]
     telemetry_run_id: Option<[u8; 16]>,
 
-    /// Sample the scheduler at this interval in milliseconds.
-    #[arg(
-        long,
-        env = "BOOMERANG_TELEMETRY_PERIOD_MS",
-        default_value = "100",
-        value_name = "MS"
-    )]
+    /// Sample the scheduler at this interval in milliseconds. The default is 100 ms.
+    #[arg(long, env = "BOOMERANG_TELEMETRY_PERIOD_MS", value_name = "MS")]
     telemetry_period_ms: Option<NonZeroU64>,
+}
+
+impl Options {
+    /// Reject explicit options when the application supplies no scheduler sources.
+    pub(super) fn require_disabled(&self) -> Result<()> {
+        for (selected, name) in [
+            (self.telemetry_endpoint.is_some(), "--telemetry-endpoint"),
+            (self.telemetry_run_id.is_some(), "--telemetry-run-id"),
+            (self.telemetry_period_ms.is_some(), "--telemetry-period-ms"),
+        ] {
+            anyhow::ensure!(!selected, "{name} requires scheduler telemetry support");
+        }
+        Ok(())
+    }
 }
 
 impl RunnerOptions {
@@ -51,7 +60,7 @@ impl RunnerOptions {
         let period = self
             .telemetry
             .telemetry_period_ms
-            .context("Missing telemetry period")?;
+            .map_or(100, NonZeroU64::get);
         let artifact_id = artifact_id()?;
         let identities = sources.into_iter().map(|source| TelemetryIdentity {
             run_id,
@@ -62,7 +71,7 @@ impl RunnerOptions {
         });
         let mut diagnostics = self.start_tracing()?;
         diagnostics.exporter = Some(
-            TelemetryExporter::start(identities, endpoint, Duration::from_millis(period.get()))
+            TelemetryExporter::start(identities, endpoint, Duration::from_millis(period))
                 .context("Cannot start telemetry exporter")?,
         );
         Ok(diagnostics)

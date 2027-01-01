@@ -12,12 +12,20 @@ All features are disabled by default.
 
 Read the crate rustdoc for feature selection and application setup.
 
+## Generated runners
+
+Enable `generated-runner` for local deployments or `federated-runner` for TCP members.
+Both features include shared CLI options and diagnostics without the application builder.
+Add `runner` explicitly when the package also compiles applications at runtime.
+
 ## Hosted runner
 
 Enable `boomerang_util/runner` in a native application. This feature enables hosted execution and tracing.
 The [examples](../boomerang/examples) use this dependency only for development.
 
 ```rust,no_run
+# #[cfg(feature = "runner")]
+# mod hosted {
 use boomerang::ConfiguredTopology;
 use boomerang_util::runner::Runner;
 use std::time::Duration;
@@ -30,6 +38,7 @@ fn execute(graph: ConfiguredTopology) -> anyhow::Result<()> {
             Ok(())
         })
 }
+# }
 ```
 
 `Runner::from_cli()` now returns `RunnerCli`. Use this type for flattened Clap options.
@@ -131,3 +140,11 @@ Retain the guard until all workers stop. The native adapter also supports stream
 - Hosted deployments select the sink when you construct the runner. All Enclaves in that deployment share a run ID.
 
 The existing portable constructors use a disabled sink. The default runtime build omits diagnostic storage.
+
+## Choose a runner
+
+`Runner::from_cli().run(deployment)` compiles at startup. It returns the final state or `None` after diagram export.
+Enable `generated-runner` for `Runner::from_cli().run_generated::<generated::HostedParts>()`.
+Generated deployments use native pacing and reject runtime compilation options before preparation.
+Enable `federated-runner` for `Runner::run_federate::<member::HostedParts>(address)`.
+Pass `None` to inspect a member without connecting to an RTI.

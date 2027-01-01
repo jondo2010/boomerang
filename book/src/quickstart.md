@@ -100,10 +100,10 @@ The compiler orders the receiver after the source at that tag.
 ## Run the graph and inspect state
 
 The entry point in `examples/deployment/src/bin/runtime.rs` uses the shared topology and components.
-It compiles the selected deployment at startup.
+The runner compiles the selected deployment at startup.
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/bin/runtime.rs:1:15}}
+{{#include ../../examples/deployment/src/bin/runtime.rs:1:12}}
 ```
 
 `finish()` consumes the builder. The resulting application can supply several deployments.

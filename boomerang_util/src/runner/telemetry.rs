@@ -1,4 +1,4 @@
-//! Attach a single source to a live application.
+//! Attach a single source to a runtime-compiled application.
 use crate::{RunnerDiagnostics, RunnerOptions};
 use anyhow::Result;
 use boomerang::CompiledApplication;

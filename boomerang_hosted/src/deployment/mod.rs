@@ -75,8 +75,8 @@ mod test_parallel;
 pub use config::{Deadlines, ExecutionOptions, SupervisorClock, WorkerLauncher};
 pub use input::{FactoryContext, WorkerInputs};
 pub use report::{
-    EnclaveReport, ExecutionHandle, ExecutionObserver, FailureCause, HostedFailure, JoinedReport,
-    TerminalStatus, WorkerPhase, WorkerReport,
+    CompletionError, EnclaveReport, ExecutionHandle, ExecutionObserver, FailureCause,
+    HostedFailure, JoinedReport, TerminalStatus, WorkerPhase, WorkerReport,
 };
 pub use runner::DeploymentRunner;
 pub use setup::BindingSetup;

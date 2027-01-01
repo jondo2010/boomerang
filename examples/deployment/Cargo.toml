@@ -9,7 +9,7 @@ publish = false
 
 [dependencies]
 boomerang = { path = "../../boomerang", default-features = false, features = ["portable", "hosted"] }
-boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry", "bounded-tracing"] }
+boomerang_util = { workspace = true, features = ["runner", "federated-runner", "hosted-telemetry", "bounded-tracing"] }
 boomerang_central_rti.workspace = true
 boomerang_federated.workspace = true
 boomerang_hosted = { workspace = true, features = ["federated"] }

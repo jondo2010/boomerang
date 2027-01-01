@@ -1,4 +1,4 @@
-//! Shared diagnostics for live applications and generated deployments.
+//! Shared diagnostics for runtime-compiled applications and generated deployments.
 #[cfg(feature = "bounded-tracing")]
 use anyhow::Context;
 use anyhow::Result;
@@ -43,10 +43,7 @@ impl RunnerOptions {
     /// Start diagnostics for a build without scheduler observation sources.
     pub fn start(mut self) -> Result<RunnerDiagnostics> {
         #[cfg(feature = "hosted-telemetry")]
-        anyhow::ensure!(
-            self.telemetry.telemetry_endpoint.is_none(),
-            "this application requires telemetry support to publish snapshots"
-        );
+        self.telemetry.require_disabled()?;
         self.start_tracing()
     }
 

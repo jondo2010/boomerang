@@ -83,7 +83,7 @@ pub(crate) fn render(
     }
     let resource_manifest = match output {
         MemberOutput::Portable(manifest) => manifest,
-        MemberOutput::Hosted => None,
+        MemberOutput::Hosted | MemberOutput::HostedLocal => None,
     };
     let composition = distributed.is_some()
         || slice.enclaves().len() > 1

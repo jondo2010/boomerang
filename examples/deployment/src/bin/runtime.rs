@@ -4,13 +4,10 @@ use deployment::components;
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let (_source, _sink, app) = components::assemble()?;
-    let compiled = app.deployment().compile()?;
-    Runner::from_cli().dispatch_compiled(compiled, |runner, compiled| {
-        let run = runner.run_compiled(compiled)?;
+    if let Some(run) = Runner::from_cli().run(app.deployment())? {
         let state = run.state::<components::Source>("source").unwrap();
         println!("Next source value: {}", state.next);
-        Ok(())
-    })?;
+    }
     Ok(())
 }
 

@@ -59,7 +59,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut stdout = std::io::stdout();
     cargo
         .output_file("local.rs")?
-        .generate_federate(&local, &host, &mut stdout)?;
+        .generate_hosted_local(&local, &host, &mut stdout)?;
     cargo
         .output_file("producer.rs")?
         .generate_hosted_federate(&network, &producer, &mut stdout)?;

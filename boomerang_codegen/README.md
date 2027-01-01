@@ -10,4 +10,6 @@ See the [crate documentation](https://docs.rs/boomerang_codegen) for the API con
 The [deployment build script](../examples/deployment/build.rs) uses the same
 [components and topology](../examples/deployment/src/components.rs)
 as the [runtime-compiled example](../examples/deployment/src/bin/runtime.rs).
+Use `generate_hosted_local` for a local `HostedParts` alias with native lease capacity from the compiled placement.
+Use `generate_federate` for platform-independent output.
 The [standalone fixture](tests/fixtures/runtime) checks generated bindings and native input.

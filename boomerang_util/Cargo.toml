@@ -33,7 +33,14 @@ runner = ["boomerang/hosted-tracing", "hosted-tracing", "dep:boomerang", "dep:hu
 ## Test helper for fmt tracing with span lifecycle output
 test-tracing = ["hosted-tracing"]
 
+## Run generated local deployments with native resources.
+generated-runner = ["hosted-tracing", "dep:humantime", "dep:boomerang_runtime", "dep:boomerang_hosted", "boomerang_hosted/diagnostics"]
+
+## Inspect and run generated TCP members.
+federated-runner = ["generated-runner", "boomerang_hosted/federated"]
+
 [dependencies]
+boomerang_runtime = { workspace = true, optional = true }
 blake3 = { workspace = true, optional = true }
 humantime = { workspace = true, optional = true }
 anyhow = { version = "1.0", optional = true }

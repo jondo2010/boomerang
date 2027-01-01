@@ -101,8 +101,19 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         ..PortableOptions::default()
     };
     let shared = application.compile_deployment(&shared_config, target, &options)?;
-    let local = application.compile_deployment(&local_config, target, &options)?;
-    let network = application.compile_deployment(&network_config, target, &options)?;
+    let local_options = PortableOptions {
+        payload_slots: 9,
+        ..Default::default()
+    };
+    let local = application.compile_deployment(&local_config, target, &local_options)?;
+    // The shutdown probe fills every receiving slot. Each tag can enqueue both
+    // a publication and a completion before the writer runs. Leave space in
+    // the 16-entry FIFO for the delayed marker and shutdown messages.
+    let network_options = PortableOptions {
+        payload_slots: 6,
+        ..Default::default()
+    };
+    let network = application.compile_deployment(&network_config, target, &network_options)?;
 
     let mut stdout = std::io::stdout();
     cargo.output_file("shared.rs")?.generate_federate(
@@ -112,7 +123,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     cargo
         .output_file("local.rs")?
-        .generate_federate(&local, &host, &mut stdout)?;
+        .generate_hosted_local(&local, &host, &mut stdout)?;
     cargo
         .output_file("producer.rs")?
         .generate_hosted_federate(&network, &producer, &mut stdout)?;

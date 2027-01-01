@@ -44,6 +44,14 @@ pub trait PreparedFederate: Sized {
     fn initialize(self, session: &mut Session<'_>) -> Result<(), FederateError>;
 }
 
+/// Construct a generated member for native execution.
+pub trait PrepareFederate: PreparedFederate {
+    /// Reserve resources before connecting to the RTI.
+    fn prepare(
+        profile: boomerang_runtime::execution::setup::ExecutionProfile,
+    ) -> Result<Self, boomerang_runtime::error::SetupError<'static>>;
+}
+
 /// First failure that prevents coordinated member completion.
 #[derive(Debug, thiserror::Error)]
 pub enum FederateError {
@@ -85,6 +93,41 @@ pub struct FederateReport {
     pub stop_tag: Option<Tag>,
     /// The RTI confirmed that every member reported cleanup. Remote process exit remains unverified.
     pub shutdown_acknowledged: bool,
+}
+
+impl FederateReport {
+    /// Check both RTI shutdown evidence and local cleanup.
+    pub fn check_completion(self) -> Result<Self, FederateError> {
+        if let Some(failure) = self.failure {
+            return Err(failure);
+        }
+        if !self.shutdown_acknowledged || self.stop_tag.is_none() {
+            return Err(FederateError::Protocol("incomplete RTI shutdown"));
+        }
+        if self
+            .enclaves
+            .values()
+            .any(|execution| !execution.is_graceful())
+        {
+            return Err(FederateError::Protocol("incomplete local shutdown"));
+        }
+        Ok(self)
+    }
+}
+
+#[test]
+fn member_requires_both_shutdown_signals() {
+    for (shutdown_acknowledged, stop_tag) in [(true, None), (false, Some(Tag::ZERO))] {
+        let report = FederateReport {
+            shutdown_acknowledged,
+            stop_tag,
+            ..Default::default()
+        };
+        assert!(matches!(
+            report.check_completion(),
+            Err(FederateError::Protocol(_))
+        ));
+    }
 }
 
 /// Retain the first failure across execution and cleanup when the platform supports unwinding.

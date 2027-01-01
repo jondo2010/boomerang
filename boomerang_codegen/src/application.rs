@@ -444,6 +444,8 @@ pub(crate) enum MemberOutput<'a> {
     Portable(Option<&'a syn::Path>),
     /// Portable bindings plus the hosted TCP runner implementation.
     Hosted,
+    /// Local deployment with a native lease pool.
+    HostedLocal,
 }
 
 /// Member selection for typed plans and low-level deployment configurations.
@@ -510,6 +512,19 @@ impl PortableDeployment<'_> {
         )
     }
 
+    /// Generate a local deployment with compiler-sized native lease storage.
+    pub fn generate_hosted_local<'m>(
+        &self,
+        member: impl Into<Member<'m>>,
+        target: &TargetContext,
+    ) -> Result<String, CompilationError> {
+        self.render_member(
+            self.member_name(member.into())?,
+            target,
+            MemberOutput::HostedLocal,
+        )
+    }
+
     /// Generate target-independent RTI tables from this deployment.
     pub fn generate_coordination(&self) -> Result<String, CompilationError> {
         coordination::render_definitions(&self.image)
@@ -531,6 +546,19 @@ impl PortableDeployment<'_> {
         let distributed = is_distributed(&self.image).then_some(&self.image);
         let adapter = match output {
             MemberOutput::Portable(_) => None,
+            MemberOutput::HostedLocal => {
+                if distributed.is_some() {
+                    return Err(CompilationError::render(
+                        anyhow::anyhow!("hosted local generation requires a local placement"),
+                        &self.name,
+                    ));
+                }
+                let slots = self.options.payload_slots as usize;
+                Some(quote::quote! {
+                    /// Local deployment sized for the compiler-selected payload capacity.
+                    pub type HostedParts = DeploymentParts<::boomerang_hosted::NativeLeaseStorage<#slots>>;
+                })
+            }
             MemberOutput::Hosted => Some(
                 render::portable::hosted(&self.image, &slice, &self.application.exports)
                     .map_err(|e| CompilationError::render(e, &self.name))?,

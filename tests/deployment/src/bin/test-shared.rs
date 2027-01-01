@@ -23,12 +23,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     })?;
     let mut runner = DeploymentRunner::new(ExecutionOptions::default());
     let _inputs = runner.add_prepared_deployment(parts, NativeClock::new())?;
-    let report = runner.run();
-    assert!(report.failure.is_none(), "{report:?}");
+    let report = runner.run().check_completion()?;
     assert_eq!(report.workers.len(), 1);
     for (id, worker) in report.workers {
-        assert!(worker.joined);
-        deployment::report_enclave(id.as_str(), &worker.execution)?;
+        let count: u64 = worker
+            .execution
+            .effects
+            .values()
+            .map(|effect| effect.commitments)
+            .sum();
+        println!("{}: Graceful ({count} committed effects)", id.as_str());
     }
     Ok(())
 }

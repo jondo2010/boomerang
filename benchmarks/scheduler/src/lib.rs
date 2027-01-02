@@ -40,7 +40,7 @@ fn generated_graphs_deliver_all_messages_and_shutdown_once() {
 fn control_between_fanout_callbacks_observes_the_current_tag() {
     use boomerang_runtime::{
         error::ExecutionError,
-        execution::{application::Application, driver::DriverStep, failure::FailureSignal},
+        execution::{application::Steppable, driver::DriverStep, failure::FailureSignal},
         sched::{lifecycle::StopRequest, machine::Terminal},
     };
 

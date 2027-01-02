@@ -76,7 +76,7 @@ impl Burst {
 #[test]
 fn burst_grows_without_replaying_startup() -> anyhow::Result<()> {
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut app = rx::TopologyBuilder::new("burst")?;
+    let mut app = rx::ApplicationBuilder::immediate("burst")?;
     let handle = app.component::<Burst>("main", (drops.clone(), None))?;
     use rx::runtime::telemetry::{ObservationState, SchedulerLifecycle};
     let source = Arc::new(ObservationState::new(std::time::Instant::now()));
@@ -110,6 +110,10 @@ fn explicit_ceilings_reject_the_burst() -> anyhow::Result<()> {
     use rx::runtime::StorageLimits;
     for limits in [
         StorageLimits {
+            payloads: Some(0),
+            ..Default::default()
+        },
+        StorageLimits {
             commands: Some(64),
             ..Default::default()
         },
@@ -123,11 +127,24 @@ fn explicit_ceilings_reject_the_burst() -> anyhow::Result<()> {
         },
     ] {
         let drops = Arc::new(AtomicUsize::new(0));
-        let mut app = rx::TopologyBuilder::new("burst")?;
+        let mut app = rx::ApplicationBuilder::immediate("burst")?;
         app.component::<Burst>("main", (drops.clone(), None))?;
         let graph = app.finish()?;
         let compiled = graph.compile()?;
-        assert!(compiled.run_with_limits(None, limits).is_err());
+        let error = compiled
+            .run_with_limits(None, limits)
+            .err()
+            .expect("storage limit");
+        if limits.payloads == Some(0) {
+            assert!(matches!(
+                error.downcast_ref::<rx::runtime::ExecutionError>(),
+                Some(rx::runtime::ExecutionError::Capacity {
+                    resource: "payloads"
+                })
+            ));
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            continue;
+        }
         assert_eq!(
             drops.load(Ordering::SeqCst),
             if limits.commands.is_some() { 65 } else { 97 }
@@ -144,7 +161,7 @@ fn independent_bursts_preserve_the_serial_trace() -> anyhow::Result<()> {
     for workers in [std::num::NonZeroUsize::new(1), None] {
         let meeting = workers.is_none().then(Meeting::default);
         let drops = Arc::new(AtomicUsize::new(0));
-        let mut app = rx::TopologyBuilder::new("concurrent")?;
+        let mut app = rx::ApplicationBuilder::immediate("concurrent")?;
         for path in ["left", "right"] {
             app.component::<Burst>(
                 path,
@@ -178,7 +195,7 @@ fn failed_parallel_burst_releases_both_journals() -> anyhow::Result<()> {
     }
     let meeting = Meeting::default();
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut app = rx::TopologyBuilder::new("failure")?;
+    let mut app = rx::ApplicationBuilder::immediate("failure")?;
     for path in ["left", "right"] {
         app.component::<Burst>(path, (drops.clone(), Some((meeting.clone(), false))))?;
     }

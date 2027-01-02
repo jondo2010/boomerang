@@ -212,7 +212,7 @@ The host registers the prepared deployment and selects the two instances by name
 ```
 
 Use `deployment.output_observer(enclave, reactor)` if you already have the compiled identifiers.
-For a live application, enable `output-observation` on `boomerang`.
+For a runtime-compiled application, enable `output-observation` on `boomerang`.
 Call `app.output_observer("left")?` on the compiled application before execution.
 Keep the observer with the host. A reactor initializer cannot register it.
 

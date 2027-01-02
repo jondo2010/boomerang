@@ -78,6 +78,14 @@ pub enum ActualInvocation {
 pub enum Command {
     /// Request lifecycle control after preceding journal commands.
     Stop(#[doc = "Authorized stop request."] crate::sched::lifecycle::StopRequest),
+    #[cfg(feature = "replay")]
+    /// Wake a logical action at an exact future tag without a payload.
+    WakeAt {
+        /// Declared action destination.
+        action: ActionIndex,
+        /// Delivery tag including the microstep.
+        tag: Tag,
+    },
     /// Transfer a payload into an action event.
     Schedule {
         /// Declared action destination.
@@ -103,6 +111,14 @@ pub enum Command {
 pub enum CommandEffect {
     /// Requests lifecycle control in authored order.
     Stop(#[doc = "Authored stop request."] crate::sched::lifecycle::StopRequest),
+    #[cfg(feature = "replay")]
+    /// Wake a logical action at an exact future tag without a payload.
+    WakeAt {
+        /// Declared action destination.
+        action: ActionIndex,
+        /// Delivery tag including the microstep.
+        tag: Tag,
+    },
     /// Schedules an action using an authored delay.
     Schedule {
         /// Compiled action destination.
@@ -120,6 +136,8 @@ impl Command {
     /// Returns logical effect metadata without transferring ownership.
     pub(crate) fn effect(&self) -> CommandEffect {
         match *self {
+            #[cfg(feature = "replay")]
+            Self::WakeAt { action, tag } => CommandEffect::WakeAt { action, tag },
             Self::Stop(request) => CommandEffect::Stop(request),
             Self::Schedule { action, delay, .. } => CommandEffect::Schedule { action, delay },
             Self::SetPort { port, .. } => CommandEffect::SetPort(port),

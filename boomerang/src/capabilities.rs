@@ -134,6 +134,14 @@ impl<'a, T: 'static> Param<'a> for Schedule<'a, T> {
         Ok(Self(f, i, PhantomData))
     }
 }
+#[cfg(feature = "replay")]
+impl Schedule<'_, ()> {
+    /// Wake an internal source without assigning a new logical timestamp.
+    pub(crate) fn wake_at(self, tag: Tag) -> ReactionResult {
+        self.0
+            .retain(self.0.sink.wake_at(self.0.destination(self.1), tag))
+    }
+}
 impl<T: crate::payload::Transfer> Schedule<'_, T> {
     /// Request delivery with an additional delay in nanoseconds.
     /// On rejection, the caller recovers the value through [`Rejected::value`].

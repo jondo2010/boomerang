@@ -1,5 +1,5 @@
 //! Check configuration ownership independently of port shape.
-use rx::{reactions, Child, Error, Reactor, Resources, TopologyBuilder};
+use rx::{reactions, ApplicationBuilder, Child, Error, Reactor, Resources};
 use std::{cell::Cell, rc::Rc};
 
 struct Config {
@@ -31,9 +31,10 @@ impl Alternative {
 
 #[derive(Resources)]
 struct Children {
+    // The alternative implementation comes first in declaration order and last in path order.
+    third: Child<ChildState>,
     first: Child<ChildState>,
     second: Child<ChildState>,
-    third: Child<ChildState>,
 }
 struct Root;
 impl Reactor for Root {
@@ -67,7 +68,7 @@ impl Root {
 fn parent_owns_move_only_configuration_and_selects_implementation() -> anyhow::Result<()> {
     let configured = Rc::new(Cell::new(0));
     let initialized = Rc::new(Cell::new(0));
-    let mut app = TopologyBuilder::new("assembly")?;
+    let mut app = ApplicationBuilder::immediate("assembly")?;
     let root = app.component::<Root>("main", (configured.clone(), initialized.clone()))?;
     assert_eq!(configured.get(), 1);
     assert_eq!(initialized.get(), 0);
@@ -79,7 +80,7 @@ fn parent_owns_move_only_configuration_and_selects_implementation() -> anyhow::R
         std::env::consts::OS
     );
     let _program = graph.compile_for(&target)?;
-    let mut placement = rx::builder::compiler::DeploymentBuilder::new(graph.topology());
+    let mut placement = rx::builder::compiler::PlacementBuilder::new(graph.topology());
     let host = placement.federate("host")?;
     let worker = placement.named_enclave(&host, "worker")?;
     placement.assign(&root, &worker)?;
@@ -97,7 +98,7 @@ fn parent_owns_move_only_configuration_and_selects_implementation() -> anyhow::R
 
 #[test]
 fn late_child_collision_keeps_the_tree_available_for_retry() -> anyhow::Result<()> {
-    let mut graph = TopologyBuilder::new("transaction")?;
+    let mut graph = ApplicationBuilder::immediate("transaction")?;
     let counter = Rc::new(Cell::new(0));
     let config = || Config {
         value: "original".into(),
@@ -166,7 +167,7 @@ impl Owner {
 }
 #[test]
 fn scoped_children_keep_distinct_state_and_owner() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("scoped")?;
+    let mut app = ApplicationBuilder::immediate("scoped")?;
     app.component::<Owner>("main", Rc::new(Cell::new(0)))?;
     let graph = app.finish()?;
     let rows = graph
@@ -222,7 +223,7 @@ impl Drop for Startup {
 #[test]
 fn startup_failure_releases_initialized_states() -> anyhow::Result<()> {
     let drops = Arc::new(AtomicUsize::new(0));
-    let mut app = TopologyBuilder::new("startup")?;
+    let mut app = ApplicationBuilder::immediate("startup")?;
     let stop = app.stop_handle();
     for (path, fail) in [("a", false), ("b", true), ("c", false)] {
         app.component::<Startup>(
@@ -250,7 +251,7 @@ fn startup_failure_releases_initialized_states() -> anyhow::Result<()> {
 fn schedule_rejects_incompatible_configuration_before_startup() -> anyhow::Result<()> {
     let initialized = Rc::new(Cell::new(0));
     let graph = |paths: [&str; 2]| -> anyhow::Result<_> {
-        let mut app = TopologyBuilder::new("reuse")?;
+        let mut app = ApplicationBuilder::immediate("reuse")?;
         for path in paths {
             app.component::<ChildState>(
                 path,

@@ -1,14 +1,24 @@
-//! Run a live application with CLI options or explicit settings for a test.
+//! Run a runtime-compiled or generated application with CLI options or explicit settings for a test.
 
+#[cfg(feature = "generated-runner")]
+mod generated;
+#[cfg(feature = "recorded-inputs")]
+mod inputs;
+#[cfg(feature = "recorded-inputs")]
+pub use inputs::{InputRunnerCli, InputSession};
+#[cfg(feature = "runner")]
 mod summary;
-#[cfg(feature = "hosted-telemetry")]
+#[cfg(all(feature = "runner", feature = "hosted-telemetry"))]
 mod telemetry;
 use crate::RunnerOptions;
-use anyhow::{Context, Result};
+#[cfg(feature = "runner")]
+use anyhow::Context;
+use anyhow::Result;
+#[cfg(feature = "runner")]
 use boomerang::{
     builder::compiler::LiniLayout,
     runtime::{Pacing, Run},
-    CompiledApplication, ConfiguredGraph, RunOptions,
+    CompiledApplication, ConfiguredTopology, RunOptions,
 };
 use clap::Parser;
 use std::{path::PathBuf, time::Duration};
@@ -33,6 +43,15 @@ pub struct Runner {
     timeout: Option<Duration>,
 }
 
+/// Parse layout requests even when generated execution can only reject them.
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum GraphLayout {
+    Auto,
+    Expanded,
+    Panels,
+    Split,
+}
+
 /// Command-line selection between diagram export and execution.
 #[derive(Parser)]
 pub struct RunnerCli {
@@ -44,11 +63,23 @@ pub struct RunnerCli {
     reaction_graph: Option<Option<PathBuf>>,
 
     /// Choose auto, expanded, panels or split for --reaction-graph.
-    #[arg(long, value_parser = parse_layout, default_value = "auto")]
-    reaction_graph_layout: LiniLayout,
+    #[arg(long, value_enum)]
+    reaction_graph_layout: Option<GraphLayout>,
 }
 
 impl RunnerCli {
+    /// Start the selected trace before source loading and compilation.
+    /// Keep the guard through error handling and completion. The compiled runner
+    /// still owns telemetry setup and does not restart this trace.
+    pub fn start_tracing(&mut self) -> Result<crate::RunnerDiagnostics> {
+        self.runner.diagnostics.start_tracing()
+    }
+
+    /// Check for logical pacing before opening native devices.
+    pub fn is_fast_forward(&self) -> bool {
+        self.runner.fast_forward
+    }
+
     /// Check before loading resources that only execution needs.
     pub fn graph_only(&self) -> bool {
         self.reaction_graph.is_some()
@@ -61,11 +92,29 @@ impl RunnerCli {
         self.runner = self.runner.with_timeout(timeout);
         self
     }
+}
+
+#[cfg(feature = "runner")]
+impl RunnerCli {
+    /// Compile a deployment. Diagram export returns no execution state.
+    pub fn run(self, deployment: boomerang::Deployment<'_>) -> Result<Option<Run>> {
+        self.execute(deployment.compile()?)
+    }
+
+    /// Return the run when the command executes the compiled schedule.
+    fn execute(self, compiled: CompiledApplication) -> Result<Option<Run>> {
+        let mut completed = None;
+        self.dispatch_compiled(compiled, |runner, compiled| {
+            completed = Some(runner.run_compiled(compiled)?);
+            Ok(())
+        })?;
+        Ok(completed)
+    }
 
     /// Export the topology or run the graph and pass its final state to the caller.
     pub fn dispatch(
         self,
-        graph: ConfiguredGraph,
+        graph: ConfiguredTopology,
         complete: impl FnOnce(Run) -> Result<()>,
     ) -> Result<()> {
         self.dispatch_compiled(graph.compile()?, |runner, compiled| {
@@ -89,7 +138,11 @@ impl RunnerCli {
                 std::fs::create_dir_all(parent)
                     .with_context(|| format!("Cannot create {}", parent.display()))?;
             }
-            let diagram = topology.lini_diagram(self.reaction_graph_layout);
+            let diagram = topology.lini_diagram(
+                self.reaction_graph_layout
+                    .map(Into::into)
+                    .unwrap_or_default(),
+            );
             for (alias, source) in diagram.details {
                 let detail = path.with_extension(format!("{alias}.lini"));
                 std::fs::write(&detail, source)
@@ -120,14 +173,23 @@ impl Runner {
         }
     }
 
+    /// Advance logical time without wall-clock waits. Preserve all diagnostics and limits.
+    pub fn with_logical_pacing(mut self) -> Self {
+        self.fast_forward = true;
+        self
+    }
+
     /// Set the application timeout unless the caller already supplied an override.
     pub fn with_timeout(mut self, timeout: Duration) -> Self {
         self.timeout.get_or_insert(timeout);
         self
     }
+}
 
+#[cfg(feature = "runner")]
+impl Runner {
     /// Compile the graph once and execute it with the selected options.
-    pub fn run(self, graph: ConfiguredGraph) -> Result<Run> {
+    pub fn run(self, graph: ConfiguredTopology) -> Result<Run> {
         self.run_compiled(graph.compile()?)
     }
 
@@ -153,17 +215,19 @@ impl Runner {
     }
 }
 
-/// Keep CLI parsing outside the compiler.
-fn parse_layout(value: &str) -> std::result::Result<LiniLayout, String> {
-    match value {
-        "auto" => Ok(LiniLayout::Auto),
-        "expanded" => Ok(LiniLayout::Expanded),
-        "panels" => Ok(LiniLayout::Panels),
-        "split" => Ok(LiniLayout::Split),
-        _ => Err("Select auto, expanded, panels or split.".into()),
+#[cfg(feature = "runner")]
+impl From<GraphLayout> for LiniLayout {
+    fn from(value: GraphLayout) -> Self {
+        match value {
+            GraphLayout::Auto => Self::Auto,
+            GraphLayout::Expanded => Self::Expanded,
+            GraphLayout::Panels => Self::Panels,
+            GraphLayout::Split => Self::Split,
+        }
     }
 }
 
+#[cfg(feature = "runner")]
 /// Keep the default diagram under the caller's working directory.
 fn diagram_output_path(name: &str) -> PathBuf {
     let stem: String = name
@@ -176,7 +240,8 @@ fn diagram_output_path(name: &str) -> PathBuf {
     PathBuf::from("target/boomerang/diagrams").join(format!("{stem}.lini"))
 }
 
+#[cfg(feature = "runner")]
 /// Export or run a configured graph according to the command line.
-pub fn run(graph: ConfiguredGraph) -> Result<()> {
+pub fn run(graph: ConfiguredTopology) -> Result<()> {
     Runner::from_cli().dispatch(graph, |_| Ok(()))
 }

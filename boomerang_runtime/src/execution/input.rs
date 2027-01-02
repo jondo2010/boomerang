@@ -74,7 +74,7 @@ pub trait InputBinding<const ACTION: u32> {
 /// The live inbox can insert payloads without access to callback state.
 #[cfg(feature = "hosted-storage")]
 pub trait LiveInputBinding {
-    /// Value accepted by the live application.
+    /// Value accepted by the running application.
     type Value;
     /// Host storage for the input payloads.
     type Rows: crate::storage::TableStorage<

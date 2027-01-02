@@ -1,7 +1,7 @@
 //! Compile the controller and two actuators into one local Federate.
-use boomerang::builder::{compiler::DeploymentBuilder, DescriptorBound::Known, DescriptorBounds};
+use boomerang::builder::{compiler::PlacementBuilder, DescriptorBound::Known, DescriptorBounds};
 use boomerang::prelude::broadcast;
-use boomerang_codegen::{cargo_build::CargoBuild, Application, PortableOptions};
+use boomerang_codegen::{cargo_build::CargoBuild, CodegenInput, PortableOptions};
 
 #[path = "src/components.rs"]
 mod components;
@@ -10,7 +10,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cargo = CargoBuild::from_env()?;
     cargo.track_file("build.rs")?;
     cargo.track_file("src/components.rs")?;
-    let mut graph = boomerang::TopologyBuilder::with_bounds(
+    let mut graph = boomerang::ApplicationBuilder::with_bounds(
         "plant",
         DescriptorBounds {
             queue_capacity: Known(16),
@@ -27,7 +27,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         &[&left.ports.command, &right.ports.command],
     )])?;
     let graph = graph.finish()?;
-    let mut placement = DeploymentBuilder::new(graph.topology());
+    let mut placement = PlacementBuilder::new(graph.topology());
     let host = placement.federate("host")?;
     let local = placement.named_enclave(&host, "local")?;
     let peer = placement.named_enclave(&host, "peer")?;
@@ -35,7 +35,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     placement.assign(&left, &local)?;
     placement.assign(&right, &peer)?;
     let plan = placement.finish()?;
-    let application = Application::from_authored(graph)?;
+    let application = CodegenInput::from_authored(graph)?;
     let options = PortableOptions::default();
     let deployment = application.compile_deployment(&plan, cargo.target().triple(), &options)?;
     cargo

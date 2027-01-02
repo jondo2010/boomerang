@@ -36,7 +36,7 @@ impl B {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("cycle")?;
+    let mut app = ApplicationBuilder::immediate("cycle")?;
     let a = app.component::<A>("a", ())?;
     let b = app.component::<B>("b", ())?;
     app.connections([

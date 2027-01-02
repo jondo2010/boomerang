@@ -108,8 +108,8 @@ impl Example {
     }
 }
 
-fn build(entry: Entry) -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_actions")?;
+fn build(entry: Entry) -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_actions")?;
     app.component::<Example>("main", entry)?;
     app.finish()
 }

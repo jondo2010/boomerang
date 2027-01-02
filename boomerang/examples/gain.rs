@@ -87,7 +87,7 @@ impl Recorder {
 
 fn main() -> anyhow::Result<()> {
     // Build the topology, and execute it until finish.
-    let mut app = TopologyBuilder::new("gain")?;
+    let mut app = ApplicationBuilder::immediate("gain")?;
     let _gain = app.component::<Gain>(
         "main",
         Settings {

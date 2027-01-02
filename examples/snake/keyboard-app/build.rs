@@ -3,14 +3,14 @@ use boomerang::{
     builder::{DescriptorBound::Known, DescriptorBounds},
     prelude::*,
 };
-use boomerang_builder::compiler::DeploymentBuilder;
-use boomerang_codegen::{cargo_build::CargoBuild, Application, PortableOptions};
+use boomerang_builder::compiler::PlacementBuilder;
+use boomerang_codegen::{cargo_build::CargoBuild, CodegenInput, PortableOptions};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut cargo = CargoBuild::from_env()?;
     cargo.track_file("build.rs")?;
 
-    let mut app = TopologyBuilder::new("application/display/keyboard")?;
+    let mut app = ApplicationBuilder::immediate("application/display/keyboard")?;
     let keyboard = app.component_with_bounds::<snake_keyboard::keyboard::Keyboard>(
         "keyboard",
         (),
@@ -34,14 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     app.connect(&keyboard.ports.key, &peer.ports.key)?;
 
     let topology = app.finish()?;
-    let mut placement = DeploymentBuilder::new(topology.topology());
+    let mut placement = PlacementBuilder::new(topology.topology());
     let host = placement.federate("host")?;
     let input = placement.named_enclave(&host, "keyboard")?;
     placement.assign(&keyboard, &input)?;
     placement.assign(&peer, &input)?;
     let plan = placement.finish()?;
 
-    let application = Application::from_authored(topology)?;
+    let application = CodegenInput::from_authored(topology)?;
     let options = PortableOptions::default();
     let deployment = application.compile_deployment(&plan, cargo.target().triple(), &options)?;
     cargo.output_file("boomerang.rs")?.generate_federate(

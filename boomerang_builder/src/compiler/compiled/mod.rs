@@ -40,6 +40,10 @@ use boomerang_runtime_types::image::{
 };
 use tinymap::{HeapSealedTinyMap, HeapTinyMapBuilder, IndexSpan, TinyMapRef};
 
+mod layout;
+mod program;
+pub use program::{LocalObservations, LocalProgram};
+
 /// Canonical required payload binding identities for one Enclave.
 #[derive(Debug, Eq, PartialEq)]
 pub struct RequiredBindings {
@@ -210,6 +214,24 @@ pub enum CallbackArgument {
     Unsupported,
 }
 
+/// Host-owned parameter storage. Generated targets borrow equivalent static rows.
+pub type CompiledParameter = boomerang_runtime_types::binding::CallbackParameter<
+    Box<str>,
+    Box<[(Box<str>, PortIndex)]>,
+    crate::authoring::Access,
+>;
+
+/// One resolved signature in dense reaction order.
+#[derive(Debug, Eq, PartialEq)]
+pub struct CallbackLayout {
+    /// State position in lexically sorted component path order.
+    pub instance: usize,
+    /// Slots in Rust signature order, with each bank represented by one slot.
+    pub parameters: Box<[CompiledParameter]>,
+    /// Total member slots needed by this callback's banks.
+    pub members: usize,
+}
+
 /// An authored method and its instance-specific operands in the compiled enclave.
 pub struct AuthoredCallback<'a> {
     /// Instance that owns this method.
@@ -220,6 +242,8 @@ pub struct AuthoredCallback<'a> {
     pub method: &'a super::ReactionDeclaration,
     /// Dense operands in method parameter order.
     pub arguments: &'a [CallbackArgument],
+    /// Validated logical arguments for hosted execution and Rust generation.
+    pub layout: &'a CallbackLayout,
 }
 
 /// Heap-backed immutable scheduler image and callback lowering for one Enclave.
@@ -289,6 +313,8 @@ pub struct OwnedEnclaveImage {
     pub(crate) callback_arguments: Vec<Vec<CallbackArgument>>,
     /// Reactor-local declaration positions in the same dense order as callback arguments.
     pub(crate) method_positions: Vec<u32>,
+    /// Authored callbacks have a layout. Descriptor-only reactions retain raw operands.
+    pub(crate) layouts: Vec<Option<CallbackLayout>>,
 }
 
 /// Host-owned route retaining a validated stable boundary identity.
@@ -361,6 +387,7 @@ impl OwnedEnclaveImage {
         Some(AuthoredCallback {
             component,
             position,
+            layout: TinyMapRef::from_slice(&self.layouts).get(key)?.as_ref()?,
             method: declaration.reactions.get(position)?,
             arguments: TinyMapRef::from_slice(&self.callback_arguments).get(key)?,
         })

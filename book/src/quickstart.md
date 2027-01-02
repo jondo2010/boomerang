@@ -16,10 +16,10 @@ source -> sink "u32"
 
 ## Run the application
 
-From the repository root, run the live example.
+From the repository root, run the runtime-compiled example.
 
 ```sh
-cargo run -q -p boomerang --example deployment
+cargo run -q -p deployment --bin runtime
 ```
 
 ```text
@@ -39,38 +39,24 @@ It stays at zero throughout this example.
 ## Give the source an interface
 
 Open `examples/deployment/src/components.rs`.
-The first declaration tells other components what they can connect to.
+The source declares its public output and its private timer alongside its state.
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:2:9}}
+{{#include ../../examples/deployment/src/components.rs:2:20}}
 ```
 
-The `Interface` derive creates typed handles for the public ports.
-Here the source publishes a `u32`.
-You can connect the output to an `Input<u32>`.
+The `#[interface]` attribute declares the output. You can connect it to an `Input<u32>`.
 Rust rejects a connection to an `Input<String>`.
 
-The timer belongs to the source.
-Put it in the private resources so other components see only the output.
-
-```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:11:17}}
-```
-
+The `#[resources]` attribute gives each source its own timer.
 `Timer::every` starts at logical time zero. The duration sets the interval between ticks.
-The default resources give each source instance its own timer.
+The field attribute `#[default(1)]` sets the first value to one.
 
 ## Publish a value
 
-The source needs one piece of mutable state, the next integer to send.
-
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:19:40}}
+{{#include ../../examples/deployment/src/components.rs:22:34}}
 ```
-
-The `#[reactor]` attribute associates the state with its interface and resources.
-The field attribute `#[default(1)]` sets the first value to one.
-This instance needs no configuration. The runtime uses `Source::default()` before the first reaction.
 
 The `tick` trigger names the timer.
 The `Out<u32>` parameter gives the reaction permission to write the only output.
@@ -85,7 +71,7 @@ The guard prevents further writes while shutdown proceeds.
 ## Receive the value
 
 ```rust,ignore
-{{#include ../../examples/deployment/src/components.rs:42:70}}
+{{#include ../../examples/deployment/src/components.rs:36:61}}
 ```
 
 The receiver has only one input. The macro infers the trigger from the borrowed `&u32`.
@@ -100,10 +86,10 @@ See [external output outcomes](output-outcomes.md) for operations that can fail.
 
 ## Connect the instances
 
-Open `examples/deployment/topology.rs`.
+Find `assemble` in the same file.
 
 ```rust,ignore
-{{#include ../../examples/deployment/topology.rs}}
+{{#include ../../examples/deployment/src/components.rs:63:}}
 ```
 
 Each call to `component` gives an instance a name and configuration.
@@ -113,27 +99,27 @@ The compiler orders the receiver after the source at that tag.
 
 ## Run the graph and inspect state
 
-The live entry point in `boomerang/examples/deployment.rs` imports both files.
-It passes the finished graph to the shared runner.
+The entry point in `examples/deployment/src/bin/runtime.rs` uses the shared topology and components.
+The runner compiles the selected deployment at startup.
 
 ```rust,ignore
-{{#include ../../boomerang/examples/deployment.rs:11:}}
+{{#include ../../examples/deployment/src/bin/runtime.rs:1:12}}
 ```
 
-`finish()` consumes the builder. The runner compiles the graph and runs it once.
-The source handle lets `take_state` move the final source state out of the run.
+`finish()` consumes the builder. The resulting application can supply several deployments.
+`run.state` reads the final state of the source by name.
 This explains the last line of the output. The receiver never receives a sixth value.
 
 Try a shorter run.
 
 ```sh
-cargo run -q -p boomerang --example deployment -- --timeout 500ms
+cargo run -q -p deployment --bin runtime -- --timeout 500ms
 ```
 
 The timeout includes the tick at 500 ms. Expect three deliveries and a next value of four.
 Restore the original timeout by omitting the flag.
 
-For a second experiment, change `from_millis(250)` to `from_millis(125)` on `Clock::tick`.
+For a second experiment, change `from_millis(250)` to `from_millis(125)` in the source timer declaration.
 Predict the last delivery time before you run the example.
 Four intervals now take 500 ms. The number of values stays the same.
-Restore the period before you follow the [federation chapter](static-federation.md).
+Restore the period before you follow [application build, deployment, and execution](application-lifecycle.md).

@@ -1,11 +1,11 @@
-use rx::TopologyBuilder;
+use rx::ApplicationBuilder;
 #[path = "../../shared/src/pending.rs"]
 mod pending;
 
 #[test]
 fn mode_local_work() -> anyhow::Result<()> {
     for history in [false, true] {
-        let mut app = TopologyBuilder::new("pending")?;
+        let mut app = ApplicationBuilder::immediate("pending")?;
         app.component::<pending::Pending>("main", history)?;
         let run = app
             .finish()?

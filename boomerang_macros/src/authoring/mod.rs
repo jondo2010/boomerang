@@ -207,11 +207,11 @@ fn resource_impl(
             }
             impl #imp #topology::ParentField for #name #ty #bounds {
                 type Handle=#parent #ty;
-                fn parent(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#error>{
+                fn parent(ports:#api::builder::compiler::PortView<'_>)->::core::result::Result<Self::Handle,#error>{
                     Ok(#parent {
                         #marker_value
                         #(#ids: <#types as #topology::ParentField>::parent(
-                            ports, &#topology::field(prefix, stringify!(#ids))
+                            ports.field(stringify!(#ids))
                         )?,)*
                     })
                 }
@@ -229,7 +229,7 @@ fn resource_impl(
                         #marker_value
                         #(#ids: __W::column(
                             members.iter()
-                                .map(|ports| <#types as #topology::PortField>::bind(ports, stringify!(#ids)))
+                                .map(|ports| <#types as #topology::PortField>::bind(ports.view().field(stringify!(#ids))))
                                 .collect::<::core::result::Result<_, _>>()?
                         )?,)*
                         __width: ::core::marker::PhantomData
@@ -264,15 +264,47 @@ fn resource_impl(
             }
             impl #imp #topology::ChildField for #name #ty #bounds {
                 type View=#children #ty;
-                fn children(tree:&#topology::Directory,path:&str,prefix:&str)->::core::result::Result<Self::View,#error>{
+                fn children(parent:#topology::ParentInstance<'_>,prefix:&str)->::core::result::Result<Self::View,#error>{
                     Ok(#children {
                         #marker_value
                         #(#ids: <#views as #topology::ChildField>::children(
-                            tree, path, &#topology::field(prefix, stringify!(#ids))
+                            parent, &#topology::field(prefix, stringify!(#ids))
                         )?,)*
                     })
                 }
             }
+        }
+    };
+    let mut contract = None;
+    let mut version = None;
+    for attr in item
+        .attrs
+        .iter()
+        .filter(|attr| interface && attr.path().is_ident("interface"))
+    {
+        attr.parse_nested_meta(|meta| {
+            if meta.path.is_ident("contract") && contract.is_none() {
+                contract = Some(meta.value()?.parse::<syn::LitStr>()?);
+            } else if meta.path.is_ident("contract_version") && version.is_none() {
+                version = Some(meta.value()?.parse::<syn::LitInt>()?);
+            } else {
+                return Err(meta.error("expected one contract and one contract_version"));
+            }
+            Ok(())
+        })?;
+    }
+    let identity = match (contract, version) {
+        (Some(key), Some(version)) => quote! {
+            fn interface_contract() -> ::core::option::Option<(&'static str,u64)>{
+                ::core::option::Option::Some((#key,#version))
+            }
+        },
+        (None, None) => TokenStream::new(),
+        _ => {
+            return Err(Error::new_spanned(
+                &name,
+                "specify contract and contract_version together",
+            ))
         }
     };
     let handles=interface.then(||{
@@ -288,15 +320,19 @@ fn resource_impl(
             impl #imp #api::topology::InterfacePorts for #name #ty #bounds{
                 type Ports=#bundle #ty;
                 fn ports(ports:&#api::builder::compiler::ComponentPorts)->::core::result::Result<Self::Ports,#api::builder::compiler::DeclarationError>{
-                    <Self as #api::topology::PortField>::bind(ports,"")
+                    <Self as #api::topology::PortField>::bind(ports.view())
                 }
             }
             impl #imp #api::topology::PortField for #name #ty #bounds{
                 type Handle=#bundle #ty;
-                fn bind(ports:&#api::builder::compiler::ComponentPorts,prefix:&str)->::core::result::Result<Self::Handle,#api::builder::compiler::DeclarationError>{
+                fn declare(prefix:&str, fields:&mut #api::topology::InterfaceFields, lookup:#api::topology::SchemaLookup)->::core::result::Result<(),#api::builder::compiler::DeclarationError>{
+                    #(<#types as #api::topology::PortField>::declare(&#topology::field(prefix,stringify!(#ids)),fields,lookup)?;)*
+                    Ok(())
+                }
+                fn bind(ports:#api::builder::compiler::PortView<'_>)->::core::result::Result<Self::Handle,#api::builder::compiler::DeclarationError>{
                     Ok(#bundle{
                         #marker_value
-                        #(#ids:<#types as #api::topology::PortField>::bind_field(ports,prefix,stringify!(#ids))?,)*
+                        #(#ids:<#types as #api::topology::PortField>::bind(ports.field(stringify!(#ids)))?,)*
                     })
                 }
             }
@@ -308,7 +344,13 @@ fn resource_impl(
         #handles
         #(#checks)*
         impl #imp #api::Resource for #name #ty #bounds {
-            #api::__builder_items!{#wiring}
+            #api::__builder_items!{#identity #wiring}
+            #api::__persistent_items! {
+                fn capability(id: ::core::any::TypeId)->::core::option::Option<#api::PortCapability>{
+                    #(if let ::core::option::Option::Some(capability)=<#types as #api::Resource>::capability(id){return ::core::option::Option::Some(capability);})*
+                    ::core::option::Option::None
+                }
+            }
             fn payload_key(id: ::core::any::TypeId)->::core::option::Option<&'static str>{
                 #(if let ::core::option::Option::Some(key)=<#types as #api::Resource>::payload_key(id){return ::core::option::Option::Some(key);})*
                 ::core::option::Option::None

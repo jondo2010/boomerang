@@ -132,13 +132,12 @@ fn duplicates_fail_without_replacing_the_original_selection() {
 #[test]
 fn incompatible_contract_and_version_retain_builder_error() {
     for (contract, version) in [("wrong", 1), ("example.controller", 2)] {
-        let mut draft = TopologyDraft::new("app").unwrap();
-        let topology = draft.records();
+        let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
         topology
             .add_component(ComponentInstance::new("first", contract, version).unwrap())
             .unwrap();
         let mut c = Compilation::new(
-            draft.finish().unwrap(),
+            topology.finish().unwrap(),
             configuration(),
             FederateId::new("local").unwrap(),
             target(),
@@ -298,10 +297,10 @@ fn reject_initializer(clock_control: bool, output_observer: bool, action: bool) 
         original.bounds(),
     )
     .unwrap();
-    let mut topology = TopologyDraft::new("app").unwrap();
-    let enclave = topology.enclave("first").unwrap();
-    topology
-        .component("first", physical_controller(), &enclave)
+    let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
+    let enclave = "first";
+    physical_controller()
+        .install(&mut topology, "first", Some(enclave))
         .unwrap();
     let mut c = Compilation::new(
         topology.finish().unwrap(),

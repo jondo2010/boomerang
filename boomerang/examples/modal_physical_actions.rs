@@ -78,8 +78,8 @@ impl ModalPhysicalAction {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_physical_actions")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_physical_actions")?;
     app.component::<ModalPhysicalAction>("main", ())?;
     app.finish()
 }

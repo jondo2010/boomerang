@@ -330,7 +330,7 @@ mod application {
     use super::*;
     use crate::{
         execution::{
-            application::{instantiate, Application, ApplicationDefinition, IngressEnclave},
+            application::{instantiate, ApplicationDefinition, IngressEnclave, Steppable},
             driver::{Bindings, DriverStep, ExecutionPolicy},
             invocation::{CallbackOutcome, Command},
             setup::BindingRegistry,

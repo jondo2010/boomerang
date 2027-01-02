@@ -30,10 +30,10 @@ use super::{
     },
     packed::{PackedSliceBuilder, PackedSliceOverflow},
     ApplicationTopology, BoundaryId, ComponentInstanceId, CoordinationProjectionError,
-    DeploymentResolution, GlobalFederationImage, ImplementationId, OwnedCompiledDeployment,
-    OwnedCoordinationProjection, OwnedEnclaveImage, OwnedFederateImage, PortId, Reaction,
-    ReactionId, ReactorId, RequiredBinding, RequiredBindings, ResolvedInitializerAction,
-    ResolvedInitializerCapabilities, StableEnclaveId, StablePath,
+    DeploymentResolution, GlobalFederationImage, ImplementationId, LocalObservations,
+    OwnedCompiledDeployment, OwnedCoordinationProjection, OwnedEnclaveImage, OwnedFederateImage,
+    PortId, Reaction, ReactionId, ReactorId, RequiredBinding, RequiredBindings,
+    ResolvedInitializerAction, ResolvedInitializerCapabilities, StableEnclaveId, StablePath,
 };
 use crate::descriptor::{ActionSlotId, DescriptorBound, PortSlotId, ReactionSlotId, ReactorSlotId};
 use boomerang_runtime_types::image::{
@@ -47,8 +47,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use tinymap::TinyMap;
 
 mod enclave;
-mod program;
-pub use program::LocalProgram;
 mod schedule;
 pub use schedule::{PrecedenceCause, ReactionPrecedence};
 #[cfg(test)]
@@ -387,12 +385,14 @@ pub(super) fn lower(
 ) -> Result<OwnedCompiledDeployment, CompileError> {
     validate_policies(deployment)?;
     let slots = descriptor_slots(deployment)?;
-    let analysis = analyze(deployment, None)?;
-    lower_image(deployment, &analysis, &slots)
+    let analysis = analyze(deployment, None, &[])?;
+    lower_image(None, deployment, &analysis, &slots)
 }
 
 /// Resolve portable policies before selecting levels and local schedules.
 pub(super) fn lower_portable(
+    ports: Option<&mut LocalObservations>,
+    mut providers: Option<&mut super::deferred::RecordedProviders>,
     deployment: &DeploymentResolution<'_>,
     options: &PortableOptions,
 ) -> Result<(OwnedCompiledDeployment, Vec<OwnedLocalSchedule>), CompileError> {
@@ -456,8 +456,9 @@ pub(super) fn lower_portable(
                 message: message.into(),
             }
         })?;
-    let analysis = analyze(deployment, Some(&policies))?;
-    let mut image = lower_image(deployment, &analysis, &slots)?;
+    let sources = providers.as_ref().map_or(&[][..], |p| p.sources.as_slice());
+    let analysis = analyze(deployment, Some(&policies), sources)?;
+    let mut image = lower_image(ports, deployment, &analysis, &slots)?;
     image.prepare_portable();
     let companions = image
         .enclaves()
@@ -482,6 +483,13 @@ pub(super) fn lower_portable(
                 .iter()
                 .map(|(key, id)| (*id, key))
                 .collect::<BTreeMap<_, _>>();
+            if let Some(providers) = providers.as_deref_mut() {
+                providers.deliveries = providers
+                    .sources
+                    .iter()
+                    .map(|source| (keys[&source.reaction], source.delivery.clone()))
+                    .collect();
+            }
             let dense = logical
                 .values()
                 .map(|id| policies[*id].image(&keys))
@@ -514,6 +522,7 @@ fn descriptor_slots<'a>(
 
 /// Materializes owner-issued runtime keys from completed semantic analysis.
 fn lower_image(
+    mut ports: Option<&mut LocalObservations>,
     deployment: &DeploymentResolution<'_>,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
@@ -576,7 +585,15 @@ fn lower_image(
         sort_by_encoded_identity(&mut enclaves);
         let enclaves = enclaves
             .into_iter()
-            .map(|(id, _)| enclave::lower_enclave(deployment, id, analysis, descriptor_slots))
+            .map(|(id, _)| {
+                enclave::lower_enclave(
+                    deployment,
+                    id,
+                    analysis,
+                    descriptor_slots,
+                    ports.as_deref_mut(),
+                )
+            })
             .collect::<Result<Vec<_>, _>>()?;
         if matches!(
             deployment.coordination(),
@@ -671,6 +688,7 @@ fn validate_policies(deployment: &DeploymentResolution<'_>) -> Result<(), Compil
 fn analyze(
     deployment: &DeploymentResolution<'_>,
     policies: Option<&policy::Policies>,
+    providers: &[super::deferred::RecordedProvider],
 ) -> Result<GlobalAnalysis, CompileError> {
     let topology = deployment.topology();
     let federation = analyze_federation_graph(
@@ -699,6 +717,7 @@ fn analyze(
             &reactions,
             &port_representatives,
             policies,
+            providers,
         )?);
     }
     Ok(GlobalAnalysis {
@@ -918,4 +937,14 @@ const fn route_direction_rank(direction: RouteDirection) -> u8 {
         RouteDirection::Inbound => 0,
         RouteDirection::Outbound => 1,
     }
+}
+
+/// Apply the same reactor and mode order used to lower one local enclave.
+pub(super) fn local_mode_ids(topology: &ApplicationTopology) -> Vec<&super::ModeId> {
+    let mut reactors = topology.reactors().collect::<Vec<_>>();
+    sort_by_encoded_identity(&mut reactors);
+    enclave::ordered_modes(topology, &reactors)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
 }

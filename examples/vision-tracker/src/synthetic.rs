@@ -1,6 +1,8 @@
 //! A white rectangle represents a person in the simulated camera's RGB image.
 use crate::messages::{Detection, Image, ObjectClass};
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
+
+pub const FRAME_PERIOD: Duration = Duration::from_nanos(33_333_334);
 
 const SIDE: usize = 8;
 const X: Range<usize> = 3..5;

@@ -17,8 +17,11 @@ live = [
 
 [dependencies]
 anyhow.workspace = true
-boomerang.workspace = true
-boomerang_util = { workspace = true, features = ["runner", "hosted-telemetry"] }
+blake3.workspace = true
+facet.workspace = true
+boomerang_codec.workspace = true
+boomerang = { workspace = true, features = ["mcap"] }
+boomerang_util = { workspace = true, features = ["recorded-inputs", "hosted-telemetry"] }
 crossterm.workspace = true
 clap = { version = "4", features = ["derive"] }
 burn = { version = "=0.22.1", default-features = false, features = [
@@ -33,3 +36,9 @@ re_sdk_types = { version = "=0.47.0", default-features = false, optional = true 
 yolox-burn = { git = "https://github.com/tracel-ai/models", rev = "e5d10bfbd182df9803c6637221d120f9d786364d", features = [
     "pretrained",
 ], optional = true }
+
+[lints]
+workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

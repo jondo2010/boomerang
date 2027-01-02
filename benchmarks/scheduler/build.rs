@@ -1,7 +1,7 @@
 //! Generates four applications with the production portable compiler.
 use boomerang_builder::compiler::*;
 use boomerang_codegen::{
-    cargo_build::CargoBuild, Application, Compilation, PortableOptions, TargetContext,
+    cargo_build::CargoBuild, CodegenInput, Compilation, PortableOptions, TargetContext,
 };
 include!("declarations.rs");
 
@@ -41,7 +41,7 @@ fn compile(
         state_bytes: Known(4096),
         scratch_bytes: Known(262144),
     };
-    let mut topology = boomerang::TopologyBuilder::with_bounds("scheduler-bench", bounds(5))?;
+    let mut topology = boomerang::ApplicationBuilder::with_bounds("scheduler-bench", bounds(5))?;
     let source = topology.component::<Source>("n000", ())?;
     let mut previous = source.ports.output.clone();
     for n in 1..=size {
@@ -57,13 +57,13 @@ fn compile(
         previous = hop.ports.output;
     }
     let graph = topology.finish()?;
-    let mut placement = DeploymentBuilder::new(graph.topology());
+    let mut placement = PlacementBuilder::new(graph.topology());
     let local = placement.federate("local")?;
     let enclave = placement.named_enclave(&local, "n000")?;
     placement.default_destination(&enclave)?;
     let plan = placement.finish()?;
     let compilation =
-        Compilation::local_application(Application::from_authored(graph)?, plan, target)?;
+        Compilation::local_application(CodegenInput::from_authored(graph)?, plan, target)?;
     Ok(compilation
         .compile_portable(PortableOptions {
             admissions: 1,

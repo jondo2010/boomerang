@@ -15,6 +15,19 @@ use std::time::Instant;
 #[cfg(feature = "manual-clock")]
 pub(crate) mod manual;
 
+/// Monotonic time since logical zero of one native execution.
+///
+/// An external producer can clone this handle to timestamp input before delivery.
+#[derive(Clone, Debug)]
+pub struct ExecutionClock(pub(crate) Instant);
+
+impl ExecutionClock {
+    /// Sample the same elapsed time that the scheduler uses for physical admission.
+    pub fn elapsed(&self) -> std::time::Duration {
+        self.0.elapsed()
+    }
+}
+
 /// Application time measured from one native monotonic origin.
 ///
 /// Application wiring creates this clock before it prepares runtime resources.

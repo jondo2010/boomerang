@@ -33,9 +33,9 @@ cargo run -q -p boomerang --example modal_multiport_bank -- \
     --reaction-graph "$output/bank.lini" --reaction-graph-layout panels
 grep -q 'nodes.*[.]output.*nodes.*[.]input' "$output/bank.lini"
 
-# A scripted source schedules a local action in the expanded view.
-cargo run -q -p vision-tracker -- --scripted \
-    --reaction-graph "$output/scripted.lini" --reaction-graph-layout expanded
+# The delay reactor schedules a local action in the expanded view.
+cargo run -q -p boomerang --example action_delay -- \
+    --reaction-graph "$output/action_delay.lini" --reaction-graph-layout expanded
 
 # The synthetic tracker has cyclic wiring across multiple root reactors.
 for layout in auto expanded panels split; do

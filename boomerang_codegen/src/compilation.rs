@@ -164,7 +164,7 @@ impl TargetContext {
 #[derive(Debug)]
 pub struct Compilation {
     /// Registrations shared by both generation paths.
-    application: Application,
+    application: CodegenInput,
     /// Explicit deployment choices shared by all federates in the compiled image.
     configuration: DeploymentConfiguration,
     /// Stable identity of the federate selected for Rust source generation.
@@ -186,14 +186,14 @@ pub struct CoordinationCompilationOutput {
 }
 impl Compilation {
     /// Compile a single local Federate from a validated placement plan.
-    pub fn local(plan: DeploymentPlan, target: TargetContext) -> Result<Self, CompilationError> {
+    pub fn local(plan: Placement, target: TargetContext) -> Result<Self, CompilationError> {
         Self::local_with(plan, target, None)
     }
 
     /// Bind a configured application to a local plan before Cargo source publication.
     pub fn local_application(
-        application: Application,
-        plan: DeploymentPlan,
+        application: CodegenInput,
+        plan: Placement,
         target: TargetContext,
     ) -> Result<Self, CompilationError> {
         Self::local_with(plan, target, Some(application))
@@ -201,9 +201,9 @@ impl Compilation {
 
     /// Prepare a single-Federate compilation with optional application registrations.
     fn local_with(
-        plan: DeploymentPlan,
+        plan: Placement,
         target: TargetContext,
-        application: Option<Application>,
+        application: Option<CodegenInput>,
     ) -> Result<Self, CompilationError> {
         let member = plan.local_member().ok_or_else(|| {
             CompilationError::new(
@@ -218,7 +218,7 @@ impl Compilation {
                 app.place(plan)?;
                 app
             }
-            None => Application::new(plan.into_parts().0),
+            None => CodegenInput::new(plan.into_parts().0),
         };
         Ok(Self {
             application,
@@ -237,7 +237,7 @@ impl Compilation {
         target: TargetContext,
     ) -> Self {
         Self {
-            application: Application::new(topology),
+            application: CodegenInput::new(topology),
             configuration,
             federate,
             target,
@@ -313,7 +313,7 @@ impl Compilation {
     }
 
     /// Access the registered application independently of the selected deployment.
-    pub fn application(&self) -> &Application {
+    pub fn application(&self) -> &CodegenInput {
         &self.application
     }
 

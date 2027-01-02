@@ -68,6 +68,18 @@ jobs:
         with:
           targets: ${{ env.TARGET }}
       - uses: swatinem/rust-cache@v2
+      - name: Check application selection without hosted features
+        run: cargo check -p boomerang --lib --no-default-features --features builder
+      - name: Check generated runners without the application builder
+        run: |
+          for feature in generated-runner federated-runner; do
+            packages=$(cargo tree -p boomerang_util --no-default-features --features "$feature" --edges normal --prefix none)
+            if grep -q '^boomerang_builder ' <<< "$packages"; then
+              echo "boomerang_util/$feature pulls the application builder into the target"
+              exit 1
+            fi
+          done
+          cargo test -p boomerang_util --no-default-features --features generated-runner --doc
       - name: Test without hosted workspace features
         run: cargo test --no-default-features -p boomerang_runtime_types -p boomerang_runtime -p boomerang_federated
       - name: Check standalone no_std consumers on Arm

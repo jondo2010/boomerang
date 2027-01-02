@@ -1,8 +1,8 @@
-use rx::{reactions, TopologyBuilder};
+use rx::{reactions, ApplicationBuilder};
 #[path = "../../shared/src/timing.rs"]
 mod timing;
-fn application() -> anyhow::Result<TopologyBuilder> {
-    TopologyBuilder::new("timing")
+fn application() -> anyhow::Result<ApplicationBuilder<rx::Immediate>> {
+    ApplicationBuilder::immediate("timing")
 }
 
 #[test]

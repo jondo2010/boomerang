@@ -67,8 +67,8 @@ impl Sink {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("after")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("after")?;
     let source = app.component::<Source>("source", ())?;
     let sink = app.component::<Sink>("sink", ())?;
     let doubler = app.component::<Doubler>("doubler", ())?;

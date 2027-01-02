@@ -48,7 +48,7 @@ The interface and resource projections MUST derive endpoint identities from the 
 The parent view exposes the instance's own interface.
 The child view MUST expose only the public interfaces of direct children, including children in nested resource groups.
 It MUST NOT expose descendant resources through a child's interface.
-Explicit application path lookup remains available through `TopologyBuilder::ports`.
+Explicit application path lookup remains available through `ApplicationBuilder::ports`.
 
 The [typed constructors](../boomerang/src/topology/connections.rs) MUST enforce identical payload types and the following role pairs before type erasure.
 
@@ -68,6 +68,16 @@ Equal payloads, equal interface types and matching field names do not establish 
 A child bank of width `N` with a port bank of width `M` has shape `[N, M]`.
 The member view `children.nodes[i].out[j]` and the field view `children.nodes.out[i][j]` MUST identify the same port.
 Both views MUST preserve field visibility and numeric bank order.
+The facade collector records a `BankProjection` for each child and port member.
+Its `BankMember` stores the index and total width.
+Reusable contracts collect fixed banks through `InterfaceFields::bank` before the application selects an implementation.
+The deferred draft retains the same projection when it declares those ports.
+Manual declarations and facade plans use the same trigger and argument expansion.
+Explicit `ReactorDeclaration` imports recover membership from indexed names at the import boundary.
+The builder groups port fields and bank members once per configured declaration.
+`PortView::field` selects a field in that layout.
+`PortView::members` visits the bank in numeric order.
+`InstanceView::bank` provides the same order for child instances.
 
 The [host collector](../boomerang_builder/src/authoring/collect.rs) and [portable visitor](../boomerang/src/portable/mod.rs) MUST track child and port indices independently.
 Each visitor MUST validate the local port index against the current child's width.
@@ -102,8 +112,22 @@ Explicit application connections retain access to physical timing through `conne
 Live hosted preparation and metadata collection MUST use the same [installation path](../boomerang/src/topology.rs).
 The [compiler draft](../boomerang_builder/src/compiler/authoring.rs) owns the transaction.
 
-1. `TopologyDraft::component_tree_with_links` stages all instance identities before it invokes the wiring callback.
-2. `TopologyBuilder::install_tree` supplies the callback that resolves each declaration against the staged tree in component order.
+Call `ComponentTreeBuilder::insert` with `None` for the root.
+Move each `ConfiguredComponent` into the tree when the tree owns the definitions.
+To reuse a definition across several instances, pass references for all definitions in that tree.
+The installed directory can outlive the borrowed definitions.
+Hosted and metadata installation MUST call `insert_child` with the parent node and the projected `ChildHandle`.
+The parent plan uses the same `ChildKey` for the child configuration and its projected handle.
+Explicit declaration imports can pass `Some(&parent)` and a local name to `insert`.
+The builder rejects a parent handle from another tree.
+Manual declarations use `ReactorBuilder::child` or `ReactorBuilder::child_bank`.
+Use `ComponentTreeBuilder::insert_child` with the resulting `ChildHandle`.
+The builder MUST reject a child handle from a different parent definition.
+Parent handles define the hierarchy. Paths support lookup and deterministic traversal.
+
+1. `TopologyDraft::install_tree` stages the root and its descendants in parent-first order.
+   The draft MUST check every parent for missing children before the first wiring callback.
+2. The draft invokes each wiring callback from `ComponentTreeBuilder` against the complete staged tree in component order.
 3. `connections::expand` materializes pending links in declaration order. It propagates deferred shape and delay errors.
 4. `TopologyDraft::stage_links` checks builder ownership and declaration identity against the staged and committed instances.
 5. The draft assigns boundary ordinals per ordered endpoint pair. It stages ordinal updates with the corresponding edges.
@@ -114,7 +138,7 @@ The caller MUST be able to retry with the same instance name.
 Wiring errors MUST identify the affected instance.
 Width errors MUST report both widths and identify the failing row for nested mismatches.
 
-`TopologyBuilder::connections` MUST apply the same atomicity guarantee to one application batch.
+`ApplicationBuilder::connections` MUST apply the same atomicity guarantee to one application batch.
 A failed batch MUST preserve previously committed components and edges.
 Existing scalar connection and forwarding methods MUST retain their semantics.
 

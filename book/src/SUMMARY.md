@@ -18,6 +18,7 @@
 
 # Running and inspecting applications
 
+- [Application build, deployment, and execution](./application-lifecycle.md)
 - [Static federation](./static-federation.md)
 - [Inspecting a run](./diagnostics.md)
 

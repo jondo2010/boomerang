@@ -2,7 +2,7 @@ use crate::application::{gain::Gain, Hello, Observer, Source};
 use rx::prelude::*;
 pub const FACTORS: [u32; 2] = [2, 3];
 pub const OFFSET: u64 = 5;
-pub fn assemble(topology: &mut TopologyBuilder) -> anyhow::Result<()> {
+pub fn assemble(topology: &mut ApplicationBuilder<Immediate>) -> anyhow::Result<()> {
     topology.component::<Hello>("hello", ())?;
     let src = topology.component::<Source>("source", OFFSET)?.ports;
     let left = topology.component::<Gain>("first", FACTORS[0])?.ports;

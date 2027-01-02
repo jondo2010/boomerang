@@ -18,11 +18,13 @@ use super::{
     reactor::{Reactor, ReactorPlacement},
     BankMember,
 };
-use crate::compiler::{authoring::DeclarationId, TopologyAuthoringError, TopologyIdentity};
+use crate::compiler::{
+    authoring::DeclarationId, Instance, TopologyAuthoringError, TopologyIdentity,
+};
 use crate::compiler::{
     debug, diagram, resolved, ActionId, ApplicationId, BoundaryId, ComponentInstanceId, FederateId,
-    InvalidStableId, ModeId, PlacementGroupId, PlacementPlan, PortId, ReactionId, ReactorId,
-    ResolveError, StableEnclaveId, StablePath, StablePathSegment,
+    ModeId, PlacementGroupId, PlacementPlan, PortId, ReactionId, ReactorId, ResolveError,
+    StableEnclaveId, StablePath, StablePathSegment,
 };
 use petgraph::prelude::DiGraphMap;
 
@@ -103,8 +105,8 @@ pub enum TopologyBuildError {
 pub struct ApplicationTopologyBuilder {
     /// Stable identity of the application being assembled.
     application_id: ApplicationId,
-    /// A callback can swap raw builders. Keep its records unauthorized until it returns.
-    pending: Option<DeclarationId>,
+    /// All component handles from this graph share one owner.
+    pub(in crate::compiler) owner: TopologyIdentity,
     /// Components ordered by stable identity.
     components: BTreeMap<ComponentInstanceId, ComponentInstance>,
     /// Reactors ordered by stable identity.
@@ -157,20 +159,23 @@ macro_rules! insert_unique {
 
 impl ApplicationTopologyBuilder {
     /// Creates an empty topology builder.
-    pub(crate) fn new(application_id: impl Into<Box<str>>) -> Result<Self, InvalidStableId> {
-        Ok(Self::empty(ApplicationId::new(application_id)?))
+    pub fn new(application_id: impl Into<Box<str>>) -> Result<Self, TopologyAuthoringError> {
+        Ok(Self::empty(
+            ApplicationId::new(application_id)?,
+            TopologyIdentity::allocate()?,
+        ))
     }
 
     /// Start a set of additions without copying any existing records.
     pub(in crate::compiler) fn additions(&self) -> Self {
-        Self::empty(self.application_id.clone())
+        Self::empty(self.application_id.clone(), self.owner)
     }
 
     /// Allocate tables only when the first record of each kind arrives.
-    fn empty(application_id: ApplicationId) -> Self {
+    fn empty(application_id: ApplicationId, owner: TopologyIdentity) -> Self {
         Self {
             application_id,
-            pending: None,
+            owner,
             components: BTreeMap::new(),
             reactors: BTreeMap::new(),
             actions: BTreeMap::new(),
@@ -226,22 +231,20 @@ impl ApplicationTopologyBuilder {
         self.components.contains_key(id)
     }
 
-    /// Stages one component declaration.
+    /// Stage a component and return its placement handle.
     pub fn add_component(
         &mut self,
         component: ComponentInstance,
-    ) -> Result<(), TopologyBuildError> {
+    ) -> Result<Instance<()>, TopologyBuildError> {
         let id = component.id.clone();
-        insert_unique!(self.components, id, component, "component")
+        insert_unique!(self.components, id.clone(), component, "component")?;
+        Ok(Instance {
+            id,
+            owner: self.owner,
+            ports: (),
+        })
     }
 
-    /// Look up the frozen reactor declaration for a component.
-    pub(in crate::compiler) fn declaration(
-        &self,
-        id: &ComponentInstanceId,
-    ) -> Option<&crate::compiler::ReactorDeclaration> {
-        self.components.get(id)?.declaration.as_deref()
-    }
     /// Freeze the configuration of a component declared by the typed builder.
     pub(in crate::compiler) fn set_reactor_declaration(
         &mut self,
@@ -319,41 +322,17 @@ impl ApplicationTopologyBuilder {
         )
     }
 
-    /// Bind this set of records to the callback that must return it.
-    pub(in crate::compiler) fn declare<T>(
-        &mut self,
-        id: DeclarationId,
-        callback: impl FnOnce(&mut Self) -> Result<T, TopologyAuthoringError>,
-    ) -> Result<T, TopologyAuthoringError> {
-        self.pending = Some(id);
-        let result = callback(self)?;
-        if self.pending != Some(id) {
-            return Err(TopologyAuthoringError::ForeignHandle);
-        }
-        self.pending = None;
-        Ok(result)
-    }
-
     /// Associate a newly declared port with the attempt that issued its handle.
-    pub(in crate::compiler) fn bind_port(
-        &mut self,
-        id: &PortId,
-        declaration: DeclarationId,
-    ) -> Result<(), TopologyAuthoringError> {
-        if self.pending != Some(declaration) {
-            return Err(TopologyAuthoringError::ForeignHandle);
-        }
+    pub(in crate::compiler) fn bind_port(&mut self, id: &PortId, declaration: DeclarationId) {
         self.ports
             .get_mut(id)
             .expect("newly inserted port")
             .declaration = Some(declaration);
-        Ok(())
     }
 
     /// Verify the draft and generation together, even if a retry uses the same path.
     pub(in crate::compiler) fn accepts(&self, id: &PortId, declaration: DeclarationId) -> bool {
-        self.pending.is_none()
-            && self.ports.get(id).and_then(|p| p.declaration) == Some(declaration)
+        self.ports.get(id).and_then(|p| p.declaration) == Some(declaration)
     }
 
     /// Stages one reaction declaration.
@@ -433,17 +412,9 @@ impl ApplicationTopologyBuilder {
         insert_unique!(self.placement_groups, id, group, "placement group")
     }
 
-    /// Freeze raw compiler fixtures that have no draft handles.
-    #[cfg(test)]
-    pub(crate) fn finish(self) -> Result<ApplicationTopology, TopologyBuildError> {
-        self.finish_with_identity(TopologyIdentity::allocate()?)
-    }
-
-    /// Drop draft generations before validation and structural comparison.
-    pub(in crate::compiler) fn finish_with_identity(
-        mut self,
-        owner: TopologyIdentity,
-    ) -> Result<ApplicationTopology, TopologyBuildError> {
+    /// Validate all structural records and freeze this graph for placement.
+    pub fn finish(mut self) -> Result<ApplicationTopology, TopologyBuildError> {
+        let owner = self.owner;
         let ports = std::mem::take(&mut self.ports)
             .into_iter()
             .map(|(id, draft)| (id, draft.port))

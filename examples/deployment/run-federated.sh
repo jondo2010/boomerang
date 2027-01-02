@@ -7,7 +7,7 @@ if (( $# )); then
     echo "Usage: $0" >&2
     exit 2
 fi
-cargo build -p deployment --bins
+cargo build -p deployment --bin federated --bin rti
 
 # Start the members once the RTI reports its assigned loopback port.
 "$bin/rti" --listen 127.0.0.1:0 | {

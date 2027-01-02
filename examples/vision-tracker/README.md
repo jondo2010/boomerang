@@ -7,7 +7,7 @@ Step into view to increase the maximum sampling rate from 2 Hz to 30 Hz.
 Press `d` to add 150 ms of inference delay.
 In Rerun, watch the tracker reduce its sampling rate and discard stale detections.
 
-[Try the scripted scenario](#try-it-without-hardware) or [run with a live camera](#run-with-a-live-camera).
+[Run with a live camera](#run-with-a-live-camera) · [Record inputs](#record-live-inputs) · [Replay footage](#replay-camera-footage-offline) · [Try the hardware-free demo](#interactive-synthetic-camera)
 
 ## Why use Boomerang?
 
@@ -16,7 +16,7 @@ If the detector processes every frame in order, the queue grows.
 The application can still report a person long after they leave.
 
 Boomerang lets one reactor respond independently to new frames, timer ticks and detector replies.
-The [Tracker reactor](src/tracker.rs) uses the same request state to decide when to sample and whether a reply is still useful.
+The [Tracker reactor](src/components/tracker.rs) uses the same request state to decide when to sample and whether a reply is still useful.
 A worker thread runs the YOLOX-Nano detector.
 Meanwhile, the scheduler continues to process camera notifications, keyboard commands and timers.
 The tracker keeps only the newest pending frame and allows one inference request at a time.
@@ -40,44 +40,15 @@ The same tracker runs against real devices and simulated inputs, so tests can re
 
 | Feature | How the tracker uses it |
 | --- | --- |
-| [Composite reactors and typed ports](src/topology.rs) | `VisionTracker` connects controls, tracking and visualization. Live and simulated devices use the same ports. |
-| [Modes and timers](src/tracker.rs) | Each mode activates its own sampling timer. Capture, replies and the watchdog remain active across transitions. |
-| [Physical actions](src/camera.rs) | The camera worker signals frame availability through a typed sender from `#[sender(ready)]`. The keyboard and detector use physical actions too. |
-| [Direct effects](src/inference.rs) | The detector reports `DirectOutcome::Committed` when its queue accepts a request. A separate physical action delivers the result or a model error. |
-| [Logical actions](src/commands.rs) | The script schedules scene changes and delays at precise logical times. The [tests](src/tests.rs) reproduce a late reply without a camera, GPU or viewer. |
-
-## Try it without hardware
-
-Run these commands from the workspace root. Start with the scripted scenario.
-
-```sh
-cargo run -p vision-tracker -- --scripted --fast-forward
-```
-
-The script introduces a person at 100 ms. At 750 ms, it adds 450 ms of latency to new requests.
-Watch the `frame` and `busy` fields in the terminal.
-
-| Logical time | What to look for |
-| ---: | --- |
-| 840 ms | The watchdog triggers Degraded. The detector is still busy with frame 23. |
-| 1150 ms | The script removes the delay for new requests. The output still shows `busy=true frame=23`. |
-| 1250 ms | Frame 38 has a fresh result. The tracker skipped frames 24 through 37. |
-| 1650 ms | The third fresh result restores Tracking. |
-
-The person leaves at 2300 ms. The tracker returns to Idle before the script stops at 3700 ms.
-The script uses logical time, so `--fast-forward` skips the wait between events.
-
-For interactive control, run the synthetic camera.
-
-```sh
-cargo run -p vision-tracker -- --synthetic
-```
-
-Press `p` to toggle the simulated person. Press `d` to toggle the delay. Press `q` to quit.
+| [Composite reactors and typed ports](src/components/vision.rs) | `VisionTracker` connects controls, tracking and visualization. Live and simulated devices use the same ports. |
+| [Modes and timers](src/components/tracker.rs) | Each mode activates its own sampling timer. Capture, replies and the watchdog remain active across transitions. |
+| [Physical actions](src/components/camera.rs) | The camera worker signals frame availability through a typed sender from `#[sender(ready)]`. The keyboard and detector use physical actions too. |
+| [Direct effects](src/components/inference.rs) | The detector reports `DirectOutcome::Committed` when its queue accepts a request. A separate physical action delivers the result or a model error. |
 
 ## Run with a live camera
 
-The tracker uses Rerun SDK 0.47.0. Install the matching viewer once.
+Live tracking, recording and footage replay open Rerun by default. Use `--headless` to skip the viewer.
+For visualization, install the viewer that matches Rerun SDK 0.47.0.
 Check that `rerun --version` works in the same terminal.
 
 ```sh
@@ -101,7 +72,7 @@ Check **System Settings → Privacy & Security → Camera** if access fails.
 The application requests 640×480 at the highest supported frame rate on camera index 0.
 If that fails, it requests the highest available frame rate.
 
-Frames pass to a local viewer through a pipe. The application saves no recordings.
+Frames pass to a local viewer through a pipe. The application saves frames to disk only with `--record`.
 The tracker closes its camera and viewer processes on shutdown.
 
 ```sh
@@ -111,6 +82,78 @@ cargo run --profile examples -p vision-tracker --features live -- --delay-ms 150
 
 The CPU option selects Burn Flex. The delay option starts with the specified latency active.
 A slow backend can keep the tracker in Degraded without additional delay.
+
+### Record live inputs
+
+```sh
+cargo run --profile examples -p vision-tracker --features live -- --record incident.mcap --record-limit 2GiB --compression zstd
+```
+
+One capture supports both replay profiles. The file contains RGB deliveries, commands, detector replies and logical reference outputs.
+The optional file limit includes all indexes and the footer. Zstandard level 3 compresses chunks losslessly.
+The writer requests graceful shutdown before it reaches the limit or the 512 MiB free-space floor.
+The reserve includes queued data and a drain allowance. A failed drain leaves the previous file intact.
+A validated storage stop replaces the need for Quit. The recorder never inserts a keyboard command.
+
+Press `d` to toggle the detector delay. Press `q` to quit. Wait for the recording report before opening the file.
+You can combine `--record` with `--headless`, `--cpu` and `--delay-ms`.
+At 640×480 and 30 delivered frames per second, RGB pixels alone require about 1.54 GiB per minute.
+Queue overflow or a storage failure stops the run with an error. The recorder replaces an existing destination only after successful finalization.
+
+```sh
+cargo boomerang replay inspect incident.mcap --verbose
+cargo boomerang replay inspect incident.mcap --stream vision/frame --json
+cargo boomerang replay inspect incident.mcap --stream vision/command
+```
+
+Inspection displays metadata. To read the pixels and commands, use `Mcap::open(path)?.load::<vision_tracker::LiveConfig>(app.topology())?` with `vision_tracker::declare()?`.
+The file preserves the exact frames and commands delivered to the vision subsystem, including their logical tags.
+The camera can replace a pending frame before delivery. A gap in source frame IDs alone does not indicate recording loss.
+
+### Replay camera footage offline
+
+Use a complete shared-clock recording. Older shared-clock files with only frames and commands support footage playback.
+Record a new session for tracker verification.
+
+```sh
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --cpu
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --headless
+cargo run --profile examples -p vision-tracker --features live -- --replay incident.mcap --freshness-budget-ms 200
+```
+
+The tracker validates the file before it loads Burn. It restores the recorded settings, including the initial delay.
+Burn uses WGPU by default. Select `--cpu` for Flex.
+Playback runs without a camera or keyboard. Add `--headless` to skip Rerun.
+The tracker reports both the recorded and selected backends and freshness budgets.
+
+Playback preserves the original silence before the first input.
+It delivers commands and RGB frames in order at each input, with their original logical tags and microsteps.
+The detector receives the requests that this execution generates. Physical replies can change subsequent requests, mode transitions and stale decisions.
+Only the recorded inputs replay deterministically. Any physical input or output prevents a full-system determinism guarantee.
+Footage playback requires native speed. Use `--record` only with a live camera.
+The tracker stops with an error if storage cannot supply a required delivery in time.
+
+The report counts requests, completed replies, stale replies and mode transitions through the exact Quit tag, before display filtering.
+The scheduler can drain additional work before shutdown. The runner checks every frame delivery, including frames after Quit.
+An outstanding request at Quit has no completed reply. The tracker checks delivery of all recorded inputs separately.
+Capture-to-reply age includes the wait for submission, inference and physical admission up to the reply tag.
+A reply is stale only when its age exceeds the freshness budget.
+The rate divides completed replies by elapsed seconds from execution start through Quit.
+With zero replies, the rate is zero and both age statistics show `n/a`. A zero-length session reports a zero rate.
+
+### Reproduce a tracker incident
+
+```sh
+cargo run -p vision-tracker -- --replay incident.mcap --profile tracker
+```
+
+This profile needs no live feature, camera, keyboard, model or viewer.
+The runtime supplies the recorded replies and verifies the requests and settings that led to them.
+It compares status, watchdog decisions, reply decisions and effective modes at their original logical tags.
+A policy decision can precede a mode change by a microstep. Shutdown can prevent that change.
+The tracker uses the logical tag offset and original capture offset for both age decisions.
+Verification covers only the isolated vision subsystem. The physical camera and detector remain outside this guarantee.
 
 ### Live smoke test
 
@@ -123,40 +166,58 @@ A slow backend can keep the tracker in Degraded without additional delay.
 7. Close the viewer during inference. The tracker continues with visualization disabled.
 8. Press `q` or Ctrl-C in the terminal. Verify that the camera indicator turns off.
 
-The mode plot uses 0 for Idle, 1 for Tracking and 2 for Degraded.
-Other plots show capture-to-result latency, skipped frame count, target visibility and age of the last fresh observation.
+The state timeline shows `Idle`, `Tracking` and `Degraded` alongside person visibility.
+Other plots show capture-to-result latency, skipped frame count and age of the last fresh observation.
 A target indication expires 100 ms after capture.
 Visualization drops updates if the viewer falls behind. Each displayed image retains its own result on the frame timeline.
 
+## Interactive synthetic camera
+
+For interactive control, run the synthetic camera.
+
+```sh
+cargo run -p vision-tracker -- --synthetic
+```
+
+Press `p` to toggle the simulated person. Press `d` to toggle the delay. Press `q` to quit.
+
 ## Reactor composition
 
-Start with the [topology](src/topology.rs) to see the connections for each run.
-The `VisionTracker` composite owns [Controls](src/controls.rs), [Tracker](src/tracker.rs) and [Visualization](src/display.rs).
-Its `Reactor::connections` method wires those children and forwards their public ports.
-The [entry point](src/main.rs) selects a run. The topology selects one reactor per role before it connects the ports.
-Each row shares a Boomerang interface, so all three runs use the same connection list.
+Start with [application.rs](src/application.rs). It uses `ApplicationBuilder::new` to connect five roles once.
+[interfaces.rs](src/interfaces.rs) defines the ports for each role. [messages.rs](src/messages.rs) defines the values they exchange.
+The [VisionTracker composite](src/components/vision.rs) connects [Controls](src/components/controls.rs), [Tracker](src/components/tracker.rs) and [Visualization](src/components/display.rs).
+Each child keeps its internal interface with its implementation.
 
-| Interface | Live | Synthetic | Scripted |
-| --- | --- | --- | --- |
-| [`SourcePorts`](src/commands.rs) | `Keyboard` | `Keyboard` | `Script` |
-| [`CameraPorts`](src/camera.rs) | `Camera` | `SyntheticCamera` | `SyntheticCamera` |
-| [`InferencePorts`](src/inference.rs) | `Detector` | `SyntheticDetector` | `SimulatedInference` |
-| [`SinkPorts`](src/display.rs) | `Viewer` | `Terminal` | `History` |
+[The tracker](src/lib.rs) selects the inputs and display for one deployment.
+All four configurations use the same tracker.
 
-Both cameras emit RGB frames. Only `SyntheticCamera` uses the scene settings.
-Pressing `p` toggles a white rectangle in the [synthetic scene](src/synthetic.rs).
-Both simulated detectors inspect the captured image and report the rectangle as a person.
-The tracker decides whether a person is present solely from the detections in the reply.
+| Role | Live camera | Footage replay | Tracker replay | Synthetic demo |
+| --- | --- | --- | --- | --- |
+| Commands | Keyboard | Recorded commands | Recorded commands | Keyboard |
+| Frames | Camera | Recorded frames | Recorded frames | SyntheticCamera |
+| Inference | Burn | Burn | Recorded replies | Rectangle detection |
+| Display | Viewer or Headless | Viewer or Headless | None | Terminal |
 
-`Detector` and `SyntheticDetector` share the `ThreadedDetector` reactor implementation.
-Both exercise the bounded queue and physical replies. The scripted detector schedules replies in logical time.
+One recording contains the streams required by both [replay profiles](src/application.rs).
+The utility runner validates the recording before device startup.
+The scheduler delivers each selected input at its recorded tag.
+Footage replay sends new requests to Burn. Tracker replay checks each request before it delivers the corresponding recorded reply.
 
-The [camera reactor](src/camera.rs) opens the device during initialization.
+Use [Cargo replay tools](../../cargo-boomerang/README.md#replay-tools) to compare two recordings.
+
+```sh
+cargo boomerang replay compare reference.mcap candidate.mcap
+```
+
+Comparison checks the recorded streams and termination in two compatible files.
+This includes detector replies and tracker decisions when both files contain incident evidence.
+
+The [camera reactor](src/components/camera.rs) opens the device during initialization.
 Its capture thread replaces the latest frame. Only the first pending frame needs a notification.
 Each device reactor owns its [worker](src/worker.rs). The worker handles blocking operations outside the scheduler.
 Dropping the run releases blocked calls before each worker joins.
 
-The `live` feature enables the [device adapters](src/live.rs).
+The `live` feature enables the [device adapters](src/live/mod.rs).
 The [capture adapter](src/live/capture.rs) runs the same executable with `--camera-source`.
 This lets the camera reactor stop capture even if the driver blocks a read.
 The [detector](src/live/detector.rs) maps the model's 80 contiguous COCO indices to [object classes](src/messages.rs).
@@ -169,11 +230,25 @@ A Rust panic aborts the process under both the `examples` and `release` profiles
 
 ## Tests and diagnostics
 
-The live and synthetic runs use monotonic elapsed time. The script uses logical tag offsets.
+The camera samples the scheduler clock when the frame header arrives, before the RGB payload.
+A replacement frame keeps its original capture offset.
+The tracker uses logical tag offsets for freshness decisions in every deployment.
+The native scheduler paces camera footage against the same monotonic origin.
 Use `--help` for standard runner options. Scheduler telemetry excludes camera data and detections.
 Graph export skips execution, camera access and model loading.
 
 ```sh
 cargo test -p vision-tracker
-cargo run -p vision-tracker -- --scripted --reaction-graph
+cargo run -p vision-tracker -- --synthetic --reaction-graph
 ```
+
+For a repeatable storage check, use a new output path. The ignored test uses a simulated detector.
+It repeats one 640×480 image at 30 Hz. It reports file size, elapsed time and peak queue use.
+
+```sh
+TRACKER_CAPTURE=sample.mcap TRACKER_SECONDS=60 TRACKER_LIMIT=536870912 TRACKER_ZSTD=1 \
+  cargo test -p vision-tracker qualify_incident_capture -- --ignored --nocapture
+```
+
+Omit `TRACKER_ZSTD` to measure raw storage. Set `TRACKER_SAMPLE` to a compatible recording to repeat its first frame.
+The default image is uniform gray. Repeated images compress well. Use real camera footage to estimate field storage requirements.

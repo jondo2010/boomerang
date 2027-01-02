@@ -5,9 +5,7 @@ use crate::NativeClock;
 use boomerang_runtime::{
     error::ExecutionError,
     execution::{
-        application::{
-            Application, ApplicationDefinition, DefinedInstance, Enclave, IngressEnclave,
-        },
+        application::{ApplicationDefinition, DefinedInstance, Enclave, IngressEnclave, Steppable},
         driver::{Bindings, DriverStep},
         failure::{DeterministicSignal, WaitRegistration},
         ingress::{IngressBinding, IngressGate},

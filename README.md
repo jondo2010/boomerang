@@ -11,8 +11,9 @@ Boomerang runs deterministic reactive systems in logical time.
 
 Start with the [book](book/src/SUMMARY.md) to build a reactive application.
 See the [architecture](docs/architecture.md) for crate responsibilities and execution contracts.
+Use the [identity and storage design rules](docs/identity-and-storage.md) when contributing to the workspace.
 
-## Run a live example
+## Run a runtime-compiled example
 
 Run these commands from the workspace root.
 
@@ -98,6 +99,53 @@ Run `cargo check` to detect ambiguous bindings, invalid paths, incompatible payl
 
 See [Composite reactors and port connections](book/src/composite-reactors.md) for child reactors, forwarding, delays and banks.
 See the [working applications](tests/authoring/README.md) for build commands and current limits.
+
+## Select implementations before placement
+
+Use `ApplicationBuilder::immediate` when you know each component at construction time.
+Use `ApplicationBuilder::new` to declare a reusable application with statically shaped root interfaces.
+Declare a required interface with `contract`. Supply a repeatable default implementation with `component`.
+Use `deployment().bind` to select an implementation and move its configuration into one execution.
+A named interface can publish a stable identity with `#[interface(contract = "camera", contract_version = 1)]`.
+Implementations must agree on the external ports, their declaration order and their payload schemas.
+
+Call `deployment().compile()` for hosted execution.
+For generated execution, call `deployment().resolve_with_bounds(bounds)` in the build script.
+Use `resolved.instance(&root)?` to get a handle for placement in that graph.
+The [deployment example](examples/deployment/README.md) shares one declaration across both paths.
+
+## Hosted recording and replay
+
+Enable the `boomerang` crate’s `replay` feature for recording and exact logical wakeups. The vision-tracker example enables it automatically.
+Use `record_delivery` for subsystem inputs and `record_publication` for reference outputs.
+Activate the selected streams with `Recording::in_memory().capture(...)`.
+In-memory capture clones accepted values. Each clone must retain an immutable snapshot.
+Use the `mcap` feature for bounded streaming storage.
+
+```rust,ignore
+let capture = Recording::persistent()
+    .configuration(&config)
+    .capture(&frame)
+    .capture(&command)
+    .write_to(boomerang::replay::Mcap::create("session.mcap")?);
+let run = deployment.record(capture).compile()?.run(options)?;
+println!("{}", run.recording_report().unwrap());
+```
+
+You can record logical observations in a physical deployment.
+Deterministic replay preserves values, tags and order at each selected input.
+Any physical input or output prevents a full-system determinism guarantee.
+See the [streaming options](boomerang_replay/README.md#streaming-storage) for overload behavior.
+
+For replay, select whole root trees with `include_only`. Attach the reference with `replay_from`.
+Each incoming connection requires a complete delivery stream. The recorded tag already includes its upstream delay.
+Use `guard_termination` for strict verification of applications that request shutdown.
+Compare the selected streams and termination after execution.
+See the [vision-tracker example](examples/vision-tracker/README.md#reactor-composition) for live capture and native playback.
+
+For logical replay, use logical pacing without a timeout. Physical actions, deadlines and external effects are outside this profile.
+The scalar input provider rejects repeated deliveries at one identical tag and deliveries during shutdown.
+Applications must expose other nondeterministic inputs explicitly.
 
 ## License
 

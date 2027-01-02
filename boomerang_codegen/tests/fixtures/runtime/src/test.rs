@@ -1,6 +1,6 @@
 //! Generated setup, resource, report-rejection, and modal ownership evidence.
 use super::*;
-use boomerang_runtime::execution::application::Application;
+use boomerang_runtime::execution::application::Steppable;
 
 #[cfg(not(any(
     feature = "reset-case",
@@ -28,12 +28,12 @@ mod ordinary {
         PANIC_INIT.store(2, Ordering::SeqCst);
         extern crate std;
         assert!(
-            std::panic::catch_unwind(|| generated::Application::new(profile, NoClock)).is_err()
+            std::panic::catch_unwind(|| generated::GeneratedApplication::new(profile, NoClock)).is_err()
         );
         assert_eq!(STATE_DROPS.load(Ordering::SeqCst), 1);
         PANIC_INIT.store(0, Ordering::SeqCst);
         INITIALIZERS.store(0, Ordering::SeqCst);
-        let mut app = generated::Application::new(profile, NoClock).unwrap();
+        let mut app = generated::GeneratedApplication::new(profile, NoClock).unwrap();
         assert_eq!(INITIALIZERS.load(Ordering::SeqCst), 2);
         for _ in 0..10000 {
             if app.executed_invocations() == 7 {
@@ -78,7 +78,7 @@ mod ordinary {
         INITIALIZERS.store(0, Ordering::SeqCst);
         DROPS.store(0, Ordering::SeqCst);
         FIXTURE_SIGNAL.with(|signal| {
-            let mut failed = generated::Application::with_platform(
+            let mut failed = generated::GeneratedApplication::with_platform(
                 profile,
                 NoClock,
                 signal,
@@ -106,7 +106,7 @@ mod ordinary {
         REJECT_SHUTDOWN.store(true, Ordering::SeqCst);
         INITIALIZERS.store(0, Ordering::SeqCst);
         DROPS.store(0, Ordering::SeqCst);
-        let mut rejected = generated::Application::new(profile, NoClock).unwrap();
+        let mut rejected = generated::GeneratedApplication::new(profile, NoClock).unwrap();
         while rejected.executed_invocations() < 7 {
             rejected.step().unwrap();
         }
@@ -203,7 +203,7 @@ fn current_port_destruction_precedes_the_next_tag_callback() {
             };
             DELIVERIES.store(0, Ordering::SeqCst);
             DROPS.store(0, Ordering::SeqCst);
-            let mut app = generated::Application::with_platform(
+            let mut app = generated::GeneratedApplication::with_platform(
                 profile,
                 NoClock,
                 signal,
@@ -255,7 +255,7 @@ mod reset_test {
             physical_mapping: false,
             allow_execute_late: false,
         };
-        let mut app = generated::Application::new(profile, NoClock).unwrap();
+        let mut app = generated::GeneratedApplication::new(profile, NoClock).unwrap();
         let mut pending = false;
         for _ in 0..10000 {
             if let DriverStep::Pending { .. } = app.step().unwrap() {
@@ -315,7 +315,7 @@ mod hosted {
             physical_mapping: true,
             allow_execute_late: false,
         };
-        let mut checked = generated::Application::new(
+        let mut checked = generated::GeneratedApplication::new(
             profile,
             Sample {
                 calls: 0,

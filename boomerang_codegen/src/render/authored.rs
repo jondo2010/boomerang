@@ -3,7 +3,7 @@ use super::{RunnerConstructor, RunnerTarget};
 use anyhow::{bail, Context, Result};
 use boomerang_builder::{
     authoring::{AuthoredApplication, RootConfig},
-    compiler::{LocalProgram, ResolvedDeployment, TargetTriple},
+    compiler::TargetTriple,
 };
 use std::collections::BTreeMap;
 
@@ -20,15 +20,10 @@ pub fn authored_schedule(
     application: impl Into<AuthoredApplication>,
     target: &str,
 ) -> Result<String> {
-    let AuthoredApplication {
-        topology,
-        catalog,
-        selections,
-        mut bindings,
-    } = application.into();
-    let deployment =
-        ResolvedDeployment::local(&topology, catalog, selections, TargetTriple::new(target)?)?;
-    let program = LocalProgram::compile(deployment, &Default::default())?;
+    let application = application.into();
+    let program =
+        application.compile_local(TargetTriple::new(target)?, &Default::default(), None, None)?;
+    let mut bindings = application.bindings;
     let mut targets = BTreeMap::new();
     for (id, _, _) in program.parts().0.reactor_declarations() {
         let binding = bindings.remove(id).with_context(|| {

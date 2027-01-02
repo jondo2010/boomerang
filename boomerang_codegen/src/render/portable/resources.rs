@@ -47,7 +47,7 @@ pub(super) fn render(
     let (output_sizes, output_aligns) = output_layouts(image, exports);
     let layouts = resource_layouts(commands_usize);
     quote! {
-        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> Application<C, F> {
+        impl<C: runtime::execution::timing::Clock, F: runtime::execution::failure::FailureSignal> GeneratedApplication<C, F> {
             const __BOOMERANG_RESOURCE_LAYOUT: [u64; #WORDS] = {
                 let sizes = [0usize, #(#output_sizes),*];
                 let aligns = [1usize, #(#output_aligns),*];

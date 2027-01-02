@@ -281,17 +281,18 @@ fn signatures() -> Result<(), String> {
     }
     let sink = Journal::default();
     let plan = build::<Rename>(&())?;
-    assert_eq!(plan.methods[0].args(), plan.methods[1].args());
-    for m in &plan.methods[..2] {
+    let methods = plan.methods().collect::<Vec<_>>();
+    assert_eq!(methods[0].args(), methods[1].args());
+    for m in &methods[..2] {
         m.call(&mut Rename, &[("input", &23u32)], &sink)?.1?;
     }
     assert_eq!(sink.0.take(), ["output=23", "output=23"]);
     assert_eq!(
-        plan.methods[2].call(&mut Rename, &[], &sink),
+        methods[2].call(&mut Rename, &[], &sink),
         Ok((OutputOutcome::NotReported, Err("application error")))
     );
     let mut observer = Observe::default();
-    for m in build::<Observe>(&())?.methods {
+    for m in build::<Observe>(&())?.methods() {
         assert_eq!(m.triggers(), ["left", "right"]);
         m.call(&mut observer, &[("left", &None::<u32>)], &sink)?.1?;
         m.call(
@@ -319,7 +320,7 @@ fn commands_and_handlers() -> Result<(), String> {
         plan.ordered().iter().map(|m| m.id()).collect::<Vec<_>>(),
         ["repeat", "reset", "start", "pause", "control"]
     );
-    let m = &plan.methods;
+    let m = plan.methods().collect::<Vec<_>>();
     assert_eq!(
         m[0].call(&mut Controller, &[("again", &Ticket(1))], &sink),
         Ok((OutputOutcome::NotReported, Err("full")))
@@ -357,11 +358,11 @@ fn configured_implementations_share_only_public_ports() -> Result<(), String> {
     use authoring_shared::gain::{Gain, Other};
     let a = build::<Gain>(&2)?;
     let b = build::<Other>(&3)?;
-    assert_eq!(a.fields, b.fields[..2]);
-    assert_eq!(b.fields.len(), 3);
-    assert!(!b.fields[2].public);
+    assert_eq!(a.fields(), &b.fields()[..2]);
+    assert_eq!(b.fields().len(), 3);
+    assert!(!b.fields()[2].public);
     assert_eq!(
-        b.fields[2].kind,
+        b.fields()[2].kind,
         Kind::Timer {
             offset: 0,
             period: 3
@@ -372,12 +373,14 @@ fn configured_implementations_share_only_public_ports() -> Result<(), String> {
     assert_eq!(first.factor(), 2);
     let sink = Journal::default();
     let values: &[(&str, &dyn Any)] = &[("input", &1u32)];
+    let method_a = a.methods().next().unwrap();
+    let method_b = b.methods().next().unwrap();
     assert_eq!(
-        a.methods[0].call(&mut second, values, &sink),
+        method_a.call(&mut second, values, &sink),
         Err("wrong implementation")
     );
-    a.methods[0].call(&mut first, values, &sink)?.1?;
-    b.methods[0].call(&mut second, values, &sink)?.1?;
+    method_a.call(&mut first, values, &sink)?.1?;
+    method_b.call(&mut second, values, &sink)?.1?;
     assert_eq!(sink.0.take(), ["output=2", "output=3"]);
     Ok(())
 }
@@ -405,6 +408,28 @@ struct Lanes {
     fixed: [Output<u32>; 2],
     payload: Input<[u32; 2]>,
 }
+#[derive(Reactor)]
+#[reactor(interface = Lanes)]
+struct WriteLane;
+
+#[reactions]
+impl WriteLane {
+    #[reaction(startup)]
+    fn send(&self, mut fixed: Outputs<u32>) -> ReactionResult {
+        fixed.set(1, 42)
+    }
+}
+
+#[test]
+fn standalone_callback_publishes_to_the_selected_bank_member() -> Result<(), String> {
+    let plan = build::<WriteLane>(&())?;
+    let sink = Journal::default();
+    let method = plan.methods().next().unwrap();
+    method.call(&mut WriteLane, &[], &sink)?.1?;
+    assert_eq!(sink.0.take(), ["fixed[1]=42"]);
+    Ok(())
+}
+
 invalid!(
     Overlap,
     Lanes,
@@ -437,10 +462,15 @@ fn bank_writes_share_one_set_of_lanes() {
         .contains("conflicting writes"));
     assert!(build::<Outside>(&()).unwrap_err().contains("fixed[2]"));
     let plan = build::<Separate>(&()).unwrap();
-    assert_eq!(plan.fields.len(), 3);
-    assert_eq!(plan.fields[1].projection, Some(("fixed".into(), 1, 2)));
-    assert!(plan.fields[2].projection.is_none());
-    assert_eq!(plan.fields[2].payload, core::any::TypeId::of::<[u32; 2]>());
+    assert_eq!(plan.fields().len(), 3);
+    let bank = plan.fields()[1].projection.as_ref().unwrap();
+    assert_eq!(bank.base.as_ref(), "fixed");
+    assert_eq!((bank.member.index(), bank.member.total()), (1, 2));
+    assert!(plan.fields()[2].projection.is_none());
+    assert_eq!(
+        plan.fields()[2].payload,
+        core::any::TypeId::of::<[u32; 2]>()
+    );
 }
 
 #[test]
@@ -460,7 +490,10 @@ fn handwritten_callback_cannot_clear_an_ignored_failure() {
     }
     let plan = build::<Manual>(&()).unwrap();
     assert_eq!(
-        plan.methods[2].call(&mut Manual, &[], &Journal::default()),
+        plan.methods()
+            .nth(2)
+            .unwrap()
+            .call(&mut Manual, &[], &Journal::default()),
         Ok((
             OutputOutcome::Direct(DirectOutcome::Committed),
             Err("command capacity exceeded")

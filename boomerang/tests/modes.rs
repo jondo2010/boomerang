@@ -115,7 +115,7 @@ mod dependencies {
     #[test]
     fn modal_cycle_breaker_allows_child_reactors_in_mutually_exclusive_modes() -> anyhow::Result<()>
     {
-        let mut app = TopologyBuilder::new("child_breaker")?;
+        let mut app = ApplicationBuilder::immediate("child_breaker")?;
         app.component::<Parent>("main", ())?;
         for (a, b) in [("main/left", "main/right"), ("main/right", "main/left")] {
             let from = app.ports(a)?.output::<()>("output")?;
@@ -235,7 +235,7 @@ mod reset {
     }
     #[test]
     fn empty_reset_transition_keeps_automatic_shutdown_at_first_microstep() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("empty_reset")?;
+        let mut app = ApplicationBuilder::immediate("empty_reset")?;
         app.component::<Empty>("main", ())?;
         let run = Runner::logical().run(app.finish()?)?;
         assert!(run.state::<Empty>("main").unwrap().0);
@@ -261,6 +261,74 @@ mod lifecycle {
                 (1, 1, entries),
                 "timeout={timeout}"
             );
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "persistence")]
+mod observed {
+    use super::modal_basic::State;
+    use boomerang::{prelude::*, Recording};
+    use core::time::Duration;
+
+    #[derive(Default, Resources)]
+    struct Local {
+        modes: Modes<State>,
+        select: Logical<()>,
+    }
+
+    #[derive(Default, Interface)]
+    #[interface(contract = "test.deferred", contract_version = 1)]
+    struct Ports {}
+
+    #[derive(Reactor)]
+    #[reactor(interface = Ports, resources = Local, config = bool)]
+    struct Deferred(bool);
+
+    #[reactions]
+    impl Deferred {
+        #[init]
+        fn new(stop_early: bool) -> Self {
+            Self(stop_early)
+        }
+
+        #[reaction(startup)]
+        fn decide(&self, mut select: Schedule<()>, stop: Stop) -> ReactionResult {
+            select.now(())?;
+            if self.0 {
+                stop.request()?;
+            }
+            Ok(())
+        }
+
+        #[reaction(select)]
+        fn apply(&self, #[reset(State::B)] next: Transition) -> ReactionResult {
+            next.request()
+        }
+    }
+
+    #[test]
+    fn shutdown_can_prevent_a_deferred_mode_change() -> anyhow::Result<()> {
+        for stop_early in [false, true] {
+            let mut builder = ApplicationBuilder::new("deferred")?;
+            builder.component::<Deferred>("main", stop_early)?;
+            let mode = builder.record_mode("main", "modes")?;
+            let app = builder.finish()?;
+            let history = app
+                .deployment()
+                .record(Recording::persistent().capture(&mode).finish())
+                .compile()?
+                .run_logical(None)?
+                .into_recording()?;
+            let changes = history.events(&mode)?;
+            if stop_early {
+                assert!(changes.is_empty());
+            } else {
+                assert_eq!(changes.len(), 1);
+                assert_eq!(changes[0].tag, Tag::new(Duration::ZERO, 1));
+                assert_eq!(changes[0].value, "mode_b");
+            }
         }
         Ok(())
     }

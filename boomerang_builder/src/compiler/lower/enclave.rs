@@ -85,17 +85,7 @@ impl<'a> CanonicalEnclaveSelection<'a> {
             .filter(|(_, action)| reactor_ids.contains(action.reactor()))
             .collect::<Vec<_>>();
         sort_by_encoded_identity(&mut actions);
-        let modes = reactors
-            .iter()
-            .flat_map(|(reactor_id, _)| {
-                let mut values = topology
-                    .modes()
-                    .filter(move |(_, mode)| mode.reactor() == *reactor_id)
-                    .collect::<Vec<_>>();
-                sort_by_encoded_identity(&mut values);
-                values
-            })
-            .collect::<Vec<_>>();
+        let modes = ordered_modes(topology, &reactors);
         let mut local_ports = topology
             .ports()
             .filter(|(_, port)| reactor_ids.contains(port.reactor()))
@@ -1033,6 +1023,7 @@ fn assemble_enclave_image(
     let owned = OwnedEnclaveImage {
         declarations: Default::default(),
         method_positions: callbacks.0,
+        layouts: Vec::new(),
         callback_arguments: callbacks.1,
         id: enclave_id.clone(),
         reactors: reactors.seal(),
@@ -1078,6 +1069,7 @@ pub(super) fn lower_enclave(
     enclave_id: &compiler::StableEnclaveId,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
+    captured: Option<&mut super::LocalObservations>,
 ) -> Result<OwnedEnclaveImage, CompileError> {
     let topology = deployment.topology();
     let selection = CanonicalEnclaveSelection::select(topology, enclave_id, analysis);
@@ -1134,6 +1126,7 @@ pub(super) fn lower_enclave(
         &relationship_inputs,
     )?;
     let route_images = lower_routes(topology, enclave_id, &port_indices)?;
+
     let storage_bounds = storage_bounds(
         deployment,
         enclave_id,
@@ -1161,6 +1154,11 @@ pub(super) fn lower_enclave(
                 (decl.clone(), descriptor_slots[id].descriptor.bounds()),
             );
         }
+    }
+    image.resolve_layouts()?;
+    if let Some(mapping) = captured {
+        mapping.ports = port_indices;
+        mapping.bind_modes(&image, selection.modes.iter().map(|(id, _)| *id))?;
     }
     Ok(image)
 }
@@ -1440,4 +1438,22 @@ fn lower_bindings(
         indices,
         images,
     })
+}
+
+/// Use the lowering order when resolving optional mode observers.
+pub(super) fn ordered_modes<'a>(
+    topology: &'a compiler::ApplicationTopology,
+    reactors: &[(&'a compiler::ReactorId, &'a compiler::Reactor)],
+) -> Vec<(&'a compiler::ModeId, &'a compiler::Mode)> {
+    reactors
+        .iter()
+        .flat_map(|(reactor_id, _)| {
+            let mut values = topology
+                .modes()
+                .filter(move |(_, mode)| mode.reactor() == *reactor_id)
+                .collect::<Vec<_>>();
+            sort_by_encoded_identity(&mut values);
+            values
+        })
+        .collect::<Vec<_>>()
 }

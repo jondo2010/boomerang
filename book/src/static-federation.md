@@ -1,13 +1,13 @@
 # Move a receiver to another process
 
-In [your first application](quickstart.md), one scheduler ran both reactors.
+In the [runtime-compiled example](application-lifecycle.md#compare-three-runs), one scheduler ran both reactors.
 Now give each reactor a scheduler. Then move the receiver to a second process.
 Keep the reactor declarations and the connection unchanged.
 
 ## Run two schedulers on one host
 
 ```sh
-cargo run -q -p deployment --bin local
+cargo run -q -p deployment --bin generated
 ```
 
 The five deliveries still span one second. The program now prints a report for each **Enclave**.
@@ -30,12 +30,12 @@ The workers exchange values in memory.
 ## Change the placement
 
 Open `examples/deployment/build.rs`.
-The build script calls the same `topology::assemble` function as the live example.
-It supplies explicit storage bounds to `TopologyBuilder::with_bounds`.
-After it finishes the graph, it uses the component handles to select each destination.
+The build script calls the same `components::assemble` function as the runtime-compiled example.
+It supplies explicit storage bounds to `resolve_with_bounds`.
+`resolved.instance` gives the build script a placement handle for each component.
 
 ```rust,ignore
-{{#include ../../examples/deployment/build.rs:30:48}}
+{{#include ../../examples/deployment/build.rs:23:48}}
 ```
 
 Read the two calls to `place` side by side.
@@ -51,7 +51,7 @@ The next lines compile both configurations from one application.
 
 The name `deployment` tells generated code where to find the component types.
 The build script writes Rust files to Cargo's `OUT_DIR`.
-The local binary includes `local.rs`. The member binary includes the producer and consumer definitions.
+The `generated` binary includes `local.rs`. The member binary includes the producer and consumer definitions.
 A separate executable includes the coordination tables for the central runtime infrastructure (RTI).
 
 ## Inspect the generated members
@@ -100,5 +100,5 @@ The participants agree on an exclusive stop tag.
 Each member checks that the RTI acknowledged shutdown.
 Look for two graceful reports and `RTI stopped`.
 
-Compare the five delivery lines with the live run.
+Compare the five delivery lines with the runtime-compiled example.
 The logical tags match even if network traffic changes the elapsed time.

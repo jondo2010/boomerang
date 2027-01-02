@@ -3,7 +3,7 @@ use rx::reactions;
 mod deadlines;
 #[test]
 fn native_miss_selects_only_handler() -> anyhow::Result<()> {
-    let mut app = rx::TopologyBuilder::new("deadline")?;
+    let mut app = rx::ApplicationBuilder::immediate("deadline")?;
     app.component::<deadlines::Timed>("main", ())?;
     let run = app.finish()?.run()?;
     let state = run.state::<deadlines::Timed>("main").unwrap();
@@ -41,7 +41,7 @@ impl Output {
 fn reject_fast_forward_and_retain_effect_failure() -> anyhow::Result<()> {
     for logical in [true, false] {
         let calls = Calls::default();
-        let mut app = rx::TopologyBuilder::new("output")?;
+        let mut app = rx::ApplicationBuilder::immediate("output")?;
         app.component::<Output>("device", calls.clone())?;
         let graph = app.finish()?;
         let result = if logical {

@@ -122,7 +122,7 @@ impl Reactor for Main {
 impl Main {}
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("hello")?;
+    let mut app = ApplicationBuilder::immediate("hello")?;
     app.component::<Main>("main", ())?;
     Runner::from_cli()
         .with_timeout(Duration::from_secs(10))

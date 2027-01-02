@@ -77,4 +77,4 @@ Divide the candidate mean by the base mean. Apply the limit before rounding.
 Exit code 0 means all twelve ratios pass. Code 1 identifies measured regressions.
 Code 2 indicates invalid input. The geometric mean and the prototype comparison are informational.
 Preserve both raw result trees, the command status and the report outside Git.
-Record live hosted costs separately.
+Record runtime-compiled costs separately.

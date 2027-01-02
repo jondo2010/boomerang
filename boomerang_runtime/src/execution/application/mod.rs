@@ -1,12 +1,12 @@
 //! Share application ownership across live and generated bindings.
 //!
-//! A live application borrows a compiled schedule and host storage.
+//! A running application borrows a compiled schedule and host storage.
 //! A generated application uses static tables. [`ApplicationDefinition`](crate::execution::application::ApplicationDefinition) selects the default types for generated deployments.
 //! The generated runner supplies fixed storage for a closed application.
 //!
 //! [`ApplicationResources`](crate::execution::application::ApplicationResources) validates the machine and gate before the factory receives an [`InitializationContext`](crate::execution::application::InitializationContext).
 //! [`ApplicationInstance`](crate::execution::application::ApplicationInstance) retains the resulting bindings and execution policy across turns.
-//! Platform runners use [`Application`](crate::execution::application::Application) to advance one turn at a time. They handle waits between turns.
+//! Platform runners use [`Steppable`](crate::execution::application::Steppable) to advance one turn at a time. They handle waits between turns.
 //! Deployment coordinators use [`Enclave`](crate::execution::application::Enclave) for tag retirement and shared stop decisions.
 
 use super::{driver::DriverStep, failure::FailureSignal, timing::Clock};
@@ -33,9 +33,9 @@ pub use instance::{
 /// The instance supplies its resources to the selected
 /// [execution policy](super::driver::ExecutionPolicy) on each turn.
 ///
-/// `boomerang_codegen` implements this trait on the generated, named `Application<C, F>` wrapper.
+/// `boomerang_codegen` implements this trait on the generated, named `GeneratedApplication<C, F>` wrapper.
 /// [`ApplicationInstance`] also implements it for direct runtime consumers and platform runners.
-pub trait Application {
+pub trait Steppable {
     /// Clock that supplies this execution's physical timing evidence.
     type Clock: Clock;
     /// Signal that retains the first failure and platform notifications.

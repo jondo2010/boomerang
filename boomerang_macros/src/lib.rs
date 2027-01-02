@@ -17,7 +17,7 @@ mod authoring;
 /// A parent can connect to the visible fields of this interface.
 /// Use an array such as `[Input<u32>; 4]` for a fixed port bank.
 /// Derive or implement `Default` to supply the initial port layout.
-#[proc_macro_derive(Interface)]
+#[proc_macro_derive(Interface, attributes(interface))]
 pub fn derive_interface(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
     authoring::resources(syn::parse_macro_input!(input), true)
         .unwrap_or_else(syn::Error::into_compile_error)
@@ -123,6 +123,9 @@ pub fn derive_reactor(input: proc_macro::TokenStream) -> proc_macro::TokenStream
 /// Use `#[init]` for a constructor that takes the configuration and returns `Self`.
 /// Use `#[init(fallible)]` for `Result<Self, Error>`.
 /// Additional parameters use `#[sender(action)]` for physical action senders.
+/// Hosted native initializers can request `#[clock] clock: ExecutionClock`.
+/// Its elapsed time starts at the scheduler's logical zero.
+/// Generated deployments reject clock initializers during metadata collection.
 /// With unit configuration, the state can use `Default` without a constructor.
 /// For a manual `Initialize` implementation, put `#[init(manual)]` below `#[reactions]` on the impl.
 /// Use `#[reactions(Declaration)]` for a separate state implementation.
@@ -183,4 +186,16 @@ pub fn builder_only(
         Ok(api) => quote::quote!(#api::__builder_items!{#item}).into(),
         Err(error) => error.into_compile_error().into(),
     }
+}
+
+mod payload;
+
+/// Assign a namespaced payload key. Use concrete wrappers for generic specializations.
+/// The default key uses the Cargo package, relative module path, type name, and version.
+/// Use `#[payload(key = "app/event/v1", persistent)]` to set a key and enable persistence.
+#[proc_macro_derive(PortPayload, attributes(payload))]
+pub fn derive_payload(input: proc_macro::TokenStream) -> proc_macro::TokenStream {
+    payload::derive(syn::parse_macro_input!(input))
+        .unwrap_or_else(syn::Error::into_compile_error)
+        .into()
 }

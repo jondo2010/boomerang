@@ -1062,11 +1062,26 @@ fn accepted_typed_values_publish_on_failure_and_discard_on_abort() {
         pool: PayloadPool<u8, InlineTable<PayloadSlot, Slot<u8>, 2>>,
         callbacks: usize,
         published: std::vec::Vec<u8>,
+        captured: std::vec::Vec<u8>,
         discarded: std::vec::Vec<u8>,
         released: std::vec::Vec<u8>,
     }
 
     impl super::Bindings<()> for Retained {
+        const CAPTURE: bool = true;
+        fn accepted<S: SchedulerStorage, E: EffectPolicy<Permits = ()>>(
+            &mut self,
+            event: Accepted,
+            machine: &Machine<'_, S, E>,
+        ) -> Result<(), ExecutionError> {
+            if let Accepted::Port(port, tag) = event {
+                assert_eq!(tag, Tag::new(Duration::from_millis(50), 0));
+                self.captured
+                    .push(*self.pool.get(machine.port_value(port).unwrap())?);
+            }
+            Ok(())
+        }
+
         fn invoke<S: SchedulerStorage, E: EffectPolicy<Permits = ()>>(
             &mut self,
             _: ReactionIndex,
@@ -1242,6 +1257,7 @@ fn accepted_typed_values_publish_on_failure_and_discard_on_abort() {
             .unwrap(),
             callbacks: 0,
             published: Default::default(),
+            captured: Default::default(),
             discarded: Default::default(),
             released: Default::default(),
         };
@@ -1305,6 +1321,7 @@ fn accepted_typed_values_publish_on_failure_and_discard_on_abort() {
         assert_eq!(bindings.discarded, discarded);
         assert_eq!(bindings.published, published);
         assert_eq!(bindings.released, published);
+        assert_eq!(bindings.captured, if single_port { published } else { &[] });
         assert_eq!(bindings.callbacks, 1);
         assert_eq!(bindings.result.payload_count(), 0);
         assert!(bindings.pool.has_capacity(2));

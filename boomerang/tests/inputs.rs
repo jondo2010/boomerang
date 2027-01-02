@@ -29,7 +29,7 @@ mod initialization {
     }
     #[test]
     fn missing_initial_value_cancels_before_startup() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("cancel")?;
+        let mut app = ApplicationBuilder::immediate("cancel")?;
         let stop = app.stop_handle();
         app.component::<InputState>(
             "main",
@@ -86,7 +86,7 @@ mod initialization {
     {
         type Device = Generic<u32, u64, 2>;
         let (tx, rx) = mpsc::sync_channel(1);
-        let mut app = TopologyBuilder::new("generic")?;
+        let mut app = ApplicationBuilder::immediate("generic")?;
         app.component::<Device>("main", tx)?;
         let mut graph = app.finish()?;
         let (_, wrong) = mpsc::sync_channel::<[u32; 3]>(1);
@@ -94,6 +94,47 @@ mod initialization {
         graph.initial_input("main", "sample", rx)?;
         let run = Runner::default().run(graph)?;
         assert_eq!(run.state::<Device>("main").unwrap().received, Some([0, 0]));
+        Ok(())
+    }
+
+    #[derive(Reactor)]
+    #[reactor(config = mpsc::Sender<ExecutionClock>)]
+    struct ClockProbe;
+
+    #[reactions]
+    impl ClockProbe {
+        #[init]
+        fn new(tx: mpsc::Sender<ExecutionClock>, #[clock] clock: ExecutionClock) -> Self {
+            tx.send(clock).unwrap();
+            Self
+        }
+    }
+
+    #[test]
+    fn only_native_initializers_share_execution_time() -> anyhow::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        let mut target = ApplicationBuilder::with_bounds("clocks", Default::default())?;
+        let error = target
+            .component::<ClockProbe>("probe", tx.clone())
+            .expect_err("hosted clock");
+        assert!(error.to_string().contains("#[clock]"), "{error}");
+        assert!(error.to_string().contains("probe"), "{error}");
+        let graph = || -> anyhow::Result<_> {
+            let mut app = ApplicationBuilder::immediate("clocks")?;
+            app.component::<ClockProbe>("left", tx.clone())?;
+            app.component::<ClockProbe>("right", tx.clone())?;
+            app.finish()
+        };
+        let error = graph()?.run_logical(None).err().expect("native clock");
+        assert!(error.to_string().contains("#[clock]"));
+        assert!(rx.try_recv().is_err());
+
+        graph()?.run()?;
+        let first = rx.try_recv()?;
+        let second = rx.try_recv()?;
+        let before = first.elapsed();
+        let sample = second.elapsed();
+        assert!((before..=first.elapsed()).contains(&sample));
         Ok(())
     }
 
@@ -135,7 +176,7 @@ mod initialization {
 
     #[test]
     fn initialized_worker_can_stop_only_its_execution() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("controlled")?;
+        let mut app = ApplicationBuilder::immediate("controlled")?;
         let stop = app.stop_handle();
         let instance = app.component::<Controlled>("main", stop)?;
         let graph = app.finish()?;
@@ -218,7 +259,7 @@ mod callbacks {
     #[test]
     fn one_reactor_accepts_replies_between_its_timer_ticks() -> anyhow::Result<()> {
         let (requests, worker) = mpsc::channel();
-        let mut app = TopologyBuilder::new("async_callback")?;
+        let mut app = ApplicationBuilder::immediate("async_callback")?;
         app.component::<Combined>("main", requests)?;
         let mut graph = app.finish()?;
         let reply = graph.physical_input("main", "reply")?;
@@ -316,7 +357,7 @@ mod owned_inputs {
 
     #[test]
     fn each_initializer_targets_its_own_instance() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("devices")?;
+        let mut app = ApplicationBuilder::immediate("devices")?;
         app.component::<Pair>("pair", ())?;
         let run = app.finish()?.run()?;
         assert_eq!(run.state::<Device>("pair/sensors[0]").unwrap().0, Some(1));
@@ -326,7 +367,7 @@ mod owned_inputs {
 
     #[test]
     fn metadata_validates_sender_payloads_before_installing_children() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::with_bounds("devices", Default::default())?;
+        let mut app = ApplicationBuilder::with_bounds("devices", Default::default())?;
         let error = app
             .component::<Mismatch>("pair", ())
             .expect_err("wrong payload");
@@ -356,7 +397,7 @@ mod owned_inputs {
 
     #[test]
     fn invalid_sender_leaves_no_input_on_the_graph() -> anyhow::Result<()> {
-        let mut app = TopologyBuilder::new("devices")?;
+        let mut app = ApplicationBuilder::immediate("devices")?;
         assert!(app.component::<Mismatch>("invalid", ()).is_err());
         app.component::<Device>("left", 7)?;
         assert_eq!(

@@ -10,7 +10,7 @@ use super::{
 use crate::{
     error::ExecutionError,
     execution::{
-        application::{Application, IngressEnclave},
+        application::{IngressEnclave, Steppable},
         driver::DriverStep,
         failure::{FailureSignal, WaitRegistration, WakeToken},
     },
@@ -233,7 +233,7 @@ impl<A: IngressEnclave, H: CoordinationAccess> Participant<A, H> {
     }
 }
 
-impl<A: IngressEnclave, H: CoordinationAccess> Application for Participant<A, H> {
+impl<A: IngressEnclave, H: CoordinationAccess> Steppable for Participant<A, H> {
     type Clock = A::Clock;
     type Signal = A::Signal;
 

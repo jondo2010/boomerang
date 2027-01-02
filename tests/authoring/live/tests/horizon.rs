@@ -1,4 +1,6 @@
-use rx::{reactions, Logical, ReactionResult, Reactor, Resources, Schedule, Stop, TopologyBuilder};
+use rx::{
+    reactions, ApplicationBuilder, Logical, ReactionResult, Reactor, Resources, Schedule, Stop,
+};
 use std::time::Duration;
 
 #[derive(Default, Resources)]
@@ -44,7 +46,7 @@ impl Horizon {
 #[test]
 fn timeout_excludes_later_microsteps_and_yields_to_earlier_stop() -> anyhow::Result<()> {
     for (explicit, expected) in [(false, vec![1]), (true, vec![])] {
-        let mut app = TopologyBuilder::new("horizon")?;
+        let mut app = ApplicationBuilder::immediate("horizon")?;
         app.component::<Horizon>("main", explicit)?;
         let run = app.finish()?.run_logical(Some(Duration::from_nanos(10)))?;
         assert_eq!(run.state::<Horizon>("main").unwrap().values, expected);

@@ -12,8 +12,7 @@ fn compiled() -> (
     Vec<compiler::local::OwnedLocalSchedule>,
 ) {
     use compiler::*;
-    let mut draft = TopologyDraft::new("route-readers").unwrap();
-    let topology = draft.records();
+    let mut topology = ApplicationTopologyBuilder::new("route-readers").unwrap();
     let mut bindings = vec![];
     let mut placements = vec![];
     for name in ["source", "sink"] {
@@ -181,7 +180,7 @@ fn compiled() -> (
     )
     .unwrap();
     ResolvedDeployment::new(
-        draft.finish().unwrap(),
+        topology.finish().unwrap(),
         [(ImplementationId::new("node").unwrap(), descriptor)]
             .into_iter()
             .collect(),

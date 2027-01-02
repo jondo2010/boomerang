@@ -1,7 +1,7 @@
 //! Bind reactor declarations to live state and hosted execution.
 //! Reject unsupported capabilities before any initializer runs.
 //!
-//! A live application binds the compiled schedule to local Rust factories.
+//! A runtime-compiled application binds the compiled schedule to local Rust factories.
 //! The host supplies input endpoints, storage and a runner that waits between scheduler turns.
 //! Each run consumes its own configuration. A schedule can serve several compatible configurations.
 
@@ -21,6 +21,9 @@ pub use application::{
 pub(crate) use execution::Inputs;
 mod execution;
 pub use execution::{run, Run};
+
+#[cfg(feature = "replay")]
+pub(crate) use boomerang_replay::PlaybackMode as Playback;
 
 /// Rejects unsupported initializer capabilities before state construction.
 fn check_requirements<I: Initialize>(
@@ -58,6 +61,26 @@ impl<I: ReactorImplementation> InstanceState for I {
 }
 /// Owns a reactor instance that can move to a worker.
 type Callback = Box<dyn InstanceState + Send>;
+/// A symbol supplied by one Rust implementation.
+enum ExportedBinding {
+    /// State, action or port binding.
+    Resource(BindingKind),
+    /// Only callbacks need dispatch metadata.
+    Reaction(Box<ExportedMethod>),
+}
+
+/// Retain only the signature checks and dispatch data needed by the host.
+struct ExportedMethod {
+    /// Authored name for compatibility checks.
+    id: &'static str,
+    /// Dispatch position in the implementation.
+    index: MethodIndex,
+    /// Whether the callback declares external effects.
+    effect: bool,
+    /// Access modes in signature order.
+    roles: Box<[Role]>,
+}
+
 /// Executable factory and its independently collected exports.
 pub type Export = TypedExport<HostedValue>;
 
@@ -68,15 +91,15 @@ pub struct TypedExport<V: PayloadSet> {
     /// Checks the concrete implementation against child selections.
     implementation: TypeId,
     /// Child declarations from the configured plan.
-    children: Vec<plan::Instance>,
+    children: tinymap::TinyMap<plan::ChildKey, plan::Instance>,
     /// Declaration and storage bounds for preflight comparisons.
-    identity: (ReactorDeclaration, DescriptorBounds),
-    /// Maps each exported symbol to its binding category.
-    symbols: BTreeMap<String, BindingKind>,
-    /// Resolves reaction and handler symbols to callable methods.
-    methods: BTreeMap<String, plan::Method>,
+    identity: (std::sync::Arc<ReactorDeclaration>, DescriptorBounds),
+    /// Resolve each symbol once when linking the export to the image.
+    symbols: BTreeMap<String, ExportedBinding>,
+    /// Whether this initializer requires native pacing.
+    requires_clock: bool,
     /// Owns the configuration until the factory runs after preflight.
-    initialize: Box<dyn FnOnce() -> Result<Callback>>,
+    initialize: Box<dyn FnOnce(Option<ExecutionClock>) -> Result<Callback>>,
 }
 impl<V: PayloadSet> TypedExport<V> {
     /// Resolve the actual target implementation. Defer construction until after preflight.
@@ -105,31 +128,50 @@ impl<V: PayloadSet> TypedExport<V> {
         <I::Declaration as super::Reactor>::Config: 'static,
     {
         let plan = build::<I>(&config).map_err(anyhow::Error::msg)?;
-        Self::from_plan::<I>(contract, implementation, config, bounds, factory, plan)
-            .map(|(_, export)| export)
+        Self::from_plan::<I>(
+            (contract, 1),
+            implementation,
+            config,
+            bounds,
+            move |config, _| factory(config),
+            false,
+            plan,
+        )
+        .map(|(_, export, _)| export)
     }
 
     /// Derives the compiler component and deferred factory from one plan.
     fn from_plan<I: ReactorImplementation + Send>(
-        contract: &str,
+        (contract, version): (&str, u64),
         implementation: &str,
         config: <I::Declaration as super::Reactor>::Config,
         bounds: DescriptorBounds,
-        factory: impl FnOnce(<I::Declaration as super::Reactor>::Config) -> Result<I, Error> + 'static,
+        factory: impl FnOnce(
+                <I::Declaration as super::Reactor>::Config,
+                Option<ExecutionClock>,
+            ) -> Result<I, Error>
+            + 'static,
+        requires_clock: bool,
         plan: plan::Plan,
-    ) -> Result<(ConfiguredComponent, Self)>
+    ) -> Result<(
+        ConfiguredComponent,
+        Self,
+        tinymap::TinyMap<plan::ChildKey, crate::builder::authoring::ChildHandle>,
+    )>
     where
         <I::Declaration as super::Reactor>::Config: 'static,
     {
-        let component = crate::builder::authoring::project(
+        let projection = crate::builder::authoring::project(
             &plan,
             contract,
             implementation,
             V::schema_for::<I::Declaration>,
         )
-        .map_err(anyhow::Error::msg)?
-        .resolve_with_senders(bounds, I::SENDERS)?;
-        let identity = (component.declaration().clone(), bounds);
+        .map_err(anyhow::Error::msg)?;
+        let component = projection
+            .reactor
+            .resolve_version(version, bounds, I::SENDERS)?;
+        let identity = (component.shared_declaration(), bounds);
         if let crate::builder::DescriptorBound::Known(bytes) = bounds.state_bytes {
             ensure!(
                 core::mem::size_of::<I>() as u64 <= bytes,
@@ -138,8 +180,11 @@ impl<V: PayloadSet> TypedExport<V> {
         }
         let root = StablePath::from_name(implementation)?;
         let state = BindingKind::StateInitializer;
-        let mut symbols = BTreeMap::from([(direct_binding_symbol(state, &root), state)]);
-        for f in plan.fields {
+        let mut symbols = BTreeMap::from([(
+            direct_binding_symbol(state, &root),
+            ExportedBinding::Resource(state),
+        )]);
+        for f in plan.fields() {
             if f.child.is_some() || matches!(f.kind, Kind::Modes(_) | Kind::Deadline(_)) {
                 continue;
             }
@@ -153,22 +198,29 @@ impl<V: PayloadSet> TypedExport<V> {
             };
             symbols.insert(
                 direct_binding_symbol(kind, &component.declaration().field_path(&root, &f.path)?),
-                kind,
+                ExportedBinding::Resource(kind),
             );
         }
-        let mut methods = BTreeMap::new();
         for m in plan
-            .methods
-            .iter()
+            .methods()
             .flat_map(|m| core::iter::once(m).chain(m.handler()))
-            .cloned()
         {
             let symbol = direct_binding_symbol(BindingKind::Reaction, &root.append_name(m.id())?);
-            symbols.insert(symbol.clone(), BindingKind::Reaction);
-            methods.insert(symbol, m);
+            ensure!(m.owner() == TypeId::of::<I>(), "wrong implementation");
+            symbols.insert(
+                symbol,
+                ExportedBinding::Reaction(Box::new(ExportedMethod {
+                    id: m.id(),
+                    index: m.index(),
+                    effect: m.effect(),
+                    roles: m.args().iter().map(|(_, role)| *role).collect(),
+                })),
+            );
         }
-        let initialize = Box::new(move || -> Result<Callback> {
-            Ok(Box::new(factory(config).map_err(anyhow::Error::msg)?))
+        let initialize = Box::new(move |clock| -> Result<Callback> {
+            Ok(Box::new(
+                factory(config, clock).map_err(anyhow::Error::msg)?,
+            ))
         });
         Ok((
             component,
@@ -176,11 +228,12 @@ impl<V: PayloadSet> TypedExport<V> {
                 payloads: PhantomData,
                 identity,
                 implementation: TypeId::of::<I>(),
-                children: plan.children,
+                children: plan.into_children(),
                 symbols,
-                methods,
+                requires_clock,
                 initialize,
             },
+            projection.children,
         ))
     }
 }

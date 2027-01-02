@@ -44,8 +44,8 @@ impl SlowingClock {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("slowing_clock")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("slowing_clock")?;
     app.component::<SlowingClock>("main", ())?;
     app.finish()
 }

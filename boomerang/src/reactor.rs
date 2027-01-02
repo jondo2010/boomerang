@@ -108,7 +108,7 @@ pub mod initialization {
     }
 }
 
-/// Typed constructor shared by generated and live adapters.
+/// Typed constructor shared by generated and runtime-compiled adapters.
 #[doc(hidden)]
 pub trait InitializeWithSenders: ReactorImplementation {
     /// Producer handles in initializer argument order.
@@ -131,6 +131,9 @@ pub trait Describe: Sized + 'static {
     /// Local physical action paths and payload identities in parameter order.
     #[doc(hidden)]
     const SENDERS: &'static [(&'static str, TypeId)] = &[];
+    /// The initializer needs a native execution clock supplied by the hosted runner.
+    #[doc(hidden)]
+    const REQUIRES_CLOCK: bool = false;
     /// Source module and facade path for target construction when the implementation supplies an initializer.
     #[doc(hidden)]
     fn initializer_source() -> Option<(&'static str, &'static str)> {
@@ -140,7 +143,7 @@ pub trait Describe: Sized + 'static {
     fn implementation_name() -> &'static str {
         core::any::type_name::<Self>()
     }
-    /// Return the live factory registration when the implementation supports hosted execution.
+    /// Return the factory registration when the implementation supports hosted execution.
     #[doc(hidden)]
     #[cfg(feature = "hosted")]
     fn registration() -> Option<crate::Registration>
@@ -292,6 +295,11 @@ pub trait Sink {
     ) -> ReactionResult {
         self.command(Role::Schedule, target.path, delay, value.option())
     }
+    /// Request a payload-free logical wakeup at an exact tag.
+    #[cfg(feature = "replay")]
+    fn wake_at(&self, _: Destination<'_>, _: Tag) -> ReactionResult {
+        Err("unsupported exact wakeup")
+    }
     /// Submit a control or scheduling command. The default adapter rejects unsupported commands.
     fn command(&self, _: Role, _: &str, _: u64, _: &mut dyn Any) -> ReactionResult {
         Err("unsupported command")
@@ -408,7 +416,7 @@ impl<T: crate::payload::Transfer> Out<'_, T> {
     /// Move the value into a publication request at the current logical tag.
     /// The frame retains a publication failure even if the callback ignores the result.
     ///
-    /// Live execution and generated single-Enclave execution use one command slot per accepted write.
+    /// Runtime-compiled execution and generated single-Enclave execution use one command slot per accepted write.
     /// Generated routed execution keeps only the last write to each output in the reaction.
     /// That write retains its position relative to other commands.
     /// For consistent capacity use across deployments, call `set` once per output per reaction.
@@ -419,6 +427,32 @@ impl<T: crate::payload::Transfer> Out<'_, T> {
                 .sink
                 .publish(self.frame.destination(self.i), &mut Some(value)),
         )
+    }
+}
+#[cfg(feature = "replay")]
+impl<T: 'static> Out<'_, T> {
+    /// Transfer a hosted replay value without boxing its payload a second time.
+    pub(crate) fn set_boxed(&mut self, value: Box<dyn Any + Send + Sync>) -> ReactionResult {
+        /// The hosted adapter consumes the original boxed value.
+        struct Delivery(Option<Box<dyn Any + Send + Sync>>, TypeId);
+        impl Publication for Delivery {
+            fn option(&mut self) -> &mut dyn Any {
+                &mut self.0
+            }
+            fn payload(&self) -> TypeId {
+                self.1
+            }
+            fn boxed(&mut self) -> Result<Box<dyn Any + Send + Sync>, Error> {
+                self.0.take().ok_or("absent output")
+            }
+        }
+        if !value.is::<T>() {
+            return self.frame.retain(Err("wrong delivery type"));
+        }
+        self.frame.retain(self.frame.sink.publish(
+            self.frame.destination(self.i),
+            &mut Delivery(Some(value), TypeId::of::<T>()),
+        ))
     }
 }
 impl<'a, T: 'static> Param<'a> for Out<'a, T> {

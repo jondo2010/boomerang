@@ -42,7 +42,7 @@ impl Main {
 
 fn main() -> anyhow::Result<()> {
     let (ready, start) = mpsc::channel();
-    let mut app = TopologyBuilder::new("physical_action_with_keepalive")?;
+    let mut app = ApplicationBuilder::immediate("physical_action_with_keepalive")?;
     app.component::<Main>("main", ())?;
     app.component::<Starter>("starter", ready)?;
     let mut graph = app.finish()?;

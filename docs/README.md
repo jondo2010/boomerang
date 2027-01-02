@@ -1,5 +1,7 @@
 # Developer documentation
 
+Follow the [identity and storage design rules](identity-and-storage.md) when choosing IDs, handles, keys and containers.
+
 Start with the [architecture](architecture.md) to follow a connection from its Rust declaration to execution.
 The [composite reactor contract](composite-reactors.md) defines endpoint identity, bank expansion and atomic topology installation.
 Use the [central RTI protocol](federated-protocol.md) when you change the codec, transport or grant algorithm.

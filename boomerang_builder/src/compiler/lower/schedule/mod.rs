@@ -34,7 +34,7 @@ pub struct ReactionPrecedence {
 /// Static reason for ordering two reaction invocations.
 #[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum PrecedenceCause {
-    /// A producer must precede a reader of this canonical port.
+    /// A producer must precede a reader or a recorded provider that depends on this port.
     Port(PortId),
     /// Priority and declaration order serialize this reactor's state access.
     ReactorState(ReactorId),
@@ -65,6 +65,7 @@ pub(super) fn levels(
     reactions: &[(&ReactionId, &Reaction)],
     ports: &BTreeMap<PortId, PortId>,
     policies: Option<&Policies>,
+    providers: &[crate::compiler::deferred::RecordedProvider],
 ) -> Result<BTreeMap<ReactionId, u32>, CompileError> {
     let mut graph = Graph::new();
     let by_id = reactions.iter().copied().collect::<BTreeMap<_, _>>();
@@ -137,6 +138,37 @@ pub(super) fn levels(
                         PrecedenceCause::Port(port.clone()),
                     );
                 }
+            }
+        }
+    }
+
+    // Only impose precedence. The provider still wakes exclusively on its recorded tags.
+    for provider in providers {
+        let Some((&after, _)) = by_id.get_key_value(&provider.reaction) else {
+            return Err(CompileError::InvalidDeployment {
+                message: format!(
+                    "missing provider {} for {}",
+                    provider.reaction, provider.delivery
+                ),
+            });
+        };
+        for publication in &provider.prerequisites {
+            let Some(port) = ports.get(publication) else {
+                return Err(CompileError::InvalidDeployment {
+                    message: format!(
+                        "missing publication {publication} required by {}",
+                        provider.delivery
+                    ),
+                });
+            };
+            // Include every writer, even if its mode is inactive or its body publishes nothing.
+            for &before in producers.get(port).into_iter().flatten() {
+                add_edge(
+                    &mut graph,
+                    before,
+                    after,
+                    PrecedenceCause::Port(publication.clone()),
+                );
             }
         }
     }

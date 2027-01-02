@@ -106,7 +106,7 @@ impl Example {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("modal_timers")?;
+    let mut app = ApplicationBuilder::immediate("modal_timers")?;
     app.component::<Example>("main", Entry::History)?;
     Runner::from_cli()
         .with_timeout(Duration::from_nanos(10))

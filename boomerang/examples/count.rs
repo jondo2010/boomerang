@@ -64,8 +64,8 @@ impl<T: CountData> Count<T> {
     }
 }
 
-pub(crate) fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("count")?;
+pub(crate) fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("count")?;
     app.component::<Count<i32>>("main", ())?;
     app.finish()
 }

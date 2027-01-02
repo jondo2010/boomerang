@@ -10,7 +10,7 @@ fn main() -> anyhow::Result<()> {
         Some("--fast-forward") => true,
         Some(other) => anyhow::bail!("unknown option {other}"),
     };
-    let mut app = TopologyBuilder::new("gains")?;
+    let mut app = ApplicationBuilder::immediate("gains")?;
     topology::assemble(&mut app)?;
     let graph = app.finish()?;
     let run = if logical {

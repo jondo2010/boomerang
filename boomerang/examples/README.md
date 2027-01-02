@@ -28,7 +28,7 @@ Independent reactions can print in different orders at the same tag.
 | Modes | [modal_basic](modal_basic.rs), [modal_count_3_modes](modal_count_3_modes.rs), [modal_structural_syntax](modal_structural_syntax.rs), [modal_mixed_reactions](modal_mixed_reactions.rs), [modal_nested_reactions](modal_nested_reactions.rs), [modal_multiport_bank](modal_multiport_bank.rs), [modal_cycle_breaker](modal_cycle_breaker.rs) |
 | Mode transitions | [modal_startup_shutdown](modal_startup_shutdown.rs), [modal_reset_reactions](modal_reset_reactions.rs), [modal_timers](modal_timers.rs), [modal_actions](modal_actions.rs), [modal_delayed_connections](modal_delayed_connections.rs) |
 | Physical inputs | [input_initialization](input_initialization.rs), [async_callback](async_callback.rs), [physical_action_with_keepalive](physical_action_with_keepalive.rs), [slowing_clock_physical](slowing_clock_physical.rs), [modal_physical_actions](modal_physical_actions.rs) |
-| External effects | [output_outcomes](output_outcomes.rs), [deployment](deployment.rs) |
+| External effects | [output_outcomes](output_outcomes.rs) |
 
 ## Run and inspect
 
@@ -60,4 +60,4 @@ The wiring suite defines its own reactors. The other suites reuse selected examp
 | [effects](../tests/effects.rs) | Driver outcomes, rejected capabilities and final state |
 
 For example, run `cargo test -p boomerang --test wiring` to check connections.
-The [paired execution tests](../../tests/authoring/README.md) also check shared live and generated behaviour.
+The [paired execution tests](../../tests/authoring/README.md) also check shared runtime-compiled and generated behaviour.

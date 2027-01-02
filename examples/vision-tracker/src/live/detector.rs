@@ -34,12 +34,12 @@ pub fn load(cpu: bool) -> Result<Detect> {
         let scores = prediction.slice([0..1, 0..count, 5..outputs]) * objectness;
         let mut detections = Vec::new();
         for (class, boxes) in nms(boxes, scores, 0.65, 0.5)[0].iter().enumerate() {
-            let class = match COCO.get(class) {
-                Some(&"person") => ObjectClass::Person,
-                Some(label) => ObjectClass::Other(label),
-                None => return Err(anyhow!("unknown YOLOX class {class}")),
-            };
             for b in boxes {
+                let class = match COCO.get(class) {
+                    Some(&"person") => ObjectClass::Person,
+                    Some(label) => ObjectClass::Other((*label).to_owned()),
+                    None => return Err(anyhow!("unknown YOLOX class {class}")),
+                };
                 let x = |v: f32| (v / SIDE as f32).clamp(0., 1.) * image.width as f32;
                 let y = |v: f32| (v / SIDE as f32).clamp(0., 1.) * image.height as f32;
                 detections.push(Detection {

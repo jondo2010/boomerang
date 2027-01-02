@@ -126,7 +126,7 @@ fn bench(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, &count| {
             b.iter_batched(
                 || {
-                    let mut app = TopologyBuilder::new("ping-pong").unwrap();
+                    let mut app = ApplicationBuilder::immediate("ping-pong").unwrap();
                     let main = app.component::<Main>("main", ()).unwrap();
                     let ping = app.component::<Ping>("ping", count).unwrap();
                     let pong = app.component::<Pong>("pong", ()).unwrap();

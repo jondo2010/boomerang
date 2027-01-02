@@ -9,7 +9,7 @@
 //! # Execution choices
 //!
 //! Use [`run`] to drive one application on the calling thread.
-//! Its application implements the shared `Application` trait with [`NativeClock`].
+//! Its application implements the shared `Steppable` trait with [`NativeClock`].
 //! Compiler-generated application wrappers already implement that shared trait.
 //! A physical-time wait blocks the calling thread; other unresolved prerequisites return as [`RunOutcome::Pending`].
 //!
@@ -72,6 +72,20 @@
 //! ## Feature flags
 #![doc = document_features::document_features!()]
 
+mod capture;
+#[cfg(feature = "replay")]
+mod monitor;
+#[cfg(feature = "replay")]
+mod prefetch;
+pub use capture::CaptureBinding;
+#[cfg(feature = "replay")]
+pub use monitor::DeliveryReport;
+#[cfg(feature = "replay")]
+#[doc(hidden)]
+pub use monitor::ReplayMonitor;
+#[cfg(feature = "replay")]
+#[doc(hidden)]
+pub use prefetch::PrefetchWorkers;
 mod clock;
 mod diagnostics;
 pub use diagnostics::diagnostics;
@@ -82,6 +96,8 @@ mod local;
 mod worker;
 pub use dynamic::{LocalStorage, PayloadRows, StorageLimits};
 pub use local::{LocalError, PreparedLocal};
+#[cfg(feature = "parallel")]
+pub use local::{LocalResources, RunOptions};
 #[cfg(feature = "federated")]
 pub mod federated;
 #[cfg(feature = "federated")]
@@ -99,13 +115,13 @@ mod storage;
 pub use clock::manual::{
     ClockDomainId, ClockReader, ManualClock, ManualClockRegistration, ManualClockSource,
 };
-pub use clock::NativeClock;
+pub use clock::{ExecutionClock, NativeClock};
 #[cfg(feature = "output-observation")]
 pub use deployment::output::{ObserveError, OutputEvidence, OutputObserver, OutputRequest};
 pub use deployment::{
-    BindingSetup, Deadlines, DeploymentRunner, EnclaveReport, ExecutionHandle, ExecutionObserver,
-    ExecutionOptions, FactoryContext, FailureCause, HostedFailure, JoinedReport, SupervisorClock,
-    TerminalStatus, WorkerInputs, WorkerLauncher, WorkerPhase, WorkerReport,
+    BindingSetup, CompletionError, Deadlines, DeploymentRunner, EnclaveReport, ExecutionHandle,
+    ExecutionObserver, ExecutionOptions, FactoryContext, FailureCause, HostedFailure, JoinedReport,
+    SupervisorClock, TerminalStatus, WorkerInputs, WorkerLauncher, WorkerPhase, WorkerReport,
 };
 pub use ingress::{InputReservation, InputSender, LocalInbox, LocalSender, SharedGate, StopHandle};
 pub use runner::{run, RunOutcome};

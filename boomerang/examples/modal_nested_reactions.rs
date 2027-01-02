@@ -57,8 +57,8 @@ impl Parent {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_nested_reactions")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_nested_reactions")?;
     app.component::<Parent>("main", ())?;
     app.finish()
 }

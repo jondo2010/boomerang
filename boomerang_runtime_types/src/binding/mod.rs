@@ -1,4 +1,4 @@
-//! Descriptor identity shared by compiler and target payloads.
+//! Callback layouts and descriptor identity shared by compiler and target payloads.
 //! Hashing stays in host tooling. Const comparisons require no allocator.
 
 tinymap::key_type!(
@@ -55,3 +55,22 @@ pub const fn assert_descriptor_fingerprint(
 
 /// Callback ABI of replacement payload exports.
 pub const PORTABLE_CALLBACK_ABI: u32 = 0;
+
+use crate::image::{ActionIndex, PortIndex};
+
+/// One resolved callback argument and its access to compiled resources.
+#[derive(Debug, PartialEq, Eq)]
+pub struct CallbackParameter<P, M, R> {
+    /// Paths and port indices for members of an indexed port collection.
+    pub members: M,
+    /// Operation that the callback can perform through this parameter.
+    pub role: R,
+    /// Resolved resource path for this argument.
+    pub path: P,
+    /// Port index for a scalar port binding.
+    pub port: Option<PortIndex>,
+    /// Action index for a timer or action binding.
+    pub timer: Option<ActionIndex>,
+    /// Whether the callback needs a present value for this argument.
+    pub required: bool,
+}

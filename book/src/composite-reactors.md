@@ -189,5 +189,5 @@ The receivers observe all six values at 5 ns when the source publishes at time z
 
 The derive limits `#[connections]` to the builder automatically.
 For a manual implementation, put `#[builder_only]` on `fn connections` when the source also compiles for a portable target.
-The host constructs the graph for live execution or code generation.
+The host constructs the graph for runtime-compiled execution or code generation.
 The generated target runs the compiled schedule without constructing connection declarations.

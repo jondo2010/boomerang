@@ -86,7 +86,7 @@ impl Reactor for Network {
 impl Network {}
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("multiport_fully_connected")?;
+    let mut app = ApplicationBuilder::immediate("multiport_fully_connected")?;
     app.component::<Network>("main", ())?;
     Runner::from_cli().dispatch(app.finish()?, |run| {
         println!("Application stopped with {:?}", run.terminal);

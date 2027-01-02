@@ -55,7 +55,7 @@ fn bench(c: &mut Criterion) {
         group.bench_with_input(BenchmarkId::from_parameter(count), &count, |b, &_count| {
             b.iter_batched(
                 || {
-                    let mut graph = TopologyBuilder::new("benchmark").unwrap();
+                    let mut graph = ApplicationBuilder::immediate("benchmark").unwrap();
                     let timer = graph.component::<HelloBench>("timer", ()).unwrap();
                     graph
                         .connect(&timer.ports.output, &timer.ports.input)

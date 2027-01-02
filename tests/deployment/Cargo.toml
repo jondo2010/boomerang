@@ -15,7 +15,7 @@ delayed = []
 # Compile the example entry points against the test topology in this package's OUT_DIR.
 [[bin]]
 name = "test-local"
-path = "../../examples/deployment/src/bin/local.rs"
+path = "../../examples/deployment/src/bin/generated.rs"
 test = false
 
 [[bin]]
@@ -29,6 +29,7 @@ path = "../../examples/deployment/src/bin/rti.rs"
 test = false
 
 [dependencies]
+boomerang_util = { workspace = true, features = ["federated-runner"] }
 document-features.workspace = true
 boomerang = { path = "../../boomerang", default-features = false, features = ["portable"] }
 deployment = { path = "../../examples/deployment" }

@@ -155,6 +155,8 @@ pub struct Initializer {
     pub id: Ident,
     /// Whether the constructor returns a result.
     pub fallible: bool,
+    /// Position of the optional execution clock among the sender arguments.
+    pub clock: Option<usize>,
     /// Physical actions requested after the configuration parameter.
     pub senders: Vec<(ResourcePath, Type)>,
 }
@@ -208,19 +210,28 @@ pub fn parse_method(
                 "expected #[init] or #[init(fallible)]",
             ));
         }
+        let mut clock = None;
         let mut senders = Vec::new();
         for arg in method.sig.inputs.iter_mut().skip(1) {
             let FnArg::Typed(arg) = arg else {
                 unreachable!()
             };
-            let attr = take(&mut arg.attrs, "sender")?
-                .ok_or_else(|| Error::new_spanned(&arg.ty, "expected #[sender(action)]"))?;
+            if let Some(attr) = take(&mut arg.attrs, "clock")? {
+                if !matches!(attr.meta, Meta::Path(_)) || clock.replace(senders.len()).is_some() {
+                    return Err(Error::new_spanned(attr, "expected a single #[clock]"));
+                }
+                continue;
+            }
+            let attr = take(&mut arg.attrs, "sender")?.ok_or_else(|| {
+                Error::new_spanned(&arg.ty, "expected #[sender(action)] or #[clock]")
+            })?;
             senders.push((attr.parse_args()?, (*arg.ty).clone()));
         }
         return Ok(Some(Method::Init(Initializer {
             span: attr.path().span(),
             id,
             fallible,
+            clock,
             senders,
         })));
     }

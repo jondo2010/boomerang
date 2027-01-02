@@ -35,7 +35,7 @@ impl Connection {
 }
 
 /// Materialize a complete batch before publication.
-pub(super) fn expand(
+pub(crate) fn expand(
     items: impl IntoIterator<Item = Connection>,
 ) -> Result<Vec<PendingLink>, TopologyAuthoringError> {
     let mut links = Vec::new();

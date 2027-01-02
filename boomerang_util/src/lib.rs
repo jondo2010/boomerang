@@ -16,7 +16,7 @@
 mod options;
 #[cfg(feature = "hosted-tracing")]
 pub use options::{RunnerDiagnostics, RunnerOptions};
-#[cfg(feature = "runner")]
+#[cfg(any(feature = "runner", feature = "generated-runner"))]
 pub mod runner;
 /// Optional hosted scheduler telemetry sampling and publication.
 #[cfg(feature = "hosted-telemetry")]

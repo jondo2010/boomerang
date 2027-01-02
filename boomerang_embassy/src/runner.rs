@@ -4,7 +4,7 @@ use crate::{EmbassyClock, EmbassySignal};
 use boomerang_runtime::{
     error::ExecutionError,
     execution::{
-        application::Application,
+        application::Steppable,
         driver::DriverStep,
         failure::{FailureSignal, WaitRegistration},
     },
@@ -31,7 +31,7 @@ const STEPS_PER_POLL: usize = 16;
 /// The application owns all platform services. Its signal requires one notification consumer.
 pub async fn run<A>(application: &mut A) -> Result<Terminal, ExecutionError>
 where
-    A: Application,
+    A: Steppable,
     A::Clock: AsRef<EmbassyClock>,
     A::Signal: AsRef<EmbassySignal>,
 {
@@ -86,7 +86,7 @@ where
 /// Registers task notification and timer waits without consuming retained runtime evidence.
 fn poll_wait<A>(application: &A, timer: &mut Option<Timer>, cx: &mut Context<'_>) -> bool
 where
-    A: Application,
+    A: Steppable,
     A::Signal: AsRef<EmbassySignal>,
 {
     if pin!(application.signal().as_ref().wait())

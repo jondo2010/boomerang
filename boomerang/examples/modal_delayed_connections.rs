@@ -187,8 +187,8 @@ impl Parent {
     }
 }
 
-fn build(history: bool) -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_delay")?;
+fn build(history: bool) -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_delay")?;
     app.component::<Parent>("main", history)?;
     app.finish()
 }

@@ -5,9 +5,11 @@ The goal is to keep the same reactor code as you move from a development machine
 
 ## Choose an execution path
 
+See [application build, deployment, and execution](application-lifecycle.md) for the four choices that describe a run.
+
 | If you need to… | Start with | What you supply |
 | --- | --- | --- |
-| Inspect final reactor state in a Rust test | [Live hosted execution](reactor-initialization.md) | A graph and a configuration for each instance |
+| Inspect final reactor state in a Rust test | [Runtime-compiled execution](reactor-initialization.md) | A graph and a configuration for each instance |
 | Drive generated code from a platform loop | `boomerang_codegen/tests/fixtures/runtime/tests/public_application.rs` | A clock, a wake signal and a caller that handles each step |
 | Run a complete generated logical application | `tests/authoring/generated/src/main.rs` | A build-time schedule, fixed storage and target configuration |
 | Run several schedulers in one process or across TCP | [Static federation](static-federation.md) | An explicit placement and a coordinator for each participant |

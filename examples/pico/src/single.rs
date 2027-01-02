@@ -8,7 +8,7 @@ use embassy_rp::{peripherals::PIN_14, Peri};
 use embassy_time::Instant;
 
 /// Compiled owner selected by the single-core resource manifest.
-pub(super) type Application = generated::Application<EmbassyClock, EmbassySignal>;
+pub(super) type Application = generated::GeneratedApplication<EmbassyClock, EmbassySignal>;
 
 /// Initializes and runs both reactors on the core0 executor.
 pub(super) async fn run(

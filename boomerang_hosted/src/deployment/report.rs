@@ -123,6 +123,39 @@ pub struct JoinedReport {
     /// Per-Enclave diagnostics, not independent failure domains.
     pub workers: BTreeMap<EnclaveId<'static>, WorkerReport>,
 }
+
+/// Evidence missing from a completed local deployment.
+#[derive(Debug, Error)]
+pub enum CompletionError {
+    /// First failure retained by the coordinator.
+    #[error(transparent)]
+    Failed(#[from] Arc<HostedFailure>),
+    /// A native worker did not join.
+    #[error("worker did not join: {0:?}")]
+    Unjoined(#[doc = "Worker identity."] EnclaveId<'static>),
+    /// A worker joined without graceful termination and cleanup.
+    #[error("incomplete shutdown for {0:?}")]
+    Incomplete(#[doc = "Worker identity."] EnclaveId<'static>),
+}
+
+impl JoinedReport {
+    /// Require all joins and graceful cleanup before reporting success.
+    pub fn check_completion(self) -> Result<Self, CompletionError> {
+        if let Some(failure) = self.failure {
+            return Err(failure.into());
+        }
+        for (id, worker) in &self.workers {
+            if !worker.joined {
+                return Err(CompletionError::Unjoined(*id));
+            }
+            if !worker.execution.is_graceful() {
+                return Err(CompletionError::Incomplete(*id));
+            }
+        }
+        Ok(self)
+    }
+}
+
 /// Deployment observation that distinguishes immediate failure from verified successful completion.
 ///
 /// A failure becomes visible before live factories, callbacks, or cleanup operations return.

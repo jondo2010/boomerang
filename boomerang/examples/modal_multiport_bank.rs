@@ -108,8 +108,8 @@ impl Parent {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_bank")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_bank")?;
     app.component::<Parent>("main", ())?;
     app.finish()
 }

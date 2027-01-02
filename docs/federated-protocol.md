@@ -345,3 +345,16 @@ cargo test -p boomerang_central_rti --offline
 cargo test -p boomerang_federated --offline
 cargo test -p deployment-tests --offline
 ```
+
+## Binary compatibility checks for issue #96
+
+The RTI frame starts with a body length. The first body field contains flags.
+The RTI protocol has no magic field. MCAP magic belongs to the recording container.
+
+- `boomerang_federated/src/wire/tests.rs` checks handshake identity, versions, record kinds, lengths, flags and malformed frames.
+- `wire/payload.rs` checks canonical payloads and the 65,535-byte transport limit.
+- `actual_hosted_server_echoes_exact_canonical_preflight` checks the hosted handshake direction.
+- `boomerang_codec/tests/contracts.rs` compares portable and hosted bytes in both decode directions.
+  The hosted codec has independent size limits. It adds no transport framing.
+
+These checks cover the binary boundary. Legacy JSON remains separate.

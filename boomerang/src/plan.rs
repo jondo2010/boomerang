@@ -6,13 +6,13 @@
 
 use super::*;
 use crate::builder::authoring as host;
-pub use host::Instance;
+pub use host::{BankProjection, ChildKey, Instance};
 /// One configured resource with its resolved path and declaration kind.
 pub type Field = host::Field<Kind>;
 /// Resolved resources, children and reaction methods for one implementation.
 pub type Plan = host::Plan<Kind, Role>;
 /// A reaction with resolved resource paths and parameter roles.
-pub type Method = host::Method<Role>;
+pub type Method<'a> = host::Method<'a, Kind, Role>;
 
 impl host::ResourceKind for Kind {
     fn shape(self) -> host::Shape {
@@ -36,6 +36,26 @@ impl host::ResourceKind for Kind {
     }
     fn can_trigger(self, child: bool) -> bool {
         Role::Read.allows(self, child) || Role::Presence.allows(self, child)
+    }
+}
+impl From<host::Access> for Role {
+    fn from(access: host::Access) -> Self {
+        use crate::builder::compiler::ModeTransitionKind;
+        use host::Access;
+        match access {
+            Access::Read => Self::Read,
+            Access::Write => Self::Write,
+            Access::Presence => Self::Presence,
+            Access::Schedule => Self::Schedule,
+            Access::Tag => Self::Tag,
+            Access::Stop => Self::Stop,
+            Access::Transition(ModeTransitionKind::Reset) => Self::Reset,
+            Access::Transition(ModeTransitionKind::History) => Self::History,
+            Access::Deadline => Self::Deadline,
+            Access::Clock => Self::Clock,
+            Access::Bank => Self::Bank,
+            Access::Invalid => Self::Invalid,
+        }
     }
 }
 impl host::ParameterRole for Role {
@@ -63,8 +83,8 @@ impl host::ParameterRole for Role {
         self.allows(kind, child)
     }
 }
-/// Maps child paths to configurations from one parent.
-pub(crate) type ChildConfigs = std::collections::BTreeMap<String, ChildConfig>;
+/// Configurations share the keys issued by the parent collector.
+pub(crate) type ChildConfigs = tinymap::TinySecondaryMap<ChildKey, ChildConfig>;
 /// Carries child setup data across the parent traversal.
 pub(crate) struct ChildConfig {
     /// Owns the configuration until the selected adapter takes it.
@@ -95,11 +115,11 @@ impl Visitor for Traversal<'_> {
         metadata: metadata::ChildMetadata,
         take: &mut dyn FnMut() -> Option<Box<dyn Any>>,
     ) {
-        let path = self.collector.child(implementation);
+        let key = self.collector.child(implementation);
         if let Some(configs) = self.configs.as_mut() {
             if let Some(config) = take() {
                 configs.insert(
-                    path.to_owned(),
+                    key,
                     ChildConfig {
                         config,
                         #[cfg(feature = "hosted")]
@@ -165,7 +185,7 @@ pub(crate) fn configured_plan<I: Describe>(
     let plan = collect_plan::<I>(config, Info::default(), Some(&mut configs))
         .map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
-        plan.children.len() == configs.len(),
+        plan.children().len() == configs.len(),
         "missing child configuration in {name}"
     );
     Ok((plan, configs))
@@ -246,7 +266,7 @@ pub trait InvokeMethod {
         info: Info,
     ) -> Result<(OutputOutcome, ReactionResult), Error>;
 }
-impl InvokeMethod for Method {
+impl InvokeMethod for Method<'_> {
     fn call<I: ReactorImplementation>(
         &self,
         state: &mut I,
@@ -274,7 +294,6 @@ impl InvokeMethod for Method {
         };
         let members: Vec<_> = self
             .members()
-            .iter()
             .flatten()
             .map(|path| Member {
                 path,

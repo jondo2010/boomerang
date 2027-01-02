@@ -1,6 +1,6 @@
 //! Replacement images, companions, concrete callback bindings, and checked application ownership.
 //!
-//! A single route-less Enclave retains the standalone `Application` interface.
+//! A single route-less Enclave retains the standalone `GeneratedApplication` interface.
 //! Local deployments emit one module per Enclave and named `DeploymentParts` for application-owned platform assembly.
 //! Each module combines scheduler tables, concrete callback storage, and typed input conversions.
 //! Route publishers select concrete peer types while runtime operations retain scheduling and payload ownership rules.
@@ -83,7 +83,7 @@ pub(crate) fn render(
     }
     let resource_manifest = match output {
         MemberOutput::Portable(manifest) => manifest,
-        MemberOutput::Hosted => None,
+        MemberOutput::Hosted | MemberOutput::HostedLocal => None,
     };
     let composition = distributed.is_some()
         || slice.enclaves().len() > 1

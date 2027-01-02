@@ -1,6 +1,6 @@
 //! Shared ownership, construction, execution, and native admission for portable applications.
 
-use super::{Application, ApplicationDefinition, Enclave, IngressEnclave, InitializationContext};
+use super::{ApplicationDefinition, Enclave, IngressEnclave, InitializationContext, Steppable};
 use crate::{
     error::{AdmissionError, ExecutionError, SetupError},
     execution::{
@@ -494,7 +494,7 @@ where
     }
 }
 
-impl<S, C, F, G, B, X> Application for ApplicationInstance<'_, S, C, F, G, B, X>
+impl<S, C, F, G, B, X> Steppable for ApplicationInstance<'_, S, C, F, G, B, X>
 where
     S: SchedulerStorage,
     C: Clock,

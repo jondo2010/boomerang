@@ -111,6 +111,13 @@ pub(crate) fn hosted(
         /// Hosted member with a native lease pool sized by the compiled deployment.
         pub type HostedParts = FederateParts<::boomerang_hosted::NativeLeaseStorage<PAYLOAD_SLOTS>>;
 
+        impl ::boomerang_hosted::federated::PrepareFederate for HostedParts {
+            fn prepare(profile: ::boomerang_runtime::execution::setup::ExecutionProfile)
+                -> Result<Self, ::boomerang_runtime::error::SetupError<'static>> {
+                Self::prepare(profile)
+            }
+        }
+
         impl<L: ::boomerang_runtime::storage::LeasePoolFactory> ::boomerang_hosted::federated::PreparedFederate for FederateParts<L> {
             const MEMBER: ::boomerang_runtime_types::image::FederateIndex = MEMBER;
             const ENCLAVES: &'static [&'static str] = &[#(ENCLAVES[#order]),*];

@@ -113,7 +113,7 @@ pub static TRACE_LEN: AtomicU32 = AtomicU32::new(0);
 #[cfg(feature = "resource-manifest")]
 pub mod layout_probe;
 #[cfg(feature = "resource-manifest")]
-pub type Application = generated::Application<layout_probe::ProbeClock, layout_probe::ProbeSignal>;
+pub type Application = generated::GeneratedApplication<layout_probe::ProbeClock, layout_probe::ProbeSignal>;
 /// Compiler-owned portable application definitions.
 pub mod generated {
     include!(concat!(env!("OUT_DIR"), "/boomerang.rs"));
@@ -186,11 +186,11 @@ pub mod broken;
 pub fn native_application(
     epoch: boomerang_runtime::time::ExecutionEpoch,
 ) -> Result<
-    generated::Application<boomerang_hosted::NativeClock>,
+    generated::GeneratedApplication<boomerang_hosted::NativeClock>,
     boomerang_runtime::error::SetupError<'static>,
 > {
     use boomerang_runtime::execution::setup::{ExecutionProfile, Pacing};
-    generated::Application::new(
+    generated::GeneratedApplication::new(
         ExecutionProfile {
             epoch,
             pacing: Pacing::Native,

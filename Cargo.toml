@@ -11,6 +11,10 @@ readme = "README.md"
 exclude = ['.gitignore', '.cargo/config', '.vscode', '.devcontainer', '.github']
 
 [workspace.dependencies]
+facet = "=0.50.0-rc.7"
+facet-postcard = "=0.50.0-rc.7"
+facet-core = { version = "=0.50.0-rc.7", features = ["taxon"] }
+taxon = "=0.2.0-rc.5"
 anyhow = "1.0"
 blake3 = "1.8"
 time = { version = "0.3", features = [] }
@@ -24,6 +28,8 @@ tokio = { version = "1", features = ["rt", "net", "time", "signal", "macros"] }
 rayon = "1.10"
 serde = { version = "1.0", default-features = false }
 serde_json = "1.0"
+crc32fast = "1"
+mcap = { version = "0.26", default-features = false }
 tempfile = "3"
 thiserror = { version = "2.0", default-features = false }
 toml = "1.1"
@@ -39,7 +45,10 @@ tracing-subscriber = { version = "0.3", features = [
 tracing-tracy = { version = "0.11", features = ["flush-on-exit"] }
 
 # Local crates
+boomerang_codec = { path = "boomerang_codec", version = "0.3.0" }
 boomerang = { path = "boomerang", version = "0.3.0" }
+boomerang_mcap = { path = "boomerang_mcap", version = "0.3.0" }
+boomerang_replay = { path = "boomerang_replay", version = "0.3.0" }
 boomerang_runtime = { path = "boomerang_runtime", version = "0.3.0" }
 boomerang_hosted = { path = "boomerang_hosted", version = "0.3.0" }
 boomerang_runtime_types = { path = "boomerang_runtime_types", version = "0.3.0" }
@@ -47,6 +56,7 @@ boomerang_telemetry = { path = "boomerang_telemetry", version = "0.3.0" }
 boomerang_monitor = { path = "boomerang_monitor", version = "0.3.0" }
 boomerang_util = { path = "boomerang_util", version = "0.3.0" }
 boomerang_codegen = { path = "boomerang_codegen", version = "0.3.0" }
+boomerang_identity = { path = "boomerang_identity", version = "0.3.0" }
 boomerang_builder = { path = "boomerang_builder", version = "0.3.0" }
 boomerang_central_rti = { path = "boomerang_central_rti", version = "0.3.0", default-features = false }
 boomerang_federated = { path = "boomerang_federated", version = "0.3.0" }
@@ -61,6 +71,8 @@ members = [
     "tests/authoring/shared",
     "benchmarks/scheduler",
     "boomerang",
+    "boomerang_codec",
+    "boomerang_identity",
     "boomerang_builder",
     "boomerang_codegen",
     "boomerang_federated",
@@ -68,6 +80,8 @@ members = [
     "boomerang_macros",
     "boomerang_runtime_types",
     "boomerang_runtime",
+    "boomerang_replay",
+    "boomerang_mcap",
     "boomerang_hosted",
     "boomerang_hosted/test-images",
     "boomerang_embassy",
@@ -84,12 +98,16 @@ members = [
     "examples/cosimulation",
     "examples/parallel-fanout",
     "examples/vision-tracker",
+    "examples/vision-tracker-scenario",
     "examples/snake",
     "examples/snake/game",
     "examples/snake/keyboard",
     "examples/snake/keyboard-app",
 ]
 resolver = "2"
+
+[workspace.lints.clippy]
+self_named_module_files = "deny"
 
 [profile.profiling]
 inherits = "release"

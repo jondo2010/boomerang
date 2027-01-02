@@ -10,7 +10,7 @@ pub(super) fn compilation(
     dual: bool,
 ) -> Result<Compilation, Box<dyn std::error::Error>> {
     use boomerang::builder::{DescriptorBound::Known, DescriptorBounds};
-    let mut topology = boomerang::TopologyBuilder::with_bounds(
+    let mut topology = boomerang::ApplicationBuilder::with_bounds(
         "pico",
         DescriptorBounds {
             queue_capacity: Known(16),
@@ -23,7 +23,7 @@ pub(super) fn compilation(
     let sink = topology.component::<Sink>("sink", ())?;
     topology.connect(&source.ports.output, &sink.ports.input)?;
     let graph = topology.finish()?;
-    let mut placement = DeploymentBuilder::new(graph.topology());
+    let mut placement = PlacementBuilder::new(graph.topology());
     let local = placement.federate("local")?;
     let source_enclave = placement.named_enclave(&local, "source")?;
     placement.assign(&source, &source_enclave)?;
@@ -35,7 +35,7 @@ pub(super) fn compilation(
     }
     let plan = placement.finish()?;
     Ok(Compilation::local_application(
-        Application::from_authored(graph)?,
+        CodegenInput::from_authored(graph)?,
         plan,
         target,
     )?)

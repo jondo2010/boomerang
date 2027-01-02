@@ -3,7 +3,7 @@ mod composite;
 
 #[test]
 fn delayed_bank_forwarding() -> anyhow::Result<()> {
-    let mut app = rx::TopologyBuilder::new("composite")?;
+    let mut app = rx::ApplicationBuilder::immediate("composite")?;
     composite::assemble(&mut app)?;
     let run = app.finish()?.run_logical(None)?;
     for name in ["sink_a", "sink_b"] {
@@ -18,7 +18,7 @@ mod lanes;
 /// The live adapter must preserve sparse member indices and distinguish bank and scalar outputs.
 #[test]
 fn sparse_bank_and_scalar_share_a_frame() -> anyhow::Result<()> {
-    let mut app = rx::TopologyBuilder::new("lanes")?;
+    let mut app = rx::ApplicationBuilder::immediate("lanes")?;
     let source = app.component::<lanes::Source>("source", ())?;
     let sink = app.component::<lanes::Sink>("sink", ())?;
     for i in [0, 2] {

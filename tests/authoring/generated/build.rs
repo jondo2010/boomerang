@@ -34,7 +34,7 @@ fn main() -> anyhow::Result<()> {
     println!("cargo:rerun-if-changed=../shared/src");
     println!("cargo:rerun-if-changed=../generated/build.rs");
     let target = std::env::var("TARGET")?;
-    let mut builder = rx::TopologyBuilder::with_bounds("gains", bounds())?;
+    let mut builder = rx::ApplicationBuilder::with_bounds("gains", bounds())?;
     topology::assemble(&mut builder)?;
     let output = boomerang_codegen::render::authored_schedule(builder.finish()?, &target)?;
     let out = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
@@ -51,29 +51,30 @@ fn main() -> anyhow::Result<()> {
             state_bytes: rx::builder::DescriptorBound::Known(128),
             ..bounds()
         };
-        let schedule = |name: &str, app: rx::TopologyBuilder| -> anyhow::Result<()> {
-            let output = boomerang_codegen::render::authored_schedule(app.finish()?, &target)?;
-            std::fs::write(out.join(format!("{name}.rs")), output)?;
-            Ok(())
-        };
+        let schedule =
+            |name: &str, app: rx::ApplicationBuilder<rx::Immediate>| -> anyhow::Result<()> {
+                let output = boomerang_codegen::render::authored_schedule(app.finish()?, &target)?;
+                std::fs::write(out.join(format!("{name}.rs")), output)?;
+                Ok(())
+            };
         macro_rules! emit {
             ($module:ident,$state:ident,$config:expr) => {{
-                let mut app = rx::TopologyBuilder::with_bounds(stringify!($module), bounds)?;
+                let mut app = rx::ApplicationBuilder::with_bounds(stringify!($module), bounds)?;
                 app.component::<$module::$state>("main", $config)?;
                 schedule(stringify!($module), app)?;
             }};
         }
-        let mut composite = rx::TopologyBuilder::with_bounds("composite", bounds)?;
+        let mut composite = rx::ApplicationBuilder::with_bounds("composite", bounds)?;
         composite::assemble(&mut composite)?;
         schedule("composite", composite)?;
-        let mut bank = rx::TopologyBuilder::with_bounds("lanes", bounds)?;
+        let mut bank = rx::ApplicationBuilder::with_bounds("lanes", bounds)?;
         let source = bank.component::<lanes::Source>("source", ())?;
         let sink = bank.component::<lanes::Sink>("sink", ())?;
         for i in [0, 2] {
             bank.connect(&source.ports.out[i], &sink.ports.input[i])?;
         }
         schedule("lanes", bank)?;
-        let mut app = rx::TopologyBuilder::with_bounds("edges", bounds)?;
+        let mut app = rx::ApplicationBuilder::with_bounds("edges", bounds)?;
         let source = app
             .component_with::<edges::Source>("source", rx::config_factory!(crate::edges::burst))?;
         let sink = app.component::<edges::Sink>("sink", ())?;
@@ -85,7 +86,7 @@ fn main() -> anyhow::Result<()> {
         schedule("edges", app)?;
         emit!(repeated, Source, ());
         // The suspended local timer shares this queue with the pulse and action bursts.
-        let mut pending = rx::TopologyBuilder::with_bounds(
+        let mut pending = rx::ApplicationBuilder::with_bounds(
             "pending",
             rx::builder::DescriptorBounds {
                 queue_capacity: rx::builder::DescriptorBound::Known(8),
@@ -94,7 +95,7 @@ fn main() -> anyhow::Result<()> {
         )?;
         pending.component::<pending::Pending>("main", false)?;
         schedule("pending", pending)?;
-        let mut modal = rx::TopologyBuilder::with_bounds("modal", bounds)?;
+        let mut modal = rx::ApplicationBuilder::with_bounds("modal", bounds)?;
         modal.component::<modal::ModalBasic>("main", ())?;
         let graph = modal.finish()?;
         // A handwritten target supplies the same signatures without macro-generated adapters.

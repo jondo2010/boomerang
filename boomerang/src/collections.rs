@@ -111,6 +111,10 @@ fn visit_slice<T: Resource>(items: &[T], v: &mut dyn Visitor) {
     }
 }
 impl<T: Resource, const N: usize> Resource for [T; N] {
+    #[cfg(feature = "persistence")]
+    fn capability(id: TypeId) -> Option<PortCapability> {
+        T::capability(id)
+    }
     fn payload_key(id: TypeId) -> Option<&'static str> {
         T::payload_key(id)
     }

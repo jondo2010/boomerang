@@ -107,8 +107,8 @@ impl ModalCount3Modes {
     }
 }
 
-fn build() -> anyhow::Result<ConfiguredGraph> {
-    let mut app = TopologyBuilder::new("modal_count_3_modes")?;
+fn build() -> anyhow::Result<ConfiguredTopology> {
+    let mut app = ApplicationBuilder::immediate("modal_count_3_modes")?;
     app.component::<ModalCount3Modes>("main", ())?;
     app.finish()
 }

@@ -27,13 +27,13 @@ pub struct Collector<K> {
     /// Whether the traversal still covers the public interface.
     public: bool,
     /// Child declarations in traversal order.
-    pub(super) children: Vec<Instance>,
-    /// Path of the child whose ports the collector visits.
-    child: Option<String>,
+    pub(super) children: tinymap::TinyMap<ChildKey, Instance>,
+    /// Key of the child whose ports the collector visits.
+    child: Option<ChildKey>,
     /// Mode scopes that the traversal has entered.
     mode: Vec<&'static str>,
-    /// Active bank positions paired with their widths.
-    indices: Vec<(usize, usize)>,
+    /// Index steps in the current path. Each step identifies the field it indexes.
+    indices: Vec<(usize, crate::compiler::BankMember)>,
     /// Records any invalid declaration or traversal step.
     pub(super) invalid: bool,
 }
@@ -43,7 +43,7 @@ impl<K: ResourceKind> Default for Collector<K> {
             public: true,
             path: Vec::new(),
             fields: Vec::new(),
-            children: Vec::new(),
+            children: tinymap::TinyMap::new(),
             child: None,
             mode: Vec::new(),
             indices: Vec::new(),
@@ -64,8 +64,8 @@ impl<K: ResourceKind> Collector<K> {
             && self.mode.is_empty()
             && self.indices.is_empty()
     }
-    /// Format the field path with optional bank indices.
-    fn path(&self, include_indices: bool) -> String {
+    /// Derive the concrete path and its bank metadata from the same traversal.
+    fn path(&self) -> (String, Option<BankProjection>) {
         use std::fmt::Write;
         let mut result = String::new();
         // A projection removes only its own index. Keep the owning child index.
@@ -80,14 +80,23 @@ impl<K: ResourceKind> Collector<K> {
                 }
                 Segment::Index(i) => {
                     remaining -= 1;
-                    if include_indices || remaining > 0 {
+                    if remaining > 0 {
                         write!(result, "[{i}]").unwrap();
                     }
                 }
             }
         }
-        result
+        let Some(&(segment, member)) = self.indices.last() else {
+            return (result, None);
+        };
+        let projection = BankProjection {
+            base: result.into(),
+            segment,
+            member,
+        };
+        (projection.path(), Some(projection))
     }
+
     /// Enter a mode scope with `Some(name)`. Leave it with `None`. Mode scopes cannot nest.
     pub fn mode(&mut self, m: Option<&'static str>) {
         if let Some(m) = m {
@@ -97,19 +106,21 @@ impl<K: ResourceKind> Collector<K> {
             self.invalid |= self.mode.pop().is_none();
         }
     }
-    /// Register a direct child at the current private field and return its relative path.
+    /// Register a direct child at the current private field and return its plan key.
     /// Visit only its interface ports here. Call [`Self::end_child`] after the last port.
-    pub fn child(&mut self, implementation: TypeId) -> &str {
+    pub fn child(&mut self, implementation: TypeId) -> ChildKey {
         if self.child.is_some() || self.public {
             self.invalid = true;
         }
-        let path = self.path(true);
-        self.children.push(Instance {
-            path: path.clone(),
+        let (path, projection) = self.path();
+        let key = self.children.insert(Instance {
+            path,
+            projection,
             implementation,
             mode: self.mode.last().copied(),
         });
-        self.child.insert(path).as_str()
+        self.child = Some(key);
+        key
     }
     /// Finish the current child interface. The next field belongs to the parent again.
     pub fn end_child(&mut self) {
@@ -118,11 +129,27 @@ impl<K: ResourceKind> Collector<K> {
     /// Enter member `i` of a bank with `width` members.
     /// Visit members in order from zero. A child bank can own a bank of ports.
     pub fn index(&mut self, i: usize, width: usize) {
-        let child_depth = usize::from(self.child.as_ref().is_some_and(|name| name.contains('[')));
-        if self.indices.len() != child_depth || i >= width {
+        let child_depth = usize::from(
+            self.child
+                .is_some_and(|key| self.children[key].projection.is_some()),
+        );
+        if self.invalid
+            || self.indices.len() != child_depth
+            || !matches!(self.path.last(), Some(Segment::Field(_)))
+        {
             self.invalid = true;
+            return;
         }
-        self.indices.push((i, width));
+        let member = u32::try_from(i)
+            .ok()
+            .zip(u32::try_from(width).ok())
+            .and_then(|(i, width)| crate::compiler::BankMember::new(i, width).ok());
+        let Some(member) = member else {
+            self.invalid = true;
+            return;
+        };
+        let segment = self.path.len() - self.indices.len() - 1;
+        self.indices.push((segment, member));
         self.path.push(Segment::Index(i));
     }
     /// Leave the current member and restore the bank path.
@@ -147,14 +174,15 @@ impl<K: ResourceKind> Collector<K> {
         self.invalid |= self.path.is_empty()
             || (self.public || self.child.is_some())
                 && !matches!(kind.shape(), Shape::Input | Shape::Output);
+        let (path, projection) = self.path();
         self.fields.push(Field {
-            path: self.path(true),
+            path,
             kind,
             payload,
             public: self.public,
-            child: self.child.clone(),
+            child: self.child,
             mode: self.mode.last().copied(),
-            projection: self.indices.last().map(|&(i, w)| (self.path(false), i, w)),
+            projection,
         });
     }
 
@@ -197,7 +225,7 @@ impl<K: ResourceKind> Collector<K> {
         {
             return Err("multiple mode groups".into());
         }
-        for (i, f) in fields.iter().enumerate() {
+        for f in &fields {
             if matches!(
                 f.kind.shape(),
                 Shape::Timer {
@@ -207,10 +235,9 @@ impl<K: ResourceKind> Collector<K> {
             ) {
                 return Err(format!("zero timer period for {}", f.path));
             }
-            if fields[..i].iter().any(|other| f.path == other.path) {
-                return Err(format!("duplicate resource {}", f.path));
-            }
         }
+        let fields = fields.into_iter().collect::<tinymap::TinyMap<_, _>>();
+        let resources = resolve::Resources::new(fields.as_view())?;
         let handlers: std::collections::BTreeSet<_> = rows
             .iter()
             .filter_map(|row| match row.deadline {
@@ -221,7 +248,7 @@ impl<K: ResourceKind> Collector<K> {
         let mut methods = Vec::new();
         let rows = tinymap::TinyMapRef::from_slice(rows);
         for (index, row) in rows.iter().filter(|(_, row)| !handlers.contains(row.id)) {
-            let mut primary = resolve::callback(owner, &fields, index, row, None, info)?;
+            let mut primary = resolve::callback(owner, &resources, index, row, None, info)?;
             if let Some((_, DeadlineMiss::Handler(name))) = row.deadline {
                 let (handler_index, handler) = rows
                     .iter()
@@ -229,7 +256,7 @@ impl<K: ResourceKind> Collector<K> {
                     .ok_or("missing handler")?;
                 primary.handler = Some(Box::new(resolve::callback(
                     owner,
-                    &fields,
+                    &resources,
                     handler_index,
                     handler,
                     Some(&primary),
@@ -239,6 +266,7 @@ impl<K: ResourceKind> Collector<K> {
             methods.push(primary);
         }
         Ok(Plan {
+            banks: resources.banks,
             children: self.children,
             fields,
             methods,

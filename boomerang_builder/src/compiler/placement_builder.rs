@@ -1,15 +1,16 @@
 //! Typed placement over a frozen graph. Tokens never enter persistent identities.
 use super::*;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Process-local issuer shared by a placement builder and its finished placement.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+struct PlacementOwner(std::num::NonZeroU64);
 
 /// A Federate selected in one deployment.
 #[derive(Clone, Debug)]
 pub struct FederateHandle {
     /// Token for the deployment builder that issued this handle.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Stable identity of the selected Federate.
     id: FederateId,
 }
@@ -50,9 +51,9 @@ impl From<&EnclaveHandle> for Destination {
 
 /// A validated placement and its target overrides. The original graph stays reusable.
 #[derive(Debug)]
-pub struct DeploymentPlan {
+pub struct Placement {
     /// Token for Federate handles accepted by this plan.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Application graph with resolved component placements.
     topology: ApplicationTopology,
     /// Assignments and boundaries for this deployment.
@@ -60,7 +61,7 @@ pub struct DeploymentPlan {
     /// Selected compilation targets by Federate.
     targets: BTreeMap<FederateId, TargetTriple>,
 }
-impl DeploymentPlan {
+impl Placement {
     /// Inspect the resolved graph.
     pub fn topology(&self) -> &ApplicationTopology {
         &self.topology
@@ -71,7 +72,7 @@ impl DeploymentPlan {
     }
     /// Reject a member of any other deployment, including another placement of this graph.
     pub fn contains(&self, member: &FederateHandle) -> bool {
-        Arc::ptr_eq(&self.owner, &member.owner)
+        self.owner == member.owner
     }
     /// Return the sole member of a local deployment, including the implicit host.
     pub fn local_member(&self) -> Option<FederateHandle> {
@@ -81,7 +82,7 @@ impl DeploymentPlan {
             .iter()
             .all(|p| p.federate() == id)
             .then(|| FederateHandle {
-                owner: self.owner.clone(),
+                owner: self.owner,
                 id: id.clone(),
             })
     }
@@ -108,11 +109,11 @@ impl DeploymentPlan {
 }
 
 /// Collect deployment choices without changing the graph.
-pub struct DeploymentBuilder<'a> {
+pub struct PlacementBuilder<'a> {
     /// Frozen graph whose instances need destinations.
     graph: &'a ApplicationTopology,
     /// Shared token for handles from this builder.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Declared Federate identities for duplicate detection.
     members: BTreeSet<FederateId>,
     /// Enclave identities reserved by explicit declarations.
@@ -124,12 +125,12 @@ pub struct DeploymentBuilder<'a> {
     /// Requested compilation targets by Federate.
     targets: BTreeMap<FederateId, TargetTriple>,
 }
-impl<'a> DeploymentBuilder<'a> {
+impl<'a> PlacementBuilder<'a> {
     /// Start an independent placement.
     pub fn new(graph: &'a ApplicationTopology) -> Self {
         Self {
             graph,
-            owner: Arc::new(()),
+            owner: PlacementOwner(new_owner()),
             members: BTreeSet::new(),
             explicit: BTreeSet::new(),
             assignments: BTreeMap::new(),
@@ -138,7 +139,7 @@ impl<'a> DeploymentBuilder<'a> {
         }
     }
     /// Place the complete graph in one local host Enclave.
-    pub fn local(graph: &'a ApplicationTopology) -> Result<DeploymentPlan, ResolveError> {
+    pub fn local(graph: &'a ApplicationTopology) -> Result<Placement, ResolveError> {
         let mut builder = Self::new(graph);
         let host = builder.federate("host")?;
         builder.default_destination(&host)?;
@@ -153,13 +154,13 @@ impl<'a> DeploymentBuilder<'a> {
             )));
         }
         Ok(FederateHandle {
-            owner: self.owner.clone(),
+            owner: self.owner,
             id,
         })
     }
     /// Reject Federate handles from another builder.
     fn check(&self, member: &FederateHandle) -> Result<(), ResolveError> {
-        if Arc::ptr_eq(&self.owner, &member.owner) {
+        if self.owner == member.owner {
             Ok(())
         } else {
             Err(ResolveError::ForeignHandle)
@@ -270,7 +271,7 @@ impl<'a> DeploymentBuilder<'a> {
         Ok(())
     }
     /// Resolve containment and classify network boundaries after membership is complete.
-    pub fn finish(self) -> Result<DeploymentPlan, ResolveError> {
+    pub fn finish(self) -> Result<Placement, ResolveError> {
         if self.graph.enclaves().next().is_some() {
             return Err(ResolveError::InvalidSelection(
                 "graph already contains explicit placement".into(),
@@ -328,7 +329,7 @@ impl<'a> DeploymentBuilder<'a> {
         }
         let topology = self.graph.placed(&instances)?;
         let placement = topology.place_enclaves(None, owners)?;
-        Ok(DeploymentPlan {
+        Ok(Placement {
             owner: self.owner,
             topology,
             placement,

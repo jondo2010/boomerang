@@ -219,7 +219,7 @@ fn wrapped_resources_preserve_storage_and_reserved_admission() {
         .unwrap();
     application.submit::<0>(73).unwrap();
     for _ in 0..1000 {
-        Application::step(&mut application).unwrap();
+        Steppable::step(&mut application).unwrap();
     }
     assert_eq!(application.bindings().seen, [73]);
     assert_eq!(STORAGE_CALLS.with(Cell::get), calls + 1);

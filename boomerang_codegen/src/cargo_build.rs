@@ -217,6 +217,21 @@ impl CargoBuild {
         )
     }
 
+    /// Generate a local deployment with compiler-sized native lease storage.
+    pub fn generate_hosted_local<'m>(
+        &self,
+        deployment: &crate::PortableDeployment<'_>,
+        member: impl Into<crate::Member<'m>>,
+        directives: &mut impl Write,
+    ) -> Result<PathBuf, CompilationError> {
+        self.publish_member(
+            deployment,
+            member.into(),
+            directives,
+            crate::application::MemberOutput::HostedLocal,
+        )
+    }
+
     /// Validate ownership before selecting a path or removing stale output.
     fn publish_member(
         &self,

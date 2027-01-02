@@ -1,4 +1,4 @@
-//! Shared callback projection and indexed command submission for live and portable execution.
+//! Shared callback projection and indexed command submission for runtime-compiled and portable execution.
 
 use super::*;
 use boomerang_runtime::{
@@ -6,32 +6,11 @@ use boomerang_runtime::{
     sched::machine::CallbackInputs,
     storage::{PayloadPool, PayloadSlot, Slot as Payload, TableStorage},
 };
-use boomerang_runtime_types::image::{ActionIndex, PortIndex, TransitionKind};
+use boomerang_runtime_types::image::{PortIndex, TransitionKind};
 use core::time::Duration;
 use tinymap::TinyMapRef;
 
-/// One resolved callback argument and its access to compiled resources.
-pub struct Parameter<'a, M> {
-    /// Paths and port indices for members of an indexed port collection.
-    pub members: M,
-    /// Operation that the callback can perform through this parameter.
-    pub role: Role,
-    /// Resolved resource path for this argument.
-    pub path: &'a str,
-    /// Port index for a scalar port binding.
-    pub port: Option<PortIndex>,
-    /// Action index for a timer or action binding.
-    pub timer: Option<ActionIndex>,
-    /// Whether the callback needs a present value for this argument.
-    #[cfg_attr(
-        not(feature = "portable"),
-        allow(
-            dead_code,
-            reason = "Only portable targets verify required inputs against a separate schema."
-        )
-    )]
-    pub required: bool,
-}
+use boomerang_runtime_types::binding::CallbackParameter;
 
 impl Slot<'_> {
     /// Empty slot before projection.
@@ -50,7 +29,7 @@ impl Member<'_> {
     };
 }
 
-/// Temporary caller-owned storage. The live lane and portable stack supply the same slices.
+/// Temporary caller-owned storage. The hosted worker and portable stack supply the same slices.
 pub(crate) struct FrameStorage<'a> {
     /// One slot per signature parameter.
     pub slots: &'a mut [Slot<'a>],
@@ -64,14 +43,16 @@ impl<'a> FrameStorage<'a> {
     pub fn project<
         V: PayloadSet,
         B: TableStorage<PayloadSlot, Payload<V>>,
-        M: AsRef<[(&'a str, PortIndex)]>,
+        P: AsRef<str>,
+        M: AsRef<[(P, PortIndex)]>,
+        R: Copy + Into<Role>,
         S: CommandSlots<Value = V>,
     >(
         self,
         inputs: CallbackInputs<'_>,
         pool: &'a PayloadPool<V, B>,
         tag: Tag,
-        sink: &'a BoundCommands<'a, M, S>,
+        sink: &'a BoundCommands<'a, P, M, R, S>,
     ) -> Option<Frame<'a>> {
         let parameters = sink.parameters;
         let slots = self.slots.get_mut(..parameters.len())?;
@@ -84,18 +65,19 @@ impl<'a> FrameStorage<'a> {
                 .ok()
         };
         for (slot, p) in slots.iter_mut().zip(parameters.values()) {
+            let role = p.role.into();
             let bank = p.members.as_ref();
             let (members, rest) = remaining.split_at_mut_checked(bank.len())?;
             remaining = rest;
-            for (member, &(path, port)) in members.iter_mut().zip(bank) {
-                member.path = path;
-                member.value = if p.role == Role::Read {
-                    read(port)?
+            for (member, (path, port)) in members.iter_mut().zip(bank) {
+                member.path = path.as_ref();
+                member.value = if role == Role::Read {
+                    read(*port)?
                 } else {
                     None
                 };
             }
-            let value: Option<&dyn Any> = match (p.role, p.timer) {
+            let value: Option<&dyn Any> = match (role, p.timer) {
                 (Role::Read, Some(action)) if inputs.action_present(action, tag) => {
                     Some(pool.get(inputs.action_value(action)?).ok()?.borrow())
                 }
@@ -109,8 +91,8 @@ impl<'a> FrameStorage<'a> {
             };
             *slot = Slot {
                 members,
-                path: p.path,
-                role: p.role,
+                path: p.path.as_ref(),
+                role,
                 value,
             };
         }
@@ -126,14 +108,15 @@ impl<'a> FrameStorage<'a> {
 }
 
 /// Submit commands through the same verified argument layout used for input projection.
-pub(crate) struct BoundCommands<'a, M, S> {
+pub(crate) struct BoundCommands<'a, P, M, R, S> {
     /// Only declared write and schedule arguments can produce commands.
-    pub parameters: TinyMapRef<'a, ArgumentIndex, Parameter<'a, M>>,
+    pub parameters: TinyMapRef<'a, ArgumentIndex, CallbackParameter<P, M, R>>,
     /// Reserves command slots before taking payload ownership.
     pub writer: Submission<S>,
 }
 
-impl<'a, M: AsRef<[(&'a str, PortIndex)]>, S: CommandSlots> Sink for BoundCommands<'a, M, S>
+impl<'a, P: AsRef<str>, M: AsRef<[(P, PortIndex)]>, R: Copy + Into<Role>, S: CommandSlots> Sink
+    for BoundCommands<'a, P, M, R, S>
 where
     S::Value: PayloadSet,
 {
@@ -141,7 +124,7 @@ where
         let p = self
             .parameters
             .get(target.argument)
-            .filter(|p| p.role == Role::Write)
+            .filter(|p| p.role.into() == Role::Write)
             .ok_or("unknown output")?;
         let port = match target.member {
             Some(index) => p.members.as_ref().get(index).map(|m| m.1),
@@ -159,13 +142,23 @@ where
         let action = self
             .parameters
             .get(target.argument)
-            .filter(|p| p.role == Role::Schedule)
+            .filter(|p| p.role.into() == Role::Schedule)
             .and_then(|p| p.timer)
             .ok_or("unknown action")?;
         self.writer
             .schedule(action, Duration::from_nanos(delay), || {
                 S::Value::take(value)
             })
+    }
+    #[cfg(feature = "replay")]
+    fn wake_at(&self, target: Destination<'_>, tag: Tag) -> ReactionResult {
+        let action = self
+            .parameters
+            .get(target.argument)
+            .filter(|p| p.role.into() == Role::Schedule)
+            .and_then(|p| p.timer)
+            .ok_or("unknown action")?;
+        self.writer.wake_at(action, tag)
     }
     fn command(&self, role: Role, _: &str, delay: u64, _: &mut dyn Any) -> ReactionResult {
         match role {

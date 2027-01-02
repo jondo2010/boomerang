@@ -116,6 +116,7 @@ fn compiled_levels(
         &topology.reactions().collect::<Vec<_>>(),
         &canonical_port_representatives(&topology),
         Some(&policies),
+        &[],
     )
     .unwrap()
 }
@@ -376,6 +377,7 @@ fn required_cycle_diagnostics_remain_stable_under_reaction_reordering() {
             reactions,
             &canonical_port_representatives(&topology),
             Some(&policies),
+            &[],
         )
         .unwrap_err()
     };
@@ -383,4 +385,126 @@ fn required_cycle_diagnostics_remain_stable_under_reaction_reordering() {
     reactions.reverse();
     assert!(matches!(original, CompileError::ReactionCycle { .. }));
     assert_eq!(original, compile(&reactions));
+}
+
+#[test]
+fn earliest_causal_paths_compose_delays_in_traversal_order() {
+    use crate::compiler::dependencies::Influence;
+    use boomerang_runtime_types::time::Tag;
+    use std::time::Duration;
+    let start = Tag::new(Duration::from_millis(2), 4);
+    let zero = Some(Duration::ZERO);
+    let positive = Some(Duration::from_millis(5));
+    for (first, second, competing, ms, step) in [
+        (None, None, false, 2, 4),
+        (None, zero, false, 2, 5),
+        (zero, positive, false, 7, 0),
+        (positive, zero, false, 7, 1),
+        (positive, zero, true, 2, 5),
+    ] {
+        let mut graph = Influence::default();
+        graph.add(0, 1, first);
+        graph.add(1, 2, second);
+        graph.add(1, 0, None);
+        graph.add(1, 3, None);
+        if competing {
+            graph.add(0, 2, zero);
+        }
+        let arrivals = graph.earliest(0, start).unwrap();
+        assert_eq!(arrivals[&2].0, Tag::new(Duration::from_millis(ms), step));
+        assert_eq!(arrivals[&3].0, arrivals[&1].0);
+    }
+    let mut graph = Influence::default();
+    graph.add(0, 1, zero);
+    assert!(graph
+        .earliest(0, Tag::new(Duration::ZERO, u64::MAX))
+        .is_err());
+}
+
+#[test]
+fn immediate_provider_waits_for_every_possible_writer() {
+    use crate::compiler::{deferred::RecordedProvider, BoundaryId, ConnectionSemantics};
+    let mut builder = fixture();
+    let shared = PortId::new("root/shared").unwrap();
+    // The canonical name sorts before the publication named in the feedback path.
+    let alias = PortId::new("root/free/alias").unwrap();
+    builder
+        .add_port(
+            alias.clone(),
+            ReactorId::new("root/free").unwrap(),
+            PortDirection::Output,
+            None,
+            0,
+            None,
+        )
+        .unwrap();
+    builder
+        .add_connection(
+            BoundaryId::new("alias").unwrap(),
+            alias,
+            shared.clone(),
+            ConnectionSemantics::Logical { after: None },
+        )
+        .unwrap();
+    let delivery = PortId::new("root/reply").unwrap();
+    builder
+        .add_port(
+            delivery.clone(),
+            ReactorId::new("root").unwrap(),
+            PortDirection::Input,
+            None,
+            1,
+            None,
+        )
+        .unwrap();
+    for owner in ["root/child", "root/other"] {
+        reaction(
+            &mut builder,
+            owner,
+            "publish",
+            ReactionOptions::default(),
+            true,
+        );
+    }
+    let provider = ReactionId::new("root/free/deliver").unwrap();
+    let consumer = ReactionId::new("root/consume").unwrap();
+    for (id, owner, flags) in [
+        (provider.clone(), "root/free", ReactionRelationFlags::EFFECT),
+        (consumer.clone(), "root", ReactionRelationFlags::TRIGGER),
+    ] {
+        builder
+            .add_reaction(
+                id,
+                ReactorId::new(owner).unwrap(),
+                [ReactionRelation::new(
+                    ReactionRelationTarget::Port(delivery.clone()),
+                    flags,
+                    0,
+                )],
+                ReactionOptions::default(),
+            )
+            .unwrap();
+    }
+    let topology = builder.finish().unwrap();
+    let policies = topology
+        .reactions()
+        .map(|(id, _)| (id.clone(), Policy::default()))
+        .collect();
+    let levels = levels(
+        &topology,
+        &StableEnclaveId::new("root").unwrap(),
+        &topology.reactions().collect::<Vec<_>>(),
+        &canonical_port_representatives(&topology),
+        Some(&policies),
+        &[RecordedProvider {
+            reaction: provider.clone(),
+            delivery,
+            prerequisites: vec![shared],
+        }],
+    )
+    .unwrap();
+    for owner in ["root/child", "root/other"] {
+        assert!(levels[&ReactionId::new(format!("{owner}/publish")).unwrap()] < levels[&provider]);
+    }
+    assert!(levels[&provider] < levels[&consumer]);
 }

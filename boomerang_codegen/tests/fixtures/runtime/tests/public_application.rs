@@ -12,7 +12,7 @@
 use boomerang_runtime::{
     error::{ExecutionError, SetupError},
     execution::{
-        application::Application,
+        application::Steppable,
         driver::{DriverStep, NoClock},
         failure::{DeterministicSignal, FailureSignal, WaitRegistration, WakeToken},
         setup::{ExecutionProfile, Pacing},
@@ -76,7 +76,7 @@ impl<const N: usize> FailureSignal for PlatformSignal<N> {
     }
 }
 
-fn turn<A: Application>(app: &mut A) -> Result<DriverStep, ExecutionError> {
+fn turn<A: Steppable>(app: &mut A) -> Result<DriverStep, ExecutionError> {
     app.step()
 }
 
@@ -86,7 +86,7 @@ fn named_factories_reach_authored_callbacks_and_platform_layouts() {
     let second = node::NodeState {
         own: OwnedState(37),
     };
-    let mut app = generated::Application::with_platform(
+    let mut app = generated::GeneratedApplication::with_platform(
         profile(),
         PlatformClock(91),
         PlatformSignal::<64>::default(),
@@ -97,7 +97,7 @@ fn named_factories_reach_authored_callbacks_and_platform_layouts() {
     )
     .unwrap();
     assert_eq!(INITIALIZERS.load(Ordering::SeqCst), 0);
-    assert_eq!(Application::clock(&app).0, 91);
+    assert_eq!(Steppable::clock(&app).0, 91);
 
     for _ in 0..10000 {
         if app.executed_invocations() == 7 {
@@ -118,7 +118,7 @@ fn named_factories_reach_authored_callbacks_and_platform_layouts() {
             (1u64 << 48) | (5 << 24) | 9
         ]
     );
-    Application::stop(
+    Steppable::stop(
         &mut app,
         StopRequest::Graceful {
             delay: core::time::Duration::ZERO,
@@ -145,7 +145,7 @@ fn incompatible_profile_skips_factories() {
             node::NodeState { own: OwnedState(5) }
         },
     };
-    let rejected = generated::Application::with_platform(
+    let rejected = generated::GeneratedApplication::with_platform(
         ExecutionProfile {
             allow_execute_late: true,
             ..profile()
@@ -162,7 +162,7 @@ fn incompatible_profile_skips_factories() {
 fn injected_signal_retains_first_failure_through_public_application() {
     let signal = PlatformSignal::<0>::default();
     let borrowed: &dyn FailureSignal = &signal;
-    let mut app = generated::Application::with_platform(
+    let mut app = generated::GeneratedApplication::with_platform(
         profile(),
         NoClock,
         borrowed,
@@ -172,24 +172,24 @@ fn injected_signal_retains_first_failure_through_public_application() {
         },
     )
     .unwrap();
-    let observed = FailureSignal::token(Application::signal(&app));
+    let observed = FailureSignal::token(Steppable::signal(&app));
     assert_eq!(
-        FailureSignal::register(Application::signal(&app), observed),
+        FailureSignal::register(Steppable::signal(&app), observed),
         WaitRegistration::Armed
     );
-    FailureSignal::publish(Application::signal(&app));
+    FailureSignal::publish(Steppable::signal(&app));
     assert_eq!(
-        FailureSignal::register(Application::signal(&app), observed),
+        FailureSignal::register(Steppable::signal(&app), observed),
         WaitRegistration::Ready
     );
-    assert!(FailureSignal::take_wake(Application::signal(&app)));
-    assert!(!FailureSignal::take_wake(Application::signal(&app)));
-    FailureSignal::latch(Application::signal(&app), ExecutionError::Platform);
+    assert!(FailureSignal::take_wake(Steppable::signal(&app)));
+    assert!(!FailureSignal::take_wake(Steppable::signal(&app)));
+    FailureSignal::latch(Steppable::signal(&app), ExecutionError::Platform);
     borrowed.latch(ExecutionError::Timing);
-    assert!(FailureSignal::take_wake(Application::signal(&app)));
-    assert!(!FailureSignal::take_wake(Application::signal(&app)));
+    assert!(FailureSignal::take_wake(Steppable::signal(&app)));
+    assert!(!FailureSignal::take_wake(Steppable::signal(&app)));
     assert_eq!(
-        FailureSignal::failure(Application::signal(&app)),
+        FailureSignal::failure(Steppable::signal(&app)),
         Some(ExecutionError::Platform)
     );
     let terminal = (0..10000).find_map(|_| match turn(&mut app).unwrap() {

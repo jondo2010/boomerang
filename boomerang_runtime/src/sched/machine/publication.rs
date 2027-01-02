@@ -209,11 +209,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
 
     /// Transfers a typed port from its accepted slot before the machine enables its dependants.
     #[inline]
-    fn install_retained_port(
+    fn install_retained_port<R: RetainedResults<E::Permits>>(
         &mut self,
         port: PortIndex,
         remaining: usize,
-        typed: &mut impl RetainedResults<E::Permits>,
+        typed: &mut R,
     ) -> Result<bool, ExecutionError> {
         let epoch = self.profile().epoch;
         let row = &mut self.storage.parts().ports[port].value;
@@ -229,6 +229,9 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             if let Some(error) = typed.failure_after_release() {
                 self.fail(error);
             }
+        }
+        if R::CAPTURE {
+            self.observe_accepted(typed, Accepted::Port(port, self.invocation_tag()))?;
         }
         Ok(true)
     }
@@ -256,12 +259,38 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             };
             return Err(ExecutionError::Invocation);
         }
-        self.apply_report_command(slot, command, tag)
+        self.apply_report_command(slot, command, tag, Some(typed))
+    }
+
+    /// Report only successful local commands. Ordinary runs use the same command dispatch directly.
+    #[inline(always)]
+    pub(super) fn apply_report_command<R: RetainedResults<E::Permits>>(
+        &mut self,
+        slot: BatchSlot,
+        command: Command,
+        resolved: Option<Tag>,
+        typed: Option<&mut R>,
+    ) -> Result<(), ExecutionError> {
+        if !R::CAPTURE {
+            return self.apply_command(slot, command, resolved);
+        }
+        let event = match command {
+            Command::SetPort { port, .. } => Some(Accepted::Port(port, self.invocation_tag())),
+            Command::Stop(request) if self.failure.is_none() && !self.lifecycle.delegated => {
+                Some(Accepted::Stop(request, self.invocation_tag()))
+            }
+            _ => None,
+        };
+        self.apply_command(slot, command, resolved)?;
+        if let (Some(binding), Some(event)) = (typed, event) {
+            self.observe_accepted(binding, event)?;
+        }
+        Ok(())
     }
 
     /// Publishes one accepted command using the canonical invocation row.
     #[inline(never)]
-    pub(super) fn apply_report_command(
+    fn apply_command(
         &mut self,
         slot: BatchSlot,
         command: Command,
@@ -299,23 +328,14 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                         return Err(error);
                     }
                 };
-                let uses_slot = !self.discards_scheduled(tag);
-                self.enqueue(action, tag, payload)?;
-                #[cfg(feature = "diagnostics")]
-                self.record(crate::diagnostics::Event::Admission {
-                    origin: "logical",
-                    target: EventTarget::Action(action),
-                    tag,
-                    sequence: uses_slot.then_some(self.sequence),
-                    outcome: if uses_slot { "accepted" } else { "discarded" },
-                });
-                #[cfg(feature = "telemetry")]
-                if let Some(state) = &self.observer.0 {
-                    state.add_scheduled_actions(1);
+                self.publish_action(slot, action, tag, payload)?;
+            }
+            #[cfg(feature = "replay")]
+            Command::WakeAt { action, tag } => {
+                if self.next_action_tag(action, tag)? != tag {
+                    return Err(ExecutionError::Timing);
                 }
-                if uses_slot {
-                    self.use_result_capacity(slot, true);
-                }
+                self.publish_action(slot, action, tag, None)?;
             }
             Command::SetPort { port, payload } => {
                 let current_port = payload.current_port();
@@ -323,7 +343,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
                     self.release = Some(payload);
                     return Err(ExecutionError::Invocation);
                 }
-                self.publish_delayed(slot, port, payload)?;
+                if self.prepared.image().has_delays() {
+                    self.publish_delayed(slot, port, payload)?;
+                } else {
+                    self.install_port(port, payload);
+                }
                 #[cfg(feature = "diagnostics")]
                 self.record_output(slot, port);
                 #[cfg(feature = "telemetry")]
@@ -348,7 +372,37 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
         Ok(())
     }
 
+    /// Insert an accepted action and charge only events inside the stop boundary.
+    #[inline(always)]
+    fn publish_action(
+        &mut self,
+        slot: BatchSlot,
+        action: ActionIndex,
+        tag: Tag,
+        payload: Option<PayloadHandle>,
+    ) -> Result<(), ExecutionError> {
+        let uses_slot = !self.discards_scheduled(tag);
+        self.enqueue(action, tag, payload)?;
+        #[cfg(feature = "diagnostics")]
+        self.record(crate::diagnostics::Event::Admission {
+            origin: "logical",
+            target: EventTarget::Action(action),
+            tag,
+            sequence: uses_slot.then_some(self.sequence),
+            outcome: if uses_slot { "accepted" } else { "discarded" },
+        });
+        #[cfg(feature = "telemetry")]
+        if let Some(state) = &self.observer.0 {
+            state.add_scheduled_actions(1);
+        }
+        if uses_slot {
+            self.use_result_capacity(slot, true);
+        }
+        Ok(())
+    }
+
     /// Shares the output payload among delayed destinations that precede the stop boundary.
+    #[inline(never)]
     fn publish_delayed(
         &mut self,
         slot: BatchSlot,

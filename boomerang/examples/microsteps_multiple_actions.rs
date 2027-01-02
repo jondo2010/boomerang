@@ -59,7 +59,7 @@ impl Destination {
 }
 
 fn main() -> anyhow::Result<()> {
-    let mut app = TopologyBuilder::new("microsteps_multiple_actions")?;
+    let mut app = ApplicationBuilder::immediate("microsteps_multiple_actions")?;
     app.component::<MicrostepsMultipleActions>("main", ())?;
     Runner::from_cli().dispatch(app.finish()?, |run| {
         // Inspect the child's final state to see microsteps 0, 1 and 2.

@@ -1,6 +1,6 @@
 [package]
 name = "cargo-boomerang"
-description = "Resource inspection and telemetry tools for Boomerang applications"
+description = "Recording inspection and comparison, resource inspection and telemetry tools for Boomerang applications"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -8,6 +8,9 @@ authors.workspace = true
 repository.workspace = true
 
 [features]
+default = ["compare"]
+## Inspect and compare Boomerang MCAP recordings.
+compare = ["dep:boomerang_mcap"]
 ## Add the monitor command for live telemetry.
 monitor = ["dep:boomerang_monitor", "dep:humantime"]
 
@@ -15,6 +18,7 @@ monitor = ["dep:boomerang_monitor", "dep:humantime"]
 document-features.workspace = true
 anyhow.workspace = true
 clap = { version = "4.2", features = ["derive"] }
+boomerang_mcap = { workspace = true, optional = true }
 boomerang_monitor = { workspace = true, optional = true }
 humantime = { workspace = true, optional = true }
 serde_json.workspace = true

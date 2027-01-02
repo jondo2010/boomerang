@@ -75,6 +75,12 @@ impl<S: CommandSlots> Submission<S> {
         })
     }
 
+    #[cfg(feature = "replay")]
+    /// Reserve a logical wakeup at a precise future tag.
+    pub fn wake_at(&self, action: ActionIndex, tag: Tag) -> Result {
+        self.append(|| Ok(StagedCommand::WakeAt { action, tag }))
+    }
+
     /// Validate the transition against the compiled mode effect.
     pub fn transition(&self, kind: TransitionKind) -> Result {
         let effect = self.mode.ok_or("missing mode effect")?;

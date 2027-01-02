@@ -4,13 +4,13 @@ Run these commands at the repository root. Use Rust 1.100 or later for the curre
 
 ## Shared declaration
 
-The [live entry point](live/src/main.rs) and [build script](generated/build.rs) call the same [topology function](shared/src/topology.rs).
+The [runtime-compiled entry point](live/src/main.rs) and [build script](generated/build.rs) call the same [topology function](shared/src/topology.rs).
 The [component module](shared/src/application.rs) imports `rx::prelude::*` in both crates. Cargo names the facade `rx`.
 The build script collects descriptions without calling state initializers.
 The target uses the same module paths and constructs each state after validation.
 For unit configuration, the target uses `Default` if the state omits `#[init]`.
 
-Use `TopologyBuilder::with_bounds` for generated storage limits.
+Use `ApplicationBuilder::with_bounds` for generated storage limits.
 Pass the finished graph and Cargo target to `boomerang_codegen::render::authored_schedule` for one local Enclave.
 This renderer supports unit, boolean and integer root configurations directly.
 For other root values, use a deterministic function available at the same path in both crates.
@@ -38,10 +38,10 @@ Hello checks state continuity between startup and shutdown.
 
 ## Reaction dispatch
 
-The [deployment example](../../boomerang/examples/deployment.rs) and [build script](../../examples/deployment/build.rs) share one [component module](../../examples/deployment/src/components.rs).
+The [deployment example](../../examples/deployment/src/bin/runtime.rs) and [build script](../../examples/deployment/build.rs) share one [component module](../../examples/deployment/src/components.rs).
 Both use `#[reactions]` and the same topology function.
 
-- Live execution resolves each name once when it builds the plan. It uses the local signature index for each callback.
+- Runtime-compiled execution resolves each name once when it builds the plan. It uses the local signature index for each callback.
 - Generated schedules from shared declarations select a typed method at compile time.
   The method name forms a type key, so the target can declare methods in a different order.
 - The scheduler keeps its own reaction indices. The compiler never stores the local signature index in a portable image.
@@ -92,12 +92,12 @@ Composite keys encode nesting, element order and array length. A key has a 256-b
 The compiler uses local `TypeId` values to check handles and detect conflicting keys.
 Only stable keys enter descriptor fingerprints. A key cannot prove equivalent representations across builds.
 
-Use `boomerang::TopologyBuilder` for live and generated execution.
+Use `boomerang::ApplicationBuilder` for runtime-compiled and generated execution.
 Call `component::<T>(name, config)` to obtain typed ports. Connect the ports before calling `finish()`.
-The frozen graph supports independent deployment plans through `DeploymentBuilder::new(graph.topology())`.
-For live execution, use `TopologyBuilder::new` with the hosted feature.
+The frozen graph supports independent deployment plans through `PlacementBuilder::new(graph.topology())`.
+For runtime-compiled execution, use `ApplicationBuilder::immediate` with the hosted feature.
 A manual implementation without a generated initializer registration needs `register::<T>` before its first use.
-Build scripts use `TopologyBuilder::with_bounds` for target metadata without host factories.
+Build scripts use `ApplicationBuilder::with_bounds` for target metadata without host factories.
 Call `graph.compile_for(target)` to obtain the schedule for `render::local_runner`.
 This call borrows the graph and leaves live factories available for subsequent execution.
 The [Snake build script](../../examples/snake/build.rs) shows explicit placement of generated component definitions.
@@ -163,7 +163,7 @@ cargo run -p authoring-live -- --fast-forward
 cargo run -p authoring-generated
 ```
 
-The live application compiles in process. It uses the native clock by default.
+The runtime-compiled application compiles in process. It uses the native clock by default.
 The generated application imports metadata during its build. Its target uses an allocator-free logical driver.
 The fast-forward run and generated run produce the same observations.
 
@@ -181,18 +181,18 @@ At 5 ns both timers fire in one activation.
 Native execution can drain additional periodic events up to the physical shutdown boundary.
 The native check validates every additional tick and requires exactly one observation at 5 ns.
 
-## Live examples and regression suites
+## Runtime-compiled examples and regression suites
 
 Each [public example](../../boomerang/examples) uses the shared CLI runner.
 Run one example with `cargo run -p boomerang --example gain -- --trace`.
 The [integration tests](../../boomerang/tests) group distinct behaviours across the examples.
 Use the [suite guide](../../boomerang/examples/README.md#regression-suites) to select a target.
-[Gain](../../boomerang/examples/gain.rs) uses the shared [TopologyBuilder](../../boomerang/src/topology.rs).
+[Gain](../../boomerang/examples/gain.rs) uses the shared [ApplicationBuilder](../../boomerang/src/topology.rs).
 Use `component::<I>(path, config)` to declare an implementation with an initializer.
 Connect typed handles through `instance.ports`. Retrieve nested handles through `app.ports(path)`.
 Hosted storage grows from initial sizing hints. Use `RunOptions::storage` for hard ceilings.
-Use `TopologyBuilder::register` for explicit child registrations.
-The build script supplies target bounds through `TopologyBuilder::with_bounds`. Each reactor declaration identifies its contract.
+Use `ApplicationBuilder::register` for explicit child registrations.
+The build script supplies target bounds through `ApplicationBuilder::with_bounds`. Each reactor declaration identifies its contract.
 The target reconstructs child configurations from parent resources before initialization.
 The hosted examples run without generated scheduler tables.
 
@@ -225,7 +225,7 @@ The [build script](generated/build.rs) imports metadata and emits an independent
 The parent writes 42 to its child at tag (0, 0).
 The child schedules a unit action and observes it once at (1 ns, 0).
 Both drivers check the delivery count and shutdown snapshot after execution.
-The live test also registers an unrelated implementation and omits the requested type.
+The runtime-compiled test also registers an unrelated implementation and omits the requested type.
 Assembly reports the missing implementation at `main/probe` before exposing the parent.
 The test registers the requested implementation and retries on the same application.
 The separate two-Gain application covers typed wiring, payloads and constructor selection.
@@ -276,7 +276,7 @@ The container supplies the gain factor once through `Child::new(2)`. One registr
 
 Use `[Output<T>; N]` for fixed lanes. Use `Bank<Input<T>>` for a hosted configured width.
 An `Input<[T; N]>` carries one payload. The aggregate `Inputs<T>` enumerates present lanes in numeric order.
-The [live example](../../boomerang/examples/port_bank_reaction.rs) preserves gaps through index 10.
+The [runtime-compiled example](../../boomerang/examples/port_bank_reaction.rs) preserves gaps through index 10.
 The [generated test](generated/tests/lanes.rs) checks sparse presence and distinct child configuration.
 
 ### Hosted child assembly
@@ -306,7 +306,7 @@ Sibling instances of the same type remain independent.
 
 ### Native execution and application timeouts
 
-`ConfiguredGraph::run` uses a monotonic clock. It has no default timeout.
+`ConfiguredTopology::run` uses a monotonic clock. It has no default timeout.
 Use `CompiledApplication::run` with `RunOptions` to set the timeout, worker limit and storage ceilings.
 The host limits parallel callbacks to the available processors and the compiled schedule width.
 Worker limit one uses the same scheduler and transfer requirements.
@@ -369,11 +369,11 @@ cargo test -p boomerang_codegen --test isolation --test runtime
 ```
 
 The allocation test covers runtime steady operations. The Arm symbol check covers the linked application.
-Live and portable dispatch share argument projection and indexed command routing.
-Live setup reserves frame storage for each worker and batch storage for parallel calls.
+Runtime-compiled and portable dispatch share argument projection and indexed command routing.
+Runtime-compiled setup reserves frame storage for each worker and batch storage for parallel calls.
 Portable execution uses fixed stack arrays.
 The manual `InvokeMethod::call` adapter builds a temporary argument table from named inputs.
-Live payload boxing, command growth and user callbacks can still allocate.
+Runtime-compiled payload boxing, command growth and user callbacks can still allocate.
 
 ## Production limits
 
@@ -382,7 +382,7 @@ Direct child projections use the same payload keys. The topology validates each 
 Generated schedules still supply target configuration separately. Keep it consistent with the parent’s declaration.
 Hosted assembly owns the original configuration. Its registry and configuration storage are absent from portable-only builds.
 The compiler checks the projected interface. It cannot compare arbitrary configuration values.
-Logical actions carry typed values. The live adapter also accepts ordinary physical input.
+Logical actions carry typed values. The runtime-compiled adapter also accepts ordinary physical input.
 Hosted event, command and payload storage grows within configured ceilings.
 The generated adapter uses compiler-sized arrays and typed state fields.
 The generator joins instance path segments with underscores after removing leading underscores from each segment.
@@ -443,13 +443,13 @@ They check wiring, timing, mode transitions, inputs and effects.
 The [repeated action fixture](shared/src/repeated.rs) checks payload order and move-only ownership across both execution paths.
 The [native input tests](live/tests/native.rs) check idle keepalive and split-reactor replies.
 The [input suite](../../boomerang/tests/inputs.rs) checks late replies and a reactor that handles its own replies.
-The [deployment example](../../boomerang/examples/deployment.rs) shares the [generated application declarations](../../examples/deployment/src/components.rs).
+The [deployment example](../../examples/deployment/src/bin/runtime.rs) shares the [generated application declarations](../../examples/deployment/src/components.rs).
 
 Run `cargo test -p boomerang_runtime --all-features --test steady_allocation -- --test-threads=1` for allocation stability.
 
 ## Initializer authority and failure
 
-Call `TopologyBuilder::stop_handle()` before the graph freezes.
+Call `ApplicationBuilder::stop_handle()` before the graph freezes.
 Pass the handle through the initializer configuration to a worker.
 The handle keeps idle execution alive until the worker drops it or requests a graceful stop.
 A request after termination fails. Reactions use `Stop` for ordered commands.

@@ -275,10 +275,11 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
 
     /// Delivers one current-tag event or selects the next work phase.
     #[inline]
-    pub(super) fn step_event(
+    pub(super) fn step_event<R: RetainedResults<E::Permits>>(
         &mut self,
         earliest: Option<Tag>,
         extra: &mut u32,
+        mut typed: Option<&mut R>,
     ) -> Result<WorkStep, ExecutionError> {
         let active = self.active_invocations() > 0;
         let can_fill = !active || self.can_fill_batch();
@@ -319,7 +320,15 @@ impl<'i, S: SchedulerStorage, E: EffectPolicy> Machine<'i, S, E> {
             if let Some(tag) = self.current {
                 if next == Some(tag) {
                     let event = self.storage.parts().events.pop().unwrap();
+                    let target = event.target;
                     self.deliver_event(event);
+                    if R::CAPTURE {
+                        if let (EventTarget::LocalPort(port), Some(binding)) =
+                            (target, typed.as_deref_mut())
+                        {
+                            self.observe_accepted(binding, Accepted::Port(port, tag))?;
+                        }
+                    }
                     let Phase::Propagate(action, triggers) = self.phase else {
                         return Ok(WorkStep::Progress);
                     };

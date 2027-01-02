@@ -6,12 +6,12 @@ The crate supports `no_std` applications without an allocator.
 Its default feature set is empty.
 Production dependencies select no executor, board, time driver, or critical-section implementation.
 
-## Application ownership
+## Steppable ownership
 
 The runtime's `ApplicationInstance` owns the concrete clock, signal, and reactor state.
 The generated application wraps that owner with named state factories and typed inputs.
 Its generated `ApplicationDefinition` supplies concrete storage types and compiled execution policies.
-The runner uses the separate `Application` control trait for execution.
+The runner uses the separate `Steppable` control trait for execution.
 Create an `EmbassyClock` with an execution epoch.
 Supply that clock and an `EmbassySignal` through the generated application's `with_platform` constructor.
 Codegen emits target measurements for the concrete storage, clock, and signal layouts.
@@ -22,13 +22,13 @@ Then await `run(&mut application)` inside an application-owned Embassy task.
 use boomerang_embassy::{run, EmbassyClock, EmbassySignal};
 use boomerang_runtime::{
     error::ExecutionError,
-    execution::application::Application,
+    execution::application::Steppable,
     sched::machine::Terminal,
 };
 
 async fn execute<A>(application: &mut A) -> Result<Terminal, ExecutionError>
 where
-    A: Application,
+    A: Steppable,
     A::Clock: AsRef<EmbassyClock>,
     A::Signal: AsRef<EmbassySignal>,
 {

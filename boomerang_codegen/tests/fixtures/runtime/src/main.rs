@@ -1,7 +1,7 @@
 //! Actual authored application process with separate setup and execution measurements.
 use boomerang_runtime::{
     execution::{
-        application::Application,
+        application::Steppable,
         driver::{DriverStep, NoClock},
         setup::{ExecutionProfile, Pacing},
         timing::Clock,
@@ -67,7 +67,7 @@ fn profile() -> ExecutionProfile {
     feature = "history-case",
     feature = "deadline-case"
 ))]
-fn records<C: Clock>(application: &mut generated::Application<C>, expected: usize) {
+fn records<C: Clock>(application: &mut generated::GeneratedApplication<C>, expected: usize) {
     for _ in 0..10000 {
         if TRACE_LEN.load(Ordering::SeqCst) as usize >= expected {
             return;
@@ -77,7 +77,7 @@ fn records<C: Clock>(application: &mut generated::Application<C>, expected: usiz
     panic!("authored callbacks did not produce the required records");
 }
 /// Stop through the actual lifecycle and require its retained terminal classification.
-fn stop<C: Clock>(application: &mut generated::Application<C>) {
+fn stop<C: Clock>(application: &mut generated::GeneratedApplication<C>) {
     application
         .stop(StopRequest::Graceful {
             delay: core::time::Duration::ZERO,
@@ -152,7 +152,7 @@ fn main() {
             allow_execute_late: true,
             ..profile()
         };
-        assert!(generated::Application::new(selected, NoClock).is_err());
+        assert!(generated::GeneratedApplication::new(selected, NoClock).is_err());
         assert_eq!(INITIALIZERS.load(Ordering::SeqCst), 0);
         eprintln!("SETUP_REJECTED {command} initializers=0");
         std::process::exit(23);
@@ -170,7 +170,7 @@ fn main() {
 ))]
 fn execute(_: &str) {
     begin();
-    let mut app = generated::Application::new(profile(), NoClock).unwrap();
+    let mut app = generated::GeneratedApplication::new(profile(), NoClock).unwrap();
     let setup = end();
     begin();
     for _ in 0..10000 {
@@ -204,7 +204,7 @@ fn execute(_: &str) {
 #[cfg(feature = "timer-case")]
 fn execute(_: &str) {
     begin();
-    let mut app = generated::Application::new(profile(), NoClock).unwrap();
+    let mut app = generated::GeneratedApplication::new(profile(), NoClock).unwrap();
     let setup = end();
     begin();
     records(&mut app, 4);
@@ -225,7 +225,7 @@ fn execute(_: &str) {
 #[cfg(feature = "modal-case")]
 fn execute(_: &str) {
     begin();
-    let mut app = generated::Application::new(profile(), NoClock).unwrap();
+    let mut app = generated::GeneratedApplication::new(profile(), NoClock).unwrap();
     let setup = end();
     begin();
     records(&mut app, 3);
@@ -238,7 +238,7 @@ fn execute(_: &str) {
 #[cfg(feature = "history-case")]
 fn execute(_: &str) {
     begin();
-    let mut app = generated::Application::new(profile(), NoClock).unwrap();
+    let mut app = generated::GeneratedApplication::new(profile(), NoClock).unwrap();
     let setup = end();
     begin();
     records(&mut app, 4);
@@ -254,7 +254,7 @@ fn execute(_: &str) {
     let mut selected = profile();
     selected.physical_mapping = true;
     begin();
-    let mut app = generated::Application::new(selected, Late).unwrap();
+    let mut app = generated::GeneratedApplication::new(selected, Late).unwrap();
     let setup = end();
     begin();
     records(&mut app, 1);
@@ -270,7 +270,7 @@ fn execute(_: &str) {
 #[cfg(feature = "reset-case")]
 fn execute(_: &str) {
     begin();
-    let mut app = generated::Application::new(profile(), NoClock).unwrap();
+    let mut app = generated::GeneratedApplication::new(profile(), NoClock).unwrap();
     let setup = end();
     begin();
     for _ in 0..10000 {

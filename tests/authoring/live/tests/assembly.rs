@@ -31,9 +31,10 @@ impl Alternative {
 
 #[derive(Resources)]
 struct Children {
+    // The alternative implementation comes first in declaration order and last in path order.
+    third: Child<ChildState>,
     first: Child<ChildState>,
     second: Child<ChildState>,
-    third: Child<ChildState>,
 }
 struct Root;
 impl Reactor for Root {

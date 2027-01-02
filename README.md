@@ -11,6 +11,7 @@ Boomerang runs deterministic reactive systems in logical time.
 
 Start with the [book](book/src/SUMMARY.md) to build a reactive application.
 See the [architecture](docs/architecture.md) for crate responsibilities and execution contracts.
+Use the [identity and storage design rules](docs/identity-and-storage.md) when contributing to the workspace.
 
 ## Run a runtime-compiled example
 

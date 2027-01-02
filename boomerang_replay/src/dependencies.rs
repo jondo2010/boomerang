@@ -30,6 +30,12 @@ pub struct DependencyPath {
 }
 
 impl DependencyPath {
+    /// Return the publication that must precede this delivery at the same tag.
+    /// An explicit zero delay advances the microstep and removes this prerequisite.
+    pub fn prerequisite_for(&self, delivery: &PortId) -> Option<&PortId> {
+        (&self.target == delivery && self.delays.is_empty()).then_some(&self.source)
+    }
+
     /// Earliest possible arrival, including any microsteps after the last positive delay.
     pub fn minimum_arrival(&self, publication: Tag) -> Result<Tag> {
         Ok(self

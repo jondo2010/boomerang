@@ -1,7 +1,7 @@
 //! Project lease borrows onto the same frame as live and closed typed applications.
 use super::RenderContext;
 use anyhow::{bail, Context};
-use boomerang_builder::compiler::ArgumentBinding;
+use boomerang_builder::authoring::Access;
 use boomerang_runtime_types::image::ReactionIndex;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
@@ -28,23 +28,23 @@ pub(super) fn call(
     let mut views = Vec::new();
     let mut outputs = Vec::new();
     let mut index = 0;
-    for arg in callback.method.bind_arguments(callback.arguments)? {
+    for arg in &callback.layout.parameters {
+        let path = arg.path.as_ref();
         let input = format_ident!("input{index}");
         let output = format_ident!("arg{index}");
-        let (role, path, value) = match arg {
-            ArgumentBinding::Read(path, _, _) | ArgumentBinding::ActionRead(path, _, _) => {
+        let (role, value) = match (arg.role, arg.port, arg.timer) {
+            (Access::Read, Some(_), None) | (Access::Read, None, Some(_)) => {
                 index += 1;
                 (
                     quote!(Read),
-                    path,
                     quote!(#input.map(|v| v as &dyn core::any::Any)),
                 )
             }
-            ArgumentBinding::Presence(path, _) => {
+            (Access::Presence, None, Some(_)) => {
                 index += 1;
-                (quote!(Presence), path, quote!(Some(&#input)))
+                (quote!(Presence), quote!(Some(&#input)))
             }
-            ArgumentBinding::Schedule(path, action) => {
+            (Access::Schedule, None, Some(action)) => {
                 index += 1;
                 let ty = context.path(
                     image.actions()[action]
@@ -67,9 +67,9 @@ pub(super) fn call(
                             })
                     }
                 });
-                (quote!(Schedule), path, quote!({ let _ = #input; None }))
+                (quote!(Schedule), quote!({ let _ = #input; None }))
             }
-            ArgumentBinding::Write(path, port) => {
+            (Access::Write, Some(port), None) => {
                 index += 1;
                 views.push(quote!(let #output = #output.writer();));
                 let ty = context.path(image.ports()[port].binding());
@@ -80,10 +80,10 @@ pub(super) fn call(
                         Ok(())
                     }
                 });
-                (quote!(Write), path, quote!({ let _ = #input; None }))
+                (quote!(Write), quote!({ let _ = #input; None }))
             }
-            ArgumentBinding::Tag => (quote!(Tag), "", quote!(None)),
-            ArgumentBinding::Stop => (quote!(Stop), "", quote!(None)),
+            (Access::Tag, _, _) => (quote!(Tag), quote!(None)),
+            (Access::Stop, _, _) => (quote!(Stop), quote!(None)),
             _ => bail!("unsupported routed parameter in {name}"),
         };
         slots.push(

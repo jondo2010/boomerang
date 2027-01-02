@@ -13,8 +13,7 @@ pub fn inputs(version: u64, delay: u64, codec: &str, reverse: bool) -> Deploymen
     let state_bytes = 64;
     let queue_capacity = 8;
     let implementation = "impl-a";
-    let mut draft = TopologyDraft::new("app").unwrap();
-    let topology = draft.records();
+    let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
     let mut bindings = Vec::new();
     let mut catalog = ImplementationCatalog::new();
     let mut placements = Vec::new();
@@ -117,7 +116,7 @@ pub fn inputs(version: u64, delay: u64, codec: &str, reverse: bool) -> Deploymen
             },
         )
         .unwrap();
-    let topology = draft.finish().unwrap();
+    let topology = topology.finish().unwrap();
     DeploymentInputs {
         topology,
         catalog,

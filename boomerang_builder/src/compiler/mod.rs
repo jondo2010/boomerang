@@ -63,21 +63,34 @@ mod packed;
 /// Canonical implementation and placement resolution.
 mod resolved;
 
-// The facade uses this transaction across the crate boundary. Application code
-// declares components through boomerang::ApplicationBuilder.
-#[doc(hidden)]
-pub use authoring::TopologyDraft;
+/// Reserve a process-local owner. No application data crosses this counter.
+fn try_new_owner() -> Result<std::num::NonZeroU64, TopologyBuildError> {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    let id = NEXT
+        .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
+        .map_err(|_| TopologyBuildError::IdentityExhausted)?;
+    Ok(std::num::NonZeroU64::new(id).expect("owner identities start at one"))
+}
+
+/// Infallible constructors must stop before an exhausted counter can reuse an identity.
+pub(crate) fn new_owner() -> std::num::NonZeroU64 {
+    try_new_owner().expect("builder owner identities exhausted")
+}
+
 pub use authoring::{
-    ArgumentBinding, ComponentDefinition, ComponentPorts, ComponentTopology, ComponentTree,
-    ConfiguredComponent, DeclarationError, Instance, PayloadSchema, PendingLink, ReactionArgument,
-    ReactionDeclaration, ReactionTrigger, ReactorDeclaration, ReactorField, TopologyAuthoringError,
-    TopologyEnclave, TopologyIdentity, TopologyInput, TopologyOutput,
+    ArgumentBinding, ComponentPorts, ComponentTree, ComponentTreeBuilder, ComponentWiring,
+    ConfiguredComponent, DeclarationError, Instance, InstanceDirectory, InstanceView,
+    PayloadSchema, PendingLink, PortView, ReactionArgument, ReactionDeclaration, ReactionTrigger,
+    ReactorDeclaration, ReactorField, TopologyAuthoringError, TopologyDraft, TopologyIdentity,
+    TopologyInput, TopologyOutput, TreeNode,
 };
 pub use compiled::{
     direct_binding_symbol, AuthoredCallback, BoundaryEndpointContract, CallbackArgument,
-    CompiledDeploymentValidationError, FederateSlice, GlobalFederationImage,
-    OwnedCompiledDeployment, OwnedEnclaveImage, OwnedFederateImage, OwnedRouteImage,
-    RequiredBinding, RequiredBindings, ResolvedInitializerAction, ResolvedInitializerCapabilities,
+    CallbackLayout, CompiledDeploymentValidationError, CompiledParameter, FederateSlice,
+    GlobalFederationImage, LocalObservations, LocalProgram, OwnedCompiledDeployment,
+    OwnedEnclaveImage, OwnedFederateImage, OwnedRouteImage, RequiredBinding, RequiredBindings,
+    ResolvedInitializerAction, ResolvedInitializerCapabilities,
 };
 pub use coordination::{CoordinationProjectionError, OwnedCoordinationProjection, OwnedRtiImage};
 pub use deployment::{
@@ -91,8 +104,8 @@ pub use identity::{
     StableEnclaveId, StablePath, StablePathSegment, StableText, TargetTriple,
     TransportCapabilityId,
 };
-pub use lower::{CompileError, LocalProgram, PrecedenceCause, ReactionPrecedence};
-pub(crate) use model::ApplicationTopologyBuilder;
+pub use lower::{CompileError, PrecedenceCause, ReactionPrecedence};
+pub use model::ApplicationTopologyBuilder;
 pub use model::{
     Action, ActionKind, ApplicationTopology, BankMember, ComponentInstance, Connection,
     ConnectionSemantics, Enclave, InvalidBankMember, Mode, ModeTransition, ModeTransitionKind,

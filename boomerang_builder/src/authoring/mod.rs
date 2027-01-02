@@ -5,7 +5,7 @@
 //!
 //! 1. Visit the public interface and private resources with a [`Collector`].
 //! 2. Pass the callback signatures to [`Collector::resolve`] to obtain a [`Plan`].
-//! 3. Call [`project`] to produce a [`ReactorDeclaration`](crate::compiler::ReactorDeclaration).
+//! 3. Call [`project`] to obtain the reactor builder and its child handles.
 //!
 //! # Select an input
 //!
@@ -59,7 +59,7 @@
 //!
 //! assert!(bind("").is_err());
 //! let plan = bind("temperature")?;
-//! assert_eq!(plan.methods[0].triggers(), &["temperature"]);
+//! assert_eq!(plan.methods().next().unwrap().triggers(), &["temperature"]);
 //! # Ok::<(), String>(())
 //! ```
 
@@ -68,8 +68,17 @@ mod lower;
 mod model;
 mod resolve;
 pub use collect::Collector;
-pub use lower::project;
+pub use lower::{project, ProjectedReactor};
 pub use model::*;
 
 mod application;
 pub use application::*;
+
+mod bank;
+pub(crate) use bank::BankResource;
+pub use bank::{Bank, BankProjection};
+mod reactor;
+pub use reactor::{
+    ChildHandle, FieldHandle, InputPort, OutputPort, ReactionBuilder, ReactorBuilder,
+};
+pub(crate) use reactor::{DeclaredField, DeclaredPort, DefinitionOwner};

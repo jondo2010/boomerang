@@ -48,7 +48,7 @@ type Install = Box<dyn FnOnce(&mut TopologyBuilder, &str) -> Result<()>>;
 
 /// Project Rust interface metadata without configuring the reactor.
 fn contract<P: Resource + PortField + 'static>(implementation: Option<TypeId>) -> Result<Contract> {
-    let mut fields = Vec::new();
+    let mut fields = crate::topology::InterfaceFields::default();
     P::declare("", &mut fields, P::payload_key)?;
     Ok(Contract::new::<P>(
         P::interface_contract(),

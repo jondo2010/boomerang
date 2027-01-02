@@ -170,6 +170,10 @@ fn immediate_feedback_blocks_consumption_and_reversed_precedence() -> Result<()>
     };
     assert!(authored()?.bind::<Forward>(&client, ())?.compile().is_err());
     let error = open()?.bind::<Forward>(&client, ())?.compile().unwrap_err();
+    assert!(matches!(
+        error.downcast_ref::<boomerang::builder::compiler::CompileError>(),
+        Some(boomerang::builder::compiler::CompileError::ReactionCycle { .. })
+    ));
     let detail = format!("{error:#}");
     assert!(
         detail.contains("cycle")

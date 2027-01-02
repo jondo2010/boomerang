@@ -5,11 +5,11 @@
 //! After termination, [`Run`] retains the reactor states and the identity needed to validate instance handles.
 
 use super::*;
-use crate::binding::{BoundCommands, FrameStorage, Parameter};
+use crate::binding::{BoundCommands, FrameStorage};
 #[cfg(feature = "replay")]
 use anyhow::Context;
 use boomerang_hosted::{
-    CaptureBinding, CommandRows, LocalStorage, PayloadRows, PreparedLocal, RunOutcome,
+    CaptureBinding, CommandRows, LocalResources, LocalStorage, PayloadRows, RunOutcome,
 };
 #[cfg(feature = "replay")]
 use boomerang_replay::Recorder;
@@ -20,21 +20,13 @@ use boomerang_runtime::{
     execution::{
         driver::{BatchCallbackOutcome, Bindings, CallbackAccess},
         invocation::*,
-        setup::*,
     },
     sched::{effects::*, machine::*},
     storage::{scheduler::*, BatchSlot, PayloadHandle, PayloadPool},
 };
 use bumpalo::{collections::Vec as BumpVec, Bump};
-use tinymap::{HeapSealedTinyMap, HeapTinyMapBuilder, TinyMap};
+use tinymap::{TinyMap, TinyMapRef};
 
-/// Maps runtime binding slots to validated symbol categories.
-struct Registry(Vec<BindingKind>);
-impl BindingRegistry for Registry {
-    fn kind(&self, s: BindingSlotIndex) -> Option<BindingKind> {
-        self.0.get(s.as_u32() as usize).copied()
-    }
-}
 /// Binds a callback to its state and resource indices.
 struct Call<'a> {
     /// Index of the owning reactor state.
@@ -44,7 +36,7 @@ struct Call<'a> {
     /// Whether this callback declares a direct effect.
     effect: bool,
     /// Dense argument layout borrowed from the compiled image.
-    parameters: HeapSealedTinyMap<ArgumentIndex, Parameter<'a, Vec<(&'a str, PortIndex)>>>,
+    parameters: &'a [CompiledParameter],
     /// Total number of bank members across this signature.
     members: usize,
 }
@@ -141,7 +133,7 @@ impl<'a, V: PayloadSet> Job<'a, V> {
     /// End all frame borrows before the lane publishes its result.
     fn invoke(&mut self, limit: usize) -> Result<(OutputOutcome, ReactionResult), Error> {
         self.lane.arena.reset();
-        let parameters = self.call.parameters.as_ref();
+        let parameters = TinyMapRef::from_slice(self.call.parameters);
         let sink = BoundCommands {
             parameters,
             writer: self.lane.pending.writer(limit, self.mode),
@@ -421,7 +413,7 @@ impl<V: PayloadSet + Send + Sync, C: CaptureBinding> Bindings<()> for Execution<
 /// Validate the entire export set and schedule before invoking the first factory.
 pub fn run<V: PayloadSet + Send + Sync>(
     program: &LocalProgram,
-    exports: BTreeMap<String, TypedExport<V>>,
+    exports: BTreeMap<ComponentInstanceId, TypedExport<V>>,
     pacing: Pacing,
 ) -> Result<Terminal> {
     Ok(run_with_timeout(program, exports, pacing, None)?.terminal)
@@ -448,7 +440,7 @@ pub struct Run {
     /// Validates instance handles before state extraction.
     pub(super) identity: Option<TopologyIdentity>,
     /// Owns final states until callers take them by instance.
-    states: BTreeMap<String, Callback>,
+    states: BTreeMap<ComponentInstanceId, Callback>,
 }
 impl Run {
     /// Counts for a completed input profile replay.
@@ -489,10 +481,10 @@ impl Run {
         if !self.identity.as_ref()?.owns(instance) {
             return None;
         }
-        let key = instance.id().to_string();
-        self.states.get(&key)?.state().downcast_ref::<I>()?;
+        let key = instance.id();
+        self.states.get(key)?.state().downcast_ref::<I>()?;
         self.states
-            .remove(&key)?
+            .remove(key)?
             .into_state()
             .downcast::<I>()
             .ok()
@@ -502,7 +494,7 @@ impl Run {
     /// Return `None` for an unknown path, a different implementation type or a state that the caller already took.
     pub fn state<I: ReactorImplementation>(&self, name: &str) -> Option<&I> {
         self.states
-            .get(&ReactorDeclaration::instance_id(name).ok()?.to_string())?
+            .get(&ReactorDeclaration::instance_id(name).ok()?)?
             .state()
             .downcast_ref()
     }
@@ -511,12 +503,13 @@ impl Run {
 /// The scheduler owns the ordering of events at the stop boundary.
 pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
     program: &LocalProgram,
-    exports: BTreeMap<String, TypedExport<V>>,
+    exports: BTreeMap<ComponentInstanceId, TypedExport<V>>,
     pacing: Pacing,
     timeout: Option<core::time::Duration>,
 ) -> Result<Run> {
     run_limited(
         program,
+        frame_bytes(program),
         exports,
         RunOptions {
             pacing,
@@ -528,9 +521,6 @@ pub fn run_with_timeout<V: PayloadSet + Send + Sync>(
 }
 /// Connects physical input producers and telemetry to one run.
 pub(crate) struct Inputs<V> {
-    /// Requested stable mode group paths before lowering.
-    #[cfg(feature = "persistence")]
-    pub(crate) groups: std::collections::BTreeSet<PortId>,
     /// Observation-only slots never enter runtime port storage.
     #[cfg(feature = "persistence")]
     pub(crate) modes: BTreeMap<ModeIndex, (PortIndex, String)>,
@@ -554,15 +544,13 @@ pub(crate) struct Inputs<V> {
     /// Receives physical samples and stop requests.
     pub(super) inbox: boomerang_hosted::LocalInbox<V>,
     /// Instance and action path for each producer ordinal.
-    pub(super) paths: Vec<(String, String)>,
+    pub(super) paths: Vec<(ComponentInstanceId, String)>,
 }
 impl<V> Default for Inputs<V> {
     fn default() -> Self {
         Self {
             #[cfg(feature = "replay")]
             replay: super::Playback::Off,
-            #[cfg(feature = "persistence")]
-            groups: Default::default(),
             #[cfg(feature = "persistence")]
             modes: Default::default(),
             #[cfg(feature = "replay")]
@@ -579,42 +567,42 @@ impl<V> Default for Inputs<V> {
         }
     }
 }
+/// Size the largest live frame once, using the facade's concrete slot and member types.
+pub(super) fn frame_bytes(program: &LocalProgram) -> usize {
+    let (image, _) = program.parts();
+    image
+        .reactions()
+        .keys()
+        .filter_map(|id| image.authored_callback(id))
+        .map(|callback| {
+            let layout = callback.layout;
+            layout.parameters.len() * size_of::<Slot>() + layout.members * size_of::<Member>()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
 /// Checks the local schedule and delay table before execution with the supplied limits.
 pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
     program: &LocalProgram,
-    exports: BTreeMap<String, TypedExport<V>>,
+    frame_bytes: usize,
+    exports: BTreeMap<ComponentInstanceId, TypedExport<V>>,
     options: RunOptions,
     inputs: Inputs<V>,
 ) -> Result<Run> {
     let (image, local) = program.parts();
     #[cfg(feature = "replay")]
-    let mut workers = Workers(inputs.workers.clone());
+    let mut inputs = inputs;
+    #[cfg(feature = "replay")]
+    let mut workers = boomerang_hosted::PrefetchWorkers::new(std::mem::take(&mut inputs.workers));
     let result = image.with_view(|view| {
         let view = LocalScheduleView::new(view, local.image())
             .map_err(|e| anyhow::anyhow!("{e:?}"))?
             .with_delays(program.delays())
             .ok_or_else(|| anyhow::anyhow!("invalid local delays"))?;
-        let slots = program.payload_slots();
         #[cfg(feature = "replay")]
         let inputs = {
-            let mut inputs = inputs;
-            if !workers.0.is_empty() {
-                let cancel = workers.cancellation();
-                for worker in &workers.0 {
-                    let wake = inputs.inbox.failure_handle();
-                    let cancel = cancel.clone();
-                    worker.start(Box::new(move || {
-                        cancel();
-                        let _ = wake.request();
-                    }))?;
-                }
-                if options.pacing == Pacing::Logical {
-                    let active = std::mem::take(&mut inputs.workers);
-                    inputs
-                        .inbox
-                        .on_refill(move || active.iter().all(|w| w.ready().is_ok()));
-                }
-            }
+            workers.start(&mut inputs.inbox, options.pacing)?;
             if let Some(mut monitor) = inputs.validation.take() {
                 #[cfg(feature = "hosted-tracing")]
                 let _attempt = monitor.span.clone().entered();
@@ -629,9 +617,9 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                 monitor.prepare(inputs.recording.take(), options.timeout.take());
                 let result = execute(
                     view,
-                    image,
+                    program,
+                    frame_bytes,
                     exports,
-                    slots,
                     options,
                     inputs,
                     monitor.as_mut(),
@@ -662,9 +650,9 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
             if let Some(mut deliveries) = inputs.deliveries.take() {
                 let mut run = execute(
                     view,
-                    image,
+                    program,
+                    frame_bytes,
                     exports,
-                    slots,
                     options,
                     inputs,
                     deliveries.as_mut(),
@@ -694,22 +682,38 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
                         cancel();
                         let _ = wake.request();
                     })?;
-                    let mut run = execute(view, image, exports, slots, options, inputs, recording)
-                        .map_err(|error| match failure.error() {
-                            Some(cause) => error.context(cause),
-                            None => error,
-                        })?;
+                    let mut run = execute(
+                        view,
+                        program,
+                        frame_bytes,
+                        exports,
+                        options,
+                        inputs,
+                        recording,
+                    )
+                    .map_err(|error| match failure.error() {
+                        Some(cause) => error.context(cause),
+                        None => error,
+                    })?;
                     let recorder = run.recording.take().context("missing active recorder")?;
                     // A failed input reread must leave the previous destination intact.
                     workers.finish()?;
                     run.streaming = Some(Box::new(recorder.finish_streaming()?));
                     return Ok(run);
                 }
-                return execute(view, image, exports, slots, options, inputs, recording);
+                return execute(
+                    view,
+                    program,
+                    frame_bytes,
+                    exports,
+                    options,
+                    inputs,
+                    recording,
+                );
             }
             inputs
         };
-        execute(view, image, exports, slots, options, inputs, ())
+        execute(view, program, frame_bytes, exports, options, inputs, ())
     })?;
     #[cfg(feature = "replay")]
     {
@@ -723,235 +727,131 @@ pub(super) fn run_limited<V: PayloadSet + Send + Sync>(
     result
 }
 
-/// Ensure every exit path joins storage workers, including partial startup and unwind.
-#[cfg(feature = "replay")]
-struct Workers(Vec<std::sync::Arc<dyn boomerang_replay::Prefetch>>);
-#[cfg(feature = "replay")]
-impl Workers {
-    /// Wake logical waits on every queue when any background operation fails.
-    fn cancellation(&self) -> impl Fn() + Clone + Send + Sync + 'static {
-        let peers: std::sync::Arc<[_]> = self.0.iter().map(std::sync::Arc::downgrade).collect();
-        move || {
-            for worker in peers.iter().filter_map(std::sync::Weak::upgrade) {
-                worker.cancel();
-            }
-        }
-    }
-
-    /// Signal every worker before waiting for any one of them.
-    fn shutdown(&self) {
-        for worker in &self.0 {
-            worker.cancel();
-        }
-        for worker in &self.0 {
-            worker.stop();
-        }
-    }
-
-    /// Join before checking errors to include failures racing with shutdown.
-    fn finish(&mut self) -> Result<()> {
-        self.shutdown();
-        let active = std::mem::take(&mut self.0);
-        active.iter().try_for_each(|worker| worker.status())
-    }
-}
-#[cfg(feature = "replay")]
-impl Drop for Workers {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
 /// Checks exports against the image before state construction and dispatch.
 fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
     image: LocalScheduleView<'_>,
-    compiled: &OwnedEnclaveImage,
-    mut exports: BTreeMap<String, TypedExport<V>>,
-    payload_slots: u32,
+    program: &LocalProgram,
+    frame_bytes: usize,
+    exports: BTreeMap<ComponentInstanceId, TypedExport<V>>,
     options: RunOptions,
     inputs: Inputs<V>,
     capture: C,
 ) -> Result<Run> {
+    let (compiled, _) = program.parts();
+    let payload_slots = program.payload_slots();
     let RunOptions {
         pacing,
-        timeout,
         storage: limits,
         ..
     } = options;
     // State construction consumes exports in BTreeMap order.
-    let instances = exports
-        .keys()
-        .enumerate()
-        .map(|(index, name)| (name.clone(), index))
-        .collect::<BTreeMap<_, _>>();
+    let instances = exports.keys().cloned().collect::<Vec<_>>();
     ensure!(
         compiled.reactor_declarations().count() == exports.len(),
         "instance set mismatch"
     );
     for (component, declaration, bounds) in compiled.reactor_declarations() {
-        let name = component.to_string();
+        let name = component;
         let e = exports
-            .get(&name)
+            .get(name)
             .ok_or_else(|| anyhow::anyhow!("instance set mismatch"))?;
         ensure!(
             pacing == Pacing::Native || !e.requires_clock,
             "initializer at {name} requires native pacing for #[clock]"
         );
-        for child in &e.children {
-            let path = e
-                .identity
-                .0
-                .field_path(component.path(), &child.path)?
-                .to_string();
+        // Child keys are local to a declaration. Check field order before using them.
+        ensure!(
+            declaration == e.identity.0.as_ref() && bounds == e.identity.1,
+            "incompatible export for {name}"
+        );
+        for (key, child) in e.children.iter() {
+            let path = program
+                .child_id(component, key)
+                .ok_or_else(|| anyhow::anyhow!("unknown child {name}/{}", child.path))?;
             ensure!(
                 exports
-                    .get(&path)
+                    .get(path)
                     .is_some_and(|export| export.implementation == child.implementation),
                 "incompatible child {path}"
             );
         }
-        ensure!(
-            declaration == &e.identity.0 && bounds == e.identity.1,
-            "incompatible export for {name}"
-        );
     }
     ensure!(
-        pacing == Pacing::Native
-            || !compiled.reactor_declarations().any(|(_, decl, _)| decl
-                .fields
-                .iter()
-                .any(|f| matches!(f, ReactorField::Physical(..)))),
+        pacing == Pacing::Native || !program.has_physical_actions(),
         "physical actions require native pacing"
     );
-    let mut destinations = BTreeMap::new();
-    let mut registry = Registry(Vec::new());
-    let bindings = compiled
-        .required_bindings()
-        .iter()
-        .map(|b| (b.component().to_string(), b.symbol()))
-        .collect::<Vec<_>>();
-    for (name, symbol) in &bindings {
-        registry.0.push(
-            *exports
-                .get(name)
-                .and_then(|e| e.symbols.get(symbol))
-                .ok_or_else(|| anyhow::anyhow!("missing export {name}.{symbol}"))?,
-        );
+    let bindings = program.binding_symbols();
+    let mut kinds = Vec::with_capacity(bindings.len());
+    let mut methods = TinyMap::<BindingSlotIndex, _>::with_capacity(bindings.len());
+    for (slot, (name, symbol)) in bindings.iter() {
+        let binding = exports
+            .get(name)
+            .and_then(|export| export.symbols.get(symbol))
+            .ok_or_else(|| anyhow::anyhow!("missing export {name}.{symbol}"))?;
+        let (kind, method) = match binding {
+            ExportedBinding::Resource(kind) => (*kind, None),
+            ExportedBinding::Reaction(method) => (BindingKind::Reaction, Some(method.as_ref())),
+        };
+        kinds.push(kind);
+        let key = methods.insert(method);
+        debug_assert_eq!(key, slot);
     }
     let mut calls = TinyMap::new();
-    let mut frame_bytes = 0;
-    ensure!(
-        image.enclave().reactions().len() == compiled.callback_arguments().len(),
-        "reaction count mismatch"
-    );
     for (id, row) in image.enclave().reactions().iter() {
-        let (name, symbol) = bindings
-            .get(row.binding().as_u32() as usize)
-            .ok_or_else(|| anyhow::anyhow!("missing callback"))?;
-        let instance = *instances
-            .get(name)
-            .ok_or_else(|| anyhow::anyhow!("unknown instance"))?;
-        let method = exports
-            .get_mut(name)
-            .and_then(|e| e.methods.remove(symbol))
+        let method = methods[row.binding()]
+            .take()
             .ok_or_else(|| anyhow::anyhow!("unknown callback"))?;
-        ensure!(
-            method.owner() == exports[name].implementation,
-            "wrong implementation"
-        );
         let callback = compiled
             .authored_callback(id)
-            .ok_or_else(|| anyhow::anyhow!("missing reaction {}", method.id()))?;
+            .ok_or_else(|| anyhow::anyhow!("missing reaction {}", method.id))?;
         ensure!(
-            callback.method.name == method.id(),
+            callback.method.name == method.id,
             "incompatible reaction {}",
-            method.id()
+            method.id
         );
-        let mut parameters = HeapTinyMapBuilder::heap();
-        let mut members = 0;
-        let bindings = callback.method.bind_arguments(callback.arguments)?;
+        let layout = callback.layout;
+        let instance = layout.instance;
+        let parameters = &layout.parameters;
+        let members = layout.members;
         ensure!(
-            bindings.len() == method.args().len(),
+            parameters.len() == method.roles.len(),
             "incompatible argument count"
         );
-        for (binding, (_, role)) in bindings.into_iter().zip(method.args()) {
-            let mut bank = Vec::new();
-            let (path, port, timer, required) = match binding {
-                ArgumentBinding::ActionRead(path, action, required) => {
-                    destinations.insert((name.clone(), path.to_owned()), action);
-                    (path, None, Some(action), required)
-                }
-                ArgumentBinding::Schedule(path, action)
-                | ArgumentBinding::Presence(path, action) => (path, None, Some(action), false),
-                ArgumentBinding::Read(path, port, required) => (path, Some(port), None, required),
-                ArgumentBinding::Write(path, port) => (path, Some(port), None, false),
-                ArgumentBinding::Bank {
-                    path,
-                    write,
-                    members: ports,
-                } => {
-                    ensure!(write == (*role == Role::Write), "incompatible bank {path}");
-                    members += ports.len();
-                    bank = ports;
-                    (path, None, None, false)
-                }
-                ArgumentBinding::Transition(path, _) => (path, None, None, false),
-                ArgumentBinding::Tag | ArgumentBinding::Stop => ("", None, None, false),
-            };
-            for key in port.into_iter().chain(bank.iter().map(|m| m.1)) {
-                match role {
-                    Role::Read => ensure!(
-                        image.enclave().reaction_use_ports(id).contains(&key),
-                        "undeclared read"
-                    ),
-                    Role::Write => ensure!(
-                        image.enclave().reaction_effect_ports(id).contains(&key),
-                        "undeclared write"
-                    ),
-                    _ => bail!("invalid port argument {path}"),
-                }
-            }
-            parameters
-                .try_insert(Parameter {
-                    path,
-                    role: *role,
-                    members: bank,
-                    port,
-                    timer,
-                    required,
-                })
-                .map_err(|_| anyhow::anyhow!("callback argument capacity"))?;
+        for (parameter, role) in parameters.iter().zip(&method.roles) {
+            ensure!(
+                Role::from(parameter.role) == *role,
+                "incompatible argument {}",
+                parameter.path
+            );
         }
-        let parameters = parameters.seal();
-        frame_bytes =
-            frame_bytes.max(parameters.len() * size_of::<Slot>() + members * size_of::<Member>());
         #[cfg(feature = "hosted-tracing")]
-        tracing::debug!(target: "boomerang::reaction", event="bind",instance, path = name.as_str(), reaction = id.as_u32(),method=method.id());
+        tracing::debug!(
+            target: "boomerang::reaction",
+            event = "bind",
+            instance,
+            path = bindings[row.binding()].0.to_canonical_string().as_str(),
+            reaction = id.as_u32(),
+            method = method.id,
+        );
         let key = calls.insert(Call {
             instance,
-            method: method.index(),
-            effect: method.effect(),
+            method: method.index,
+            effect: method.effect,
             parameters,
             members,
         });
         debug_assert_eq!(key, id);
     }
 
-    let mut commands = Vec::new();
     let initial = image.local().capacities.commands_per_invocation as usize;
-
-    commands.try_reserve(initial)?;
     let mut storage = LocalStorage::new(&image, limits)?;
-    let rows = storage.bind(&image)?;
-    let width = boomerang_hosted::ParallelWorkers::local_width(
-        image.local().capacities.active_invocations as usize,
-        options.workers,
-    );
-    let mut prepared = PreparedLocal::with_width(image, &registry, pacing, timeout, rows, width)?;
-    let pool = PayloadPool::new(
-        prepared.epoch(),
-        PayloadRows::new(payload_slots as usize, limits.payloads)?,
-    )?;
-    let workers = boomerang_hosted::ParallelWorkers::new(width)?;
+    let LocalResources {
+        mut prepared,
+        commands,
+        pool,
+        workers,
+        width,
+    } = storage.prepare::<V, anyhow::Error>(image, kinds, options, payload_slots)?;
     let batch = if width > 1 {
         scratch(width * size_of::<Job<V>>() + exports.len() * size_of::<Option<&mut Callback>>())?
     } else {
@@ -964,9 +864,8 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
         .paths
         .iter()
         .map(|p| {
-            destinations
-                .get(p)
-                .copied()
+            program
+                .input_action(p)
                 .ok_or_else(|| anyhow::anyhow!("physical action requires a value binding"))
         })
         .collect::<Result<Vec<_>>>()?;
@@ -1029,7 +928,7 @@ fn execute<V: PayloadSet + Send + Sync, C: CaptureBinding>(
             identity: None,
             overwrote_present_output: bindings.overwrote_present_output,
             terminal,
-            states: instances.into_keys().zip(bindings.states).collect(),
+            states: instances.into_iter().zip(bindings.states).collect(),
         }),
         RunOutcome::Pending { wait, .. } => bail!("unresolved prerequisite {wait:?}"),
     }

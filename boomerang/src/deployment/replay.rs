@@ -1,7 +1,9 @@
 //! Project recording selectors and bind incoming deliveries to typed Rust reactors.
 use super::*;
 use crate::{
-    builder::compiler::{ObservationPoint, ReactorDeclaration, TopologyInput, TopologyOutput},
+    builder::compiler::{
+        LocalObservations, ObservationPoint, ReactorDeclaration, TopologyInput, TopologyOutput,
+    },
     CompiledApplication, PortPayload, Recording, Stream,
 };
 use anyhow::{ensure, Context};
@@ -226,8 +228,8 @@ impl<'a> Deployment<'a> {
                     let prerequisites = setup
                         .paths
                         .iter()
-                        .filter(|path| path.delays.is_empty() && &path.target == edge.destination)
-                        .map(|path| path.source.clone())
+                        .filter_map(|path| path.prerequisite_for(edge.destination))
+                        .cloned()
                         .collect();
                     setup.providers.sources.push(deferred::RecordedProvider {
                         reaction: provider::delivery_reaction(&source)?,
@@ -284,13 +286,14 @@ impl<'a> Deployment<'a> {
             }
             None => None,
         };
-        #[cfg(feature = "persistence")]
-        {
-            graph.inputs.groups = groups;
-        }
+        let observations = LocalObservations {
+            #[cfg(feature = "persistence")]
+            groups,
+            ..Default::default()
+        };
         graph.inputs.workers = workers;
         graph.inputs.replay = mode;
-        graph.compile_observed(capture, validation, counts)
+        graph.compile_observed(observations, capture, validation, counts)
     }
 }
 
@@ -311,26 +314,7 @@ impl Application {
                 delays: relation.delays,
             })
             .collect();
-        let implementations = graph
-            .selections
-            .iter()
-            .filter(|binding| {
-                // Auxiliary playback reactors have no declared root.
-                reference.roots.iter().any(|root| {
-                    binding
-                        .component()
-                        .path()
-                        .segments()
-                        .starts_with(root.path().segments())
-                })
-            })
-            .map(|binding| {
-                (
-                    binding.component().clone(),
-                    binding.implementation().clone(),
-                )
-            })
-            .collect();
+        let implementations = reference.implementations(&graph.authored);
         Ok(DependencySummary {
             application: graph.topology().application_id().clone(),
             contracts: self

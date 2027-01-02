@@ -1,5 +1,7 @@
 # Boomerang architecture
 
+Follow the [identity and storage design rules](identity-and-storage.md) when choosing IDs, handles, keys and containers.
+
 A **reactor** owns application state. A **reaction** describes when a method can run and which resources it can use.
 An **Enclave** groups reactor instances under one scheduler. A **Federate** groups Enclaves under one local coordinator.
 A deployment assigns the application to one or more Federates.
@@ -52,6 +54,63 @@ Within one image, a typed index such as `ReactionIndex` addresses a dense table.
 Recompilation can change these indices. Never persist them as component identities.
 [`boomerang_runtime_types`](../boomerang_runtime_types/src/image/mod.rs) defines the image contract and checked views for both compiler and runtime.
 
+### Reactor authoring
+
+Manual authoring and facade projection use the same [ReactorBuilder](../boomerang_builder/src/authoring/reactor.rs).
+Typed bank methods, facade projection, and deferred interfaces share [ReactorBuilder::register_bank_member](../boomerang_builder/src/authoring/bank.rs).
+Registration processes one member at a time to preserve declaration order across grouped ports.
+The [resolver](../boomerang_builder/src/authoring/resolve.rs) selects resource and bank keys for each trigger and argument.
+The [projection](../boomerang_builder/src/authoring/lower.rs) maps those keys to declaration handles.
+`Plan::children()` and `Plan::fields()` provide read-only access in declaration order.
+`Plan::methods()` iterates borrowed method views. Each view resolves bank members through the plan’s field keys.
+The builder checks handle ownership before it accepts a reaction.
+It materializes a named `ReactorDeclaration` for descriptor validation. Explicit imports enter at this boundary.
+
+Hosted and metadata frontends collect components in [ComponentTreeBuilder](../boomerang_builder/src/compiler/authoring/directory.rs).
+The collector assigns each direct child a `ChildKey` within its parent plan.
+Each child port retains that key in `Field::child`.
+`ProjectedReactor` pairs the builder with a table of `ChildHandle` values indexed by that key.
+Both frontends use the key to pair each configuration with its handle for `insert_child`.
+Use `TopologyDraft::install` for a single component.
+Use `TopologyDraft::install_tree` for a hierarchy with one root.
+The draft installs parents before children and validates links before it publishes the tree.
+Both methods commit implementation selections only after successful projection.
+The facade retains the Rust factories and target initializer bindings.
+
+`TopologyDraft::finish()` returns an `AuthoredApplication` with the topology, implementation catalog, and selections.
+Use `finish_topology()` only when the consumer needs the structural graph alone.
+For explicit compiler records, use `ApplicationTopologyBuilder` directly.
+This builder constructs an `ApplicationTopology` without configured reactor declarations.
+
+### Ownership of local compilation
+
+The facade pairs typed Rust factories and inputs with the builder’s [AuthoredApplication](../boomerang_builder/src/authoring/application.rs).
+Hosted execution and [local code generation](../boomerang_codegen/src/render/authored.rs) both use `AuthoredApplication::compile_local`.
+The hosted entry point selects the current machine and enables automatic lane selection.
+The generator supplies the requested target and portable options.
+Both paths produce a [LocalProgram](../boomerang_builder/src/compiler/compiled/program.rs).
+The facade’s [CompiledSchedule](../boomerang/src/hosted/application.rs) retains the program and the requirements for reuse.
+Hosted exports and retained states use `ComponentInstanceId` as their key.
+Factory construction and callback layout assignment use the same instance order.
+`LocalProgram::child_id` maps each parent and local `ChildKey` to a stable `ComponentInstanceId` in declaration order.
+Hosted preflight verifies the parent declaration before it uses these keys to check child implementations.
+
+Each hosted export supplies one symbol table for resources, reactions, and deadline handlers.
+Preflight resolves each required symbol once per run.
+It uses `BindingSlotIndex` to match reactions to methods and checks their argument roles before initialization.
+
+The compiler assigns port and mode indices during lowering.
+It produces observation mappings only on request. Mode observations use slots outside runtime port storage.
+The builder [resolves callback layouts](../boomerang_builder/src/compiler/compiled/layout.rs) once per image.
+Each layout records the state position, parameter access, port and action indices, and bank members.
+Hosted dispatch borrows these rows. Code generation emits equivalent static rows for portable targets.
+The facade sizes each callback lane when it creates the reusable schedule.
+The facade binds typed observations and checks the concrete Rust factory types before reuse.
+[Replay](../boomerang_replay/src/dependencies.rs) identifies same-tag prerequisites for both provider scheduling and delivery checks.
+The [hosted adapter](../boomerang_hosted/src/local/resources.rs) validates binding kinds through the runtime before reactor initialization.
+It reserves scheduler storage, command buffers, the payload pool and native workers for live execution.
+It also [coordinates indexed readers](../boomerang_hosted/src/prefetch.rs) through startup, cancellation and shutdown.
+
 ### Logical observation points
 
 [`boomerang_identity`](../boomerang_identity/src/lib.rs) defines stable identities independently of the builder and runtime.
@@ -102,7 +161,7 @@ It excludes live capture, distributed recording, streaming workers and restorati
 ### Physical sender bindings
 
 A reactor initializer can request a sender for a local physical action.
-The [builder](../boomerang_builder/src/compiler/authoring/import.rs) checks each payload type and records the action slots in initializer parameter order.
+The [builder](../boomerang_builder/src/compiler/authoring/validation.rs) checks each payload type and records the action slots in initializer parameter order.
 The [compiler](../boomerang_builder/src/compiler/lower/enclave.rs) resolves those slots to action indices for each instance in its Enclave.
 
 The hosted adapter connects each sender to the execution owner's [inbox](../boomerang_hosted/src/ingress/local.rs).

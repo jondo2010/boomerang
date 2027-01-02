@@ -1,15 +1,16 @@
 //! Typed placement over a frozen graph. Tokens never enter persistent identities.
 use super::*;
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    sync::Arc,
-};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// Process-local issuer shared by a placement builder and its finished placement.
+#[derive(Debug, Copy, Clone, Eq, PartialEq)]
+struct PlacementOwner(std::num::NonZeroU64);
 
 /// A Federate selected in one deployment.
 #[derive(Clone, Debug)]
 pub struct FederateHandle {
     /// Token for the deployment builder that issued this handle.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Stable identity of the selected Federate.
     id: FederateId,
 }
@@ -52,7 +53,7 @@ impl From<&EnclaveHandle> for Destination {
 #[derive(Debug)]
 pub struct Placement {
     /// Token for Federate handles accepted by this plan.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Application graph with resolved component placements.
     topology: ApplicationTopology,
     /// Assignments and boundaries for this deployment.
@@ -71,7 +72,7 @@ impl Placement {
     }
     /// Reject a member of any other deployment, including another placement of this graph.
     pub fn contains(&self, member: &FederateHandle) -> bool {
-        Arc::ptr_eq(&self.owner, &member.owner)
+        self.owner == member.owner
     }
     /// Return the sole member of a local deployment, including the implicit host.
     pub fn local_member(&self) -> Option<FederateHandle> {
@@ -81,7 +82,7 @@ impl Placement {
             .iter()
             .all(|p| p.federate() == id)
             .then(|| FederateHandle {
-                owner: self.owner.clone(),
+                owner: self.owner,
                 id: id.clone(),
             })
     }
@@ -112,7 +113,7 @@ pub struct PlacementBuilder<'a> {
     /// Frozen graph whose instances need destinations.
     graph: &'a ApplicationTopology,
     /// Shared token for handles from this builder.
-    owner: Arc<()>,
+    owner: PlacementOwner,
     /// Declared Federate identities for duplicate detection.
     members: BTreeSet<FederateId>,
     /// Enclave identities reserved by explicit declarations.
@@ -129,7 +130,7 @@ impl<'a> PlacementBuilder<'a> {
     pub fn new(graph: &'a ApplicationTopology) -> Self {
         Self {
             graph,
-            owner: Arc::new(()),
+            owner: PlacementOwner(new_owner()),
             members: BTreeSet::new(),
             explicit: BTreeSet::new(),
             assignments: BTreeMap::new(),
@@ -153,13 +154,13 @@ impl<'a> PlacementBuilder<'a> {
             )));
         }
         Ok(FederateHandle {
-            owner: self.owner.clone(),
+            owner: self.owner,
             id,
         })
     }
     /// Reject Federate handles from another builder.
     fn check(&self, member: &FederateHandle) -> Result<(), ResolveError> {
-        if Arc::ptr_eq(&self.owner, &member.owner) {
+        if self.owner == member.owner {
             Ok(())
         } else {
             Err(ResolveError::ForeignHandle)

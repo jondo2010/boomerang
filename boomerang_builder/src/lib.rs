@@ -2,44 +2,41 @@
 //!
 //! ## Validate one reactor
 //!
-//! Application developers normally use the `boomerang` facade. A compiler integration
-//! can build a [`compiler::ReactorDeclaration`] directly or use [`authoring::project`].
-//! Both paths produce the same input for validation.
+//! The facade uses [`authoring::project`] to populate a [`authoring::ReactorBuilder`] from a resolved plan.
+//! Manual callers can use the same builder. Use [`compiler::ReactorDeclaration`] for explicit imports.
 //!
 //! This example declares a periodic timer and a reaction that it activates.
 //! The timer first fires after 10 milliseconds. It then fires every 20 milliseconds.
 //! Resolution checks the timer and its relationship to the reaction without executing any callback.
 //!
 //! ```
-//! use boomerang_builder::compiler::{
-//!     ReactionDeclaration, ReactionTrigger, ReactorDeclaration, ReactorField,
+//! use boomerang_builder::{
+//!     authoring::ReactorBuilder,
+//!     compiler::{ReactionDeclaration, ReactionTrigger, ReactorField},
+//!     DescriptorBounds,
 //! };
 //!
-//! let sensor = ReactorDeclaration {
-//!     contract: "example.sensor".into(),
-//!     implementation: "Sensor".into(),
-//!     fields: vec![ReactorField::Periodic("tick".into(), 10_000_000, 20_000_000)],
-//!     reactions: vec![ReactionDeclaration {
-//!         name: "sample".into(),
-//!         triggers: vec![ReactionTrigger::Field("tick".into())],
-//!         arguments: vec![],
-//!         mutable: true,
-//!         priority: 0,
-//!         mode: None,
-//!         deadline: None,
-//!         external_effect: None,
-//!     }],
-//! };
+//! let mut sensor = ReactorBuilder::new("example.sensor", "Sensor")?;
+//! let tick = sensor.field(ReactorField::Periodic("tick".into(), 10_000_000, 20_000_000))?;
+//! sensor.add_reaction(ReactionDeclaration {
+//!     name: "sample".into(),
+//!     triggers: vec![ReactionTrigger::Field(tick)],
+//!     arguments: vec![],
+//!     mutable: true,
+//!     priority: 0,
+//!     mode: None,
+//!     deadline: None,
+//!     external_effect: None,
+//! })?;
 //!
-//! let component = sensor.resolve()?;
+//! let component = sensor.resolve_with_bounds(DescriptorBounds::default())?;
 //! let descriptor = component.descriptor();
 //! assert_eq!(descriptor.reaction_slots()[0].id.to_string(), "Sensor/sample");
 //! # Ok::<(), boomerang_builder::compiler::DeclarationError>(())
 //! ```
 //!
-//! [`compiler::ReactorDeclaration::resolve`] leaves storage bounds unknown.
-//! Use [`compiler::ReactorDeclaration::resolve_with_bounds`] to supply [`DescriptorBounds`]
-//! for a deployment with fixed memory limits.
+//! The default bounds leave storage requirements unknown.
+//! Supply explicit [`DescriptorBounds`] for a deployment with fixed memory limits.
 //!
 //! ## Feature flags
 #![doc = document_features::document_features!()]

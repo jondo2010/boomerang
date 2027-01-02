@@ -3,7 +3,6 @@ use boomerang_builder::{
     DescriptorBound::Known,
     DescriptorBounds,
 };
-use boomerang_runtime_types::image::RecoveryPolicy;
 
 fn gain(offset: u64) -> ReactorDeclaration {
     ReactorDeclaration {
@@ -58,12 +57,30 @@ fn gain(offset: u64) -> ReactorDeclaration {
 }
 
 #[test]
+fn ambiguous_tree_leaves_both_roots_available_for_installation() -> anyhow::Result<()> {
+    let mut draft = TopologyDraft::new("pair")?;
+    let component = gain(5).resolve()?;
+    let mut tree = ComponentTreeBuilder::default();
+    tree.insert(None, "second", &component, None, ())?;
+    tree.insert(None, "first", &component, None, ())?;
+    assert!(matches!(
+        draft.install_tree(&tree, |_| Ok(())),
+        Err(TopologyAuthoringError::Wiring(_))
+    ));
+    draft.install("first", &component)?;
+    draft.install("second", &component)?;
+    Ok(())
+}
+
+#[test]
 fn failed_projection_does_not_reserve_the_instance_or_implementation_bounds() -> anyhow::Result<()>
 {
     let mut draft = TopologyDraft::new("projection")?;
     let first = gain(5).resolve()?;
     let mut leaked = None;
-    let result = draft.component_tree("gain", [("gain", &first)], |ports| {
+    let mut tree = ComponentTreeBuilder::default();
+    tree.insert(None, "gain", first, None, ())?;
+    let result = draft.install_tree(&tree, |ports| {
         leaked = Some(ports.output::<u32>("output")?);
         ports.input::<bool>("input")
     });
@@ -74,15 +91,20 @@ fn failed_projection_does_not_reserve_the_instance_or_implementation_bounds() ->
         state_bytes: Known(16),
         ..Default::default()
     })?;
-    let (accepted, _) = draft.component_tree("gain", [("gain", &retry)], |ports| {
-        ports.input::<u32>("input")
-    })?;
+    let mut tree = ComponentTreeBuilder::default();
+    tree.insert(None, "gain", retry, None, ())?;
+    let (accepted, _) = draft.install_tree(&tree, |ports| ports.input::<u32>("input"))?;
     // Reusing the same stable path must not revive a handle from the rejected projection.
     assert!(matches!(
         draft.connect(&leaked.unwrap(), &accepted.ports),
         Err(TopologyAuthoringError::ForeignHandle)
     ));
-    let (graph, catalog, bindings) = draft.finish_configured()?;
+    let boomerang_builder::authoring::AuthoredApplication {
+        topology: graph,
+        catalog,
+        selections: bindings,
+        ..
+    } = draft.finish()?;
     ResolvedDeployment::local(
         &graph,
         catalog,
@@ -94,10 +116,9 @@ fn failed_projection_does_not_reserve_the_instance_or_implementation_bounds() ->
 
 fn deployment(export: ReactorDeclaration) -> anyhow::Result<ResolvedDeployment> {
     let mut topology = TopologyDraft::new("pair")?;
-    let enclave = topology.enclave("first")?;
     let gain = gain(5).resolve()?;
-    let a = topology.component("first", &gain, &enclave)?;
-    let b = topology.component("second", &gain, &enclave)?;
+    let a = topology.install("first", &gain)?.ports;
+    let b = topology.install("second", &gain)?.ports;
     topology.connect(&a.output::<u32>("output")?, &b.input::<u32>("input")?)?;
     let export = export.resolve_with_bounds(DescriptorBounds {
         queue_capacity: Known(4),
@@ -106,9 +127,8 @@ fn deployment(export: ReactorDeclaration) -> anyhow::Result<ResolvedDeployment> 
         scratch_bytes: Known(64),
     })?;
     let implementation = ImplementationId::new("Gain")?;
-    let host = FederateId::new("host")?;
-    Ok(ResolvedDeployment::new(
-        topology.finish()?,
+    Ok(ResolvedDeployment::local(
+        &topology.finish_topology()?,
         [(implementation.clone(), export.descriptor().clone())].into(),
         ["first", "second"].map(|instance| {
             ImplementationBinding::new(
@@ -116,18 +136,7 @@ fn deployment(export: ReactorDeclaration) -> anyhow::Result<ResolvedDeployment> 
                 implementation.clone(),
             )
         }),
-        [PlacementAssignment::new(
-            PlacementGroupId::new("placement/first")?,
-            host.clone(),
-        )],
-        [FederateConfig::new(
-            host,
-            TargetTriple::new("x86_64-unknown-linux-gnu")?,
-            RuntimeBackendId::new("native")?,
-            RecoveryPolicy::FailStop,
-        )],
-        CoordinationSelection::Local,
-        [],
+        TargetTriple::new("x86_64-unknown-linux-gnu")?,
     )?)
 }
 
@@ -142,6 +151,13 @@ fn shared_implementation_preserves_instance_slots_and_parameter_order() -> anyho
         match args {
             [CallbackArgument::Output(y), CallbackArgument::Input(x)] => {
                 assert_eq!(callback.method.name, "scale");
+                let layout = callback.layout;
+                assert_eq!(
+                    layout.instance,
+                    usize::from(callback.component.to_string() == "second")
+                );
+                assert_eq!(layout.parameters[0].port, Some(*y));
+                assert_eq!(layout.parameters[1].port, Some(*x));
                 assert_eq!(policy.priority, 7);
                 if pairs.is_empty() {
                     let reaction = callback.method;
@@ -183,20 +199,19 @@ fn configured_offsets_share_code_but_require_matching_exports() -> anyhow::Resul
     let mut graph = TopologyDraft::new("pair")?;
     let first = gain(5).resolve_with_bounds(bounds)?;
     let second = gain(6).resolve_with_bounds(bounds)?;
-    let a = graph.instance("first", &first)?;
-    let b = graph.instance("second", &second)?;
-    let graph = graph.finish()?;
+    graph.install("first", &first)?;
+    graph.install("second", &second)?;
+    let graph = graph.finish_topology()?;
     let resolve = |export: &ConfiguredComponent| -> anyhow::Result<ResolvedDeployment> {
-        let mut catalog = ImplementationCatalog::new();
-        let selections = [
-            export.register(a.id().clone(), &mut catalog)?,
-            second.register(b.id().clone(), &mut catalog)?,
-        ];
-        assert_eq!(catalog.len(), 1);
+        let mut selected = TopologyDraft::new("pair")?;
+        selected.install("first", export)?;
+        selected.install("second", &second)?;
+        let app = selected.finish()?;
+        assert_eq!(app.catalog.len(), 1);
         Ok(ResolvedDeployment::local(
             &graph,
-            catalog,
-            selections,
+            app.catalog,
+            app.selections,
             TargetTriple::new("x86_64-unknown-linux-gnu")?,
         )?)
     };
@@ -312,7 +327,14 @@ fn configured_fingerprint_preserves_timing_and_implementation_identity_preserves
     );
     for changed in [reversed, optional, stop, receiver, payload] {
         let changed = changed.resolve()?;
-        assert_eq!((&baseline).contract(), (&changed).contract());
+        assert_eq!(
+            baseline.descriptor().contract_id(),
+            changed.descriptor().contract_id()
+        );
+        assert_eq!(
+            baseline.descriptor().contract_version(),
+            changed.descriptor().contract_version()
+        );
         assert_ne!(
             baseline.descriptor().implementation_fingerprint(),
             changed.descriptor().implementation_fingerprint()
@@ -353,14 +375,13 @@ fn reject_wrong_handle_types_and_conflicting_payload_contracts() -> anyhow::Resu
         let mut declaration = gain(5);
         declaration.fields[1] = ReactorField::Output("output".into(), conflict);
         let mut topology = TopologyDraft::new("invalid")?;
-        let enclave = topology.enclave("local")?;
-        let ports = topology.component("gain", &declaration.resolve()?, &enclave)?;
+        let ports = topology.install("gain", &declaration.resolve()?)?.ports;
         assert!(matches!(
             ports.input::<i32>("input"),
             Err(DeclarationError::Port(_))
         ));
         assert!(topology
-            .finish()
+            .finish_topology()
             .unwrap_err()
             .to_string()
             .contains("inconsistent payload schema"));
@@ -378,14 +399,18 @@ fn direct_child_inherits_placement_and_rejects_a_split() -> anyhow::Result<()> {
         ReactorField::ChildOutput("inner.output".into(), schema),
     ]);
     let mut graph = TopologyDraft::new("parent")?;
-    let parent = graph.instance("outer", &declaration.resolve()?)?;
-    let child = graph.child(&parent, "inner", &gain(6).resolve()?)?;
-    let graph = graph.finish()?;
+    declaration.implementation = "Parent".into();
+    let mut tree = ComponentTreeBuilder::default();
+    let outer = tree.insert(None, "outer", declaration.resolve()?, None, ())?;
+    tree.insert(Some(&outer), "inner", gain(6).resolve()?, None, ())?;
+    let (parent, instances) = graph.install_tree(&tree, |_| Ok(()))?;
+    let child = instances.get("outer/inner").unwrap();
+    let graph = graph.finish_topology()?;
     let mut builder = PlacementBuilder::new(&graph);
     let host = builder.federate("host")?;
     let worker = builder.enclave(&host, "worker")?;
     builder.assign(&parent, &worker)?;
-    builder.assign(&child, &host)?;
+    builder.assign(child, &host)?;
     assert!(builder.finish().is_err());
     let local = PlacementBuilder::local(&graph)?;
     assert_eq!(local.topology().reactors().count(), 2);
@@ -418,14 +443,12 @@ fn deadline_replaces_body_with_distinct_handler_arguments() -> anyhow::Result<()
         scratch_bytes: Known(64),
     })?;
     let mut graph = TopologyDraft::new("control")?;
-    let node = graph.instance("node", &component)?;
-    let mut catalog = ImplementationCatalog::new();
-    let binding = component.register(node.id().clone(), &mut catalog)?;
-    let graph = graph.finish()?;
+    graph.install("node", &component)?;
+    let app = graph.finish()?;
     let deployment = ResolvedDeployment::local(
-        &graph,
-        catalog,
-        [binding],
+        &app.topology,
+        app.catalog,
+        app.selections,
         TargetTriple::new("x86_64-unknown-linux-gnu")?,
     )?;
     let (image, schedules) = deployment.lower_portable(&PortableOptions::default())?;
@@ -462,21 +485,20 @@ fn compatible_override_preserves_the_frozen_instance() -> anyhow::Result<()> {
     };
     let mut graph = TopologyDraft::new("substitution")?;
     let default = gain(5).resolve_with_bounds(bounds)?;
-    let first = graph.instance("first", &default)?;
-    let second = graph.instance("second", &default)?;
-    let graph = graph.finish()?;
+    graph.install("first", &default)?;
+    graph.install("second", &default)?;
+    let graph = graph.finish_topology()?;
     let mut alternate = gain(5);
     alternate.implementation = "Alternate".into();
     let replacement = alternate.clone().resolve_with_bounds(bounds)?;
-    let mut catalog = ImplementationCatalog::new();
-    let bindings = [
-        default.register(first.id().clone(), &mut catalog)?,
-        replacement.register(second.id().clone(), &mut catalog)?,
-    ];
+    let mut selected = TopologyDraft::new("substitution")?;
+    selected.install("first", &default)?;
+    selected.install("second", &replacement)?;
+    let app = selected.finish()?;
     let resolved = ResolvedDeployment::local(
         &graph,
-        catalog,
-        bindings,
+        app.catalog,
+        app.selections,
         TargetTriple::new("x86_64-unknown-linux-gnu")?,
     )?;
     let (image, _) = resolved.lower_portable(&PortableOptions::default())?;
@@ -496,8 +518,13 @@ fn compatible_override_preserves_the_frozen_instance() -> anyhow::Result<()> {
 fn local_resolution_equality_ignores_input_ownership() -> anyhow::Result<()> {
     let mut draft = TopologyDraft::new("local")?;
     let component = gain(5).resolve()?;
-    draft.component_tree("gain", [("gain", &component)], |_| Ok(()))?;
-    let (graph, catalog, bindings) = draft.finish_configured()?;
+    draft.install("gain", &component)?;
+    let boomerang_builder::authoring::AuthoredApplication {
+        topology: graph,
+        catalog,
+        selections: bindings,
+        ..
+    } = draft.finish()?;
     let target = TargetTriple::new("x86_64-unknown-linux-gnu")?;
     let borrowed =
         DeploymentResolution::local_borrowed(&graph, &catalog, &bindings, target.clone())?;

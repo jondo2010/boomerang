@@ -22,6 +22,11 @@ use boomerang_runtime::{
 };
 use boomerang_runtime_types::image::LocalScheduleView;
 
+#[cfg(feature = "parallel")]
+mod resources;
+#[cfg(feature = "parallel")]
+pub use resources::{LocalResources, RunOptions};
+
 /// Local application preparation failure.
 #[derive(Debug, thiserror::Error)]
 pub enum LocalError {

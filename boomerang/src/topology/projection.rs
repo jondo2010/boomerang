@@ -7,22 +7,21 @@ pub type ReactorPorts<R> = <<R as Reactor>::Interface as ParentField>::Handle;
 /// Direct children, grouped by their resource fields.
 pub type ReactorChildren<R> = <<R as Reactor>::Resources as ChildField>::View;
 
-/// Configured instances visible during the installation transaction.
-pub type Directory = BTreeMap<String, Instance<ComponentPorts>>;
+/// The parent instance whose connection declarations are being projected.
+pub type ParentInstance<'a> = InstanceView<'a>;
 /// Preserve a typed declaration callback across erased implementation selection.
-pub type Wiring = fn(&Directory, &str) -> Result<Vec<PendingLink>, TopologyAuthoringError>;
+pub type Wiring = ComponentWiring;
 
 /// Bind only the immediate public surfaces for one declaration.
 pub fn wire<R: Reactor>(
-    tree: &Directory,
-    path: &str,
+    parent: ParentInstance<'_>,
 ) -> Result<Vec<PendingLink>, TopologyAuthoringError>
 where
     R::Interface: ParentField,
     R::Resources: ChildField,
 {
-    let ports = R::Interface::parent(&tree[path].ports, "")?;
-    let children = R::Resources::children(tree, path, "")?;
+    let ports = R::Interface::parent(parent.instance().ports.view())?;
+    let children = R::Resources::children(parent, "")?;
     let declarations = R::connections(&ports, &children);
     connections::expand(declarations)
 }
@@ -32,40 +31,38 @@ pub trait ParentField {
     /// Handle with the internal role.
     type Handle;
     /// Bind one field or interface.
-    fn parent(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError>;
+    fn parent(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError>;
 }
 impl ParentField for () {
     type Handle = ();
-    fn parent(_: &ComponentPorts, _: &str) -> Result<(), DeclarationError> {
+    fn parent(_: PortView<'_>) -> Result<(), DeclarationError> {
         Ok(())
     }
 }
 impl<T: 'static> ParentField for Input<T> {
     type Handle = ParentInput<T>;
-    fn parent(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        ports.input(name).map(ParentInput)
+    fn parent(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.input().map(ParentInput)
     }
 }
 impl<T: 'static> ParentField for Output<T> {
     type Handle = ParentOutput<T>;
-    fn parent(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        ports.output(name).map(ParentOutput)
+    fn parent(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.output().map(ParentOutput)
     }
 }
 impl<T: ParentField> ParentField for Bank<T> {
     type Handle = Vec<T::Handle>;
-    fn parent(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        (0..ports.width(name))
-            .map(|i| T::parent(ports, &format!("{name}[{i}]")))
-            .collect()
+    fn parent(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.members().map(T::parent).collect()
     }
 }
 impl<T: ParentField, const N: usize> ParentField for [T; N] {
     type Handle = [T::Handle; N];
-    fn parent(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        Bank::<T>::parent(ports, name)?
+    fn parent(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        Bank::<T>::parent(ports)?
             .try_into()
-            .map_err(|_| DeclarationError::Port(name.into()))
+            .map_err(|_| DeclarationError::Port(ports.name().into()))
     }
 }
 
@@ -138,12 +135,10 @@ impl<I: Columns, W: Width> Members<I, W> {
         self.rows.as_ref().iter()
     }
     /// Resolve each child using its numeric position, independent of path sort order.
-    fn bind(tree: &Directory, path: &str, name: &str) -> Result<Self, DeclarationError> {
-        let ports: Vec<_> = (0..)
-            .map_while(|i| {
-                tree.get(&format!("{path}/{name}[{i}]"))
-                    .map(|instance| &instance.ports)
-            })
+    fn bind(parent: ParentInstance<'_>, name: &str) -> Result<Self, DeclarationError> {
+        let ports: Vec<_> = parent
+            .bank(name)
+            .map(|child| &child.instance().ports)
             .collect();
         Ok(Self {
             rows: W::column(
@@ -162,16 +157,18 @@ pub trait ChildField {
     /// Only children expose port handles.
     type View;
     /// Resolve the children below a private resource field.
-    fn children(tree: &Directory, path: &str, name: &str) -> Result<Self::View, DeclarationError>;
+    fn children(parent: ParentInstance<'_>, name: &str) -> Result<Self::View, DeclarationError>;
 }
 impl<R: Reactor> ChildField for Child<R>
 where
     R::Interface: InterfacePorts,
 {
     type View = <R::Interface as InterfacePorts>::Ports;
-    fn children(tree: &Directory, path: &str, name: &str) -> Result<Self::View, DeclarationError> {
-        let key = format!("{path}/{name}");
-        R::Interface::ports(&tree.get(&key).ok_or(DeclarationError::Port(key))?.ports)
+    fn children(parent: ParentInstance<'_>, name: &str) -> Result<Self::View, DeclarationError> {
+        let child = parent
+            .child(name)
+            .ok_or_else(|| DeclarationError::Port(format!("{}/{name}", parent.instance().id())))?;
+        R::Interface::ports(&child.instance().ports)
     }
 }
 impl<R: Reactor, const N: usize> ChildField for [Child<R>; N]
@@ -179,8 +176,8 @@ where
     R::Interface: Columns,
 {
     type View = Members<R::Interface, Fixed<N>>;
-    fn children(tree: &Directory, path: &str, name: &str) -> Result<Self::View, DeclarationError> {
-        Members::bind(tree, path, name)
+    fn children(parent: ParentInstance<'_>, name: &str) -> Result<Self::View, DeclarationError> {
+        Members::bind(parent, name)
     }
 }
 impl<R: Reactor> ChildField for Bank<Child<R>>
@@ -188,8 +185,8 @@ where
     R::Interface: Columns,
 {
     type View = Members<R::Interface, Dynamic>;
-    fn children(tree: &Directory, path: &str, name: &str) -> Result<Self::View, DeclarationError> {
-        Members::bind(tree, path, name)
+    fn children(parent: ParentInstance<'_>, name: &str) -> Result<Self::View, DeclarationError> {
+        Members::bind(parent, name)
     }
 }
 
@@ -208,14 +205,14 @@ impl<T: ChildField> Projection<T> {
 }
 impl<T> ChildField for Projection<T, false> {
     type View = ();
-    fn children(_: &Directory, _: &str, _: &str) -> Result<(), DeclarationError> {
+    fn children(_: ParentInstance<'_>, _: &str) -> Result<(), DeclarationError> {
         Ok(())
     }
 }
 impl<T: ChildField> ChildField for Projection<T, true> {
     type View = T::View;
-    fn children(tree: &Directory, path: &str, name: &str) -> Result<Self::View, DeclarationError> {
-        T::children(tree, path, name)
+    fn children(parent: ParentInstance<'_>, name: &str) -> Result<Self::View, DeclarationError> {
+        T::children(parent, name)
     }
 }
 
@@ -223,19 +220,19 @@ impl<T: ChildField> ChildField for Projection<T, true> {
 macro_rules! empty {
     ($($ty:ty),*)=>{$(impl ChildField for $ty {
         type View=();
-        fn children(_: &Directory,_:&str,_:&str)->Result<(),DeclarationError>{Ok(())}
+        fn children(_: ParentInstance<'_>,_:&str)->Result<(),DeclarationError>{Ok(())}
     })*}
 }
 empty!((), crate::Once, crate::Deadline, crate::Timer);
 impl<T, const P: bool> ChildField for crate::Action<T, P> {
     type View = ();
-    fn children(_: &Directory, _: &str, _: &str) -> Result<(), DeclarationError> {
+    fn children(_: ParentInstance<'_>, _: &str) -> Result<(), DeclarationError> {
         Ok(())
     }
 }
 impl<M: crate::Mode> ChildField for crate::Modes<M> {
     type View = ();
-    fn children(_: &Directory, _: &str, _: &str) -> Result<(), DeclarationError> {
+    fn children(_: ParentInstance<'_>, _: &str) -> Result<(), DeclarationError> {
         Ok(())
     }
 }

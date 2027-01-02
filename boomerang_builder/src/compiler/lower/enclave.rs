@@ -1023,6 +1023,7 @@ fn assemble_enclave_image(
     let owned = OwnedEnclaveImage {
         declarations: Default::default(),
         method_positions: callbacks.0,
+        layouts: Vec::new(),
         callback_arguments: callbacks.1,
         id: enclave_id.clone(),
         reactors: reactors.seal(),
@@ -1068,7 +1069,7 @@ pub(super) fn lower_enclave(
     enclave_id: &compiler::StableEnclaveId,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
-    captured: Option<&mut super::LocalPorts>,
+    captured: Option<&mut super::LocalObservations>,
 ) -> Result<OwnedEnclaveImage, CompileError> {
     let topology = deployment.topology();
     let selection = CanonicalEnclaveSelection::select(topology, enclave_id, analysis);
@@ -1125,9 +1126,7 @@ pub(super) fn lower_enclave(
         &relationship_inputs,
     )?;
     let route_images = lower_routes(topology, enclave_id, &port_indices)?;
-    if let Some(ports) = captured {
-        *ports = port_indices;
-    }
+
     let storage_bounds = storage_bounds(
         deployment,
         enclave_id,
@@ -1155,6 +1154,11 @@ pub(super) fn lower_enclave(
                 (decl.clone(), descriptor_slots[id].descriptor.bounds()),
             );
         }
+    }
+    image.resolve_layouts()?;
+    if let Some(mapping) = captured {
+        mapping.ports = port_indices;
+        mapping.bind_modes(&image, selection.modes.iter().map(|(id, _)| *id))?;
     }
     Ok(image)
 }

@@ -1,11 +1,64 @@
 //! Resolve root implementations and incoming edges before lowering a fresh topology.
 //! Installation data and typed port adapters belong to the caller.
 use super::*;
+use crate::authoring::{BankProjection, BankResource};
 use std::{
     any::TypeId,
     collections::{BTreeMap, BTreeSet},
 };
 use TopologyAuthoringError::{ForeignHandle, Wiring};
+
+/// Static port declarations for a reusable interface, in declaration order.
+#[derive(Default, PartialEq, Eq)]
+pub struct InterfaceFields {
+    /// Each field retains its bank position through deferred implementation selection.
+    entries: Vec<(ReactorField, Option<BankProjection>)>,
+}
+
+impl InterfaceFields {
+    /// Declare a single public endpoint.
+    pub fn push(&mut self, field: ReactorField) {
+        self.entries.push((field, None));
+    }
+
+    /// Expand a fixed bank of scalar ports or grouped interfaces from one member shape.
+    pub fn bank(
+        &mut self,
+        name: &str,
+        width: usize,
+        declare: impl FnOnce(&mut Self) -> Result<(), DeclarationError>,
+    ) -> Result<(), DeclarationError> {
+        if width == 0 {
+            return Ok(());
+        }
+        u32::try_from(width)?;
+        let mut shape = Self::default();
+        declare(&mut shape)?;
+        let segment = name.matches('.').count();
+        for index in 0..width {
+            for (field, nested) in &shape.entries {
+                if nested.is_some() {
+                    return Err(DeclarationError::InvalidBank(name.into()));
+                }
+                let mut concrete = field.clone();
+                let path = match &mut concrete {
+                    ReactorField::Input(path, _) | ReactorField::Output(path, _) => path,
+                    _ => return Err(DeclarationError::Port(field.name().into())),
+                };
+                if !path
+                    .strip_prefix(name)
+                    .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with('.'))
+                {
+                    return Err(DeclarationError::Port(path.clone()));
+                }
+                let projection = BankProjection::new(field.name().into(), segment, index, width)?;
+                *path = projection.path();
+                self.entries.push((concrete, Some(projection)));
+            }
+        }
+        Ok(())
+    }
+}
 
 /// Substitution requires both an interface identity and an identical ordered port shape.
 #[derive(PartialEq, Eq)]
@@ -15,7 +68,7 @@ pub struct Contract {
     /// Only published contracts allow substitution across Rust interface types.
     identity: Identity,
     /// Port names, directions and local and stable payload identities.
-    fields: Vec<ReactorField>,
+    fields: InterfaceFields,
 }
 
 /// A unit interface identifies only the original implementation.
@@ -34,7 +87,7 @@ impl Contract {
     pub fn new<P: 'static>(
         published: Option<(&'static str, u64)>,
         implementation: Option<TypeId>,
-        fields: Vec<ReactorField>,
+        fields: InterfaceFields,
     ) -> Result<Self, TopologyAuthoringError> {
         let identity = match published {
             Some((name, version)) => Identity::Published(name, version),
@@ -107,21 +160,26 @@ impl<I, A: Default> Draft<I, A> {
         default: Option<Box<dyn Fn() -> I>>,
         project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
     ) -> Result<Instance<P>, TopologyAuthoringError> {
-        if path.contains('/') {
-            return Err(Wiring("expected a root name".into()));
+        let mut reactor = crate::authoring::ReactorBuilder::new(contract.descriptor.0, path)?;
+        for (field, projection) in &contract.fields.entries {
+            if let Some(projection) = projection {
+                let resource = match field {
+                    ReactorField::Input(_, schema) => BankResource::Input(*schema),
+                    ReactorField::Output(_, schema) => BankResource::Output(*schema),
+                    _ => return Err(DeclarationError::Port(field.name().into()).into()),
+                };
+                reactor.register_bank_member(resource, projection.clone())?;
+            } else {
+                reactor.field(field.clone())?;
+            }
         }
-        let component = ReactorDeclaration {
-            contract: contract.descriptor.0.into(),
-            implementation: path.into(),
-            fields: contract.fields.clone(),
-            reactions: vec![],
-        }
-        .resolve_version(contract.descriptor.1, Default::default(), &[])?;
-        let (instance, tree) = self
-            .topology
-            .component_tree(path, [(path, &component)], project)?;
+        let component = reactor.resolve_version(contract.descriptor.1, Default::default(), &[])?;
+        let (instance, ports) = self.topology.install_projected(path, &component, |root| {
+            let projected = root.project(project(&root.ports)?);
+            Ok((projected, root.ports))
+        })?;
         let id = instance.id();
-        for (name, port, _) in tree[path].ports.endpoints() {
+        for (name, port, _) in ports.endpoints() {
             self.application
                 .directory
                 .insert(port.clone(), (id.clone(), name.into(), A::default()));
@@ -141,17 +199,20 @@ impl<I, A: Default> Draft<I, A> {
     pub fn fields<P>(
         &self,
         instance: &Instance<P>,
-    ) -> Result<&[ReactorField], TopologyAuthoringError> {
+    ) -> Result<impl ExactSizeIterator<Item = &ReactorField>, TopologyAuthoringError> {
         if !self.application.identity.owns(instance) {
             return Err(ForeignHandle);
         }
-        Ok(&self
+        Ok(self
             .application
             .roots
             .get(instance.id())
             .ok_or(ForeignHandle)?
             .contract
-            .fields)
+            .fields
+            .entries
+            .iter()
+            .map(|(field, _)| field))
     }
 
     /// Find the declaration data for a static field of this draft.
@@ -187,7 +248,7 @@ impl<I, A: Default> Draft<I, A> {
 
     /// Freeze requirements after ordinary topology validation.
     pub fn finish(self) -> Result<ApplicationDeclaration<I, A>, TopologyAuthoringError> {
-        self.topology.finish_configured()?;
+        self.topology.finish_topology()?;
         Ok(self.application)
     }
 }

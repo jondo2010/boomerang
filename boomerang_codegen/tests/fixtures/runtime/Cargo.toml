@@ -59,7 +59,6 @@ tinymap = { package = "boomerang_tinymap", path = "../../../../boomerang_tinymap
 criterion = "0.5"
 
 [build-dependencies]
-boomerang = { path = "../../../../boomerang" }
 boomerang_builder = { path = "../../../../boomerang_builder" }
 boomerang_codegen = { path = "../../..", features = ["cargo-build"] }
 boomerang_runtime_types = { path = "../../../../boomerang_runtime_types" }

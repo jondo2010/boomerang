@@ -35,40 +35,46 @@ enum AccessTopology {
 
 fn access_topology(shape: &AccessTopology) -> boomerang_builder::compiler::ApplicationTopology {
     use boomerang_builder::compiler::*;
-    let mut topology = TopologyDraft::new("access").unwrap();
-    let enclave = topology.enclave("first").unwrap();
-    let first = topology
-        .component("first", access_schedule(), &enclave)
-        .unwrap();
-    let second = topology
-        .component("second", access_schedule(), &enclave)
-        .unwrap();
+    let mut topology = ApplicationTopologyBuilder::new("access").unwrap();
+    let enclave = "first";
+    let first = access_schedule()
+        .install(&mut topology, "first", Some(enclave))
+        .unwrap()
+        .1;
+    let second = access_schedule()
+        .install(&mut topology, "second", Some(enclave))
+        .unwrap()
+        .1;
     if !matches!(shape, AccessTopology::Independent) {
-        topology
-            .connect(
-                first.output.as_ref().unwrap(),
-                second.input.as_ref().unwrap(),
-            )
-            .unwrap();
+        common::explicit::connect(
+            &mut topology,
+            &first,
+            &second,
+            ConnectionSemantics::Logical { after: None },
+        )
+        .unwrap();
     }
     if matches!(shape, AccessTopology::Feedback) {
-        topology
-            .connect(
-                second.output.as_ref().unwrap(),
-                first.input.as_ref().unwrap(),
-            )
-            .unwrap();
+        common::explicit::connect(
+            &mut topology,
+            &second,
+            &first,
+            ConnectionSemantics::Logical { after: None },
+        )
+        .unwrap();
     }
     if matches!(shape, AccessTopology::Fanout) {
-        let third = topology
-            .component("third", access_schedule(), &enclave)
-            .unwrap();
-        topology
-            .connect(
-                first.output.as_ref().unwrap(),
-                third.input.as_ref().unwrap(),
-            )
-            .unwrap();
+        let third = access_schedule()
+            .install(&mut topology, "third", Some(enclave))
+            .unwrap()
+            .1;
+        common::explicit::connect(
+            &mut topology,
+            &first,
+            &third,
+            ConnectionSemantics::Logical { after: None },
+        )
+        .unwrap();
     }
     topology.finish().unwrap()
 }
@@ -444,14 +450,26 @@ fn projector() -> Definition {
 fn projected() -> boomerang_codegen::Compilation {
     use boomerang_builder::compiler::*;
     use boomerang_codegen::*;
-    let mut topology = TopologyDraft::new("projection").unwrap();
-    let enclave = topology.enclave("first").unwrap();
-    let a = topology.component("first", projector(), &enclave).unwrap();
-    let b = topology.component("second", projector(), &enclave).unwrap();
-    topology.component("third", projector(), &enclave).unwrap();
-    topology
-        .connect(a.output.as_ref().unwrap(), b.input.as_ref().unwrap())
+    let mut topology = ApplicationTopologyBuilder::new("projection").unwrap();
+    let enclave = "first";
+    let a = projector()
+        .install(&mut topology, "first", Some(enclave))
+        .unwrap()
+        .1;
+    let b = projector()
+        .install(&mut topology, "second", Some(enclave))
+        .unwrap()
+        .1;
+    projector()
+        .install(&mut topology, "third", Some(enclave))
         .unwrap();
+    common::explicit::connect(
+        &mut topology,
+        &a,
+        &b,
+        ConnectionSemantics::Logical { after: None },
+    )
+    .unwrap();
     let mut c = Compilation::new(
         topology.finish().unwrap(),
         common::configuration(),
@@ -664,14 +682,14 @@ fn portable_fingerprints_share_neutral_type_identity() {
 fn portable_selection_scopes_enclaves_to_the_selected_federate() {
     use boomerang_builder::compiler::*;
     use boomerang_codegen::Compilation;
-    let mut topology = TopologyDraft::new("app").unwrap();
-    let a = topology.enclave("first").unwrap();
-    let b = topology.enclave("second").unwrap();
-    topology
-        .component("first", common::controller::definition(), &a)
+    let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
+    let a = "first";
+    let b = "second";
+    common::controller::definition()
+        .install(&mut topology, "first", Some(a))
         .unwrap();
-    topology
-        .component("second", common::controller::definition(), &b)
+    common::controller::definition()
+        .install(&mut topology, "second", Some(b))
         .unwrap();
     let mut config = common::configuration();
     config.placements.push(PlacementAssignment::new(
@@ -823,13 +841,13 @@ fn resource_manifest_requires_a_type_alias_path() {
 fn portable_composition_escapes_reserved_and_numeric_enclave_names() {
     use boomerang_builder::compiler::*;
     use boomerang_codegen::Compilation;
-    let mut topology = TopologyDraft::new("escaped").unwrap();
+    let mut topology = ApplicationTopologyBuilder::new("escaped").unwrap();
     let mut configuration = common::configuration();
     configuration.placements.clear();
     for (enclave, component) in [("self", "self"), ("0", "0")] {
-        let placement = topology.enclave(enclave).unwrap();
-        topology
-            .component(component, common::controller::definition(), &placement)
+        let placement = enclave;
+        common::controller::definition()
+            .install(&mut topology, component, Some(placement))
             .unwrap();
         configuration.placements.push(PlacementAssignment::new(
             PlacementGroupId::new(format!("placement/{enclave}")).unwrap(),

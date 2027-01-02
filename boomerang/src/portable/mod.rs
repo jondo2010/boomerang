@@ -55,7 +55,11 @@ pub struct Method {
     pub parameters: &'static [Parameter],
 }
 /// Static parameter layout emitted by the portable runner.
-pub type Parameter = crate::binding::Parameter<'static, &'static [(&'static str, PortIndex)]>;
+pub type Parameter = boomerang_runtime_types::binding::CallbackParameter<
+    &'static str,
+    &'static [(&'static str, PortIndex)],
+    Role,
+>;
 
 /// Passes a named child configuration to the target for acceptance.
 type TakeChild<'a> = dyn FnMut(&str, &dyn Any) -> bool + 'a;

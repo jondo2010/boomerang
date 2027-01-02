@@ -7,9 +7,9 @@ use DescriptorRelationshipTarget as Target;
 /// One input and one output suffice for the routing tests.
 pub struct Ports {
     /// Incoming connection, if present.
-    pub input: Option<TopologyInput<u32>>,
+    pub input: Option<PortId>,
     /// Outgoing connection, if present.
-    pub output: Option<TopologyOutput<u32>>,
+    pub output: Option<PortId>,
 }
 
 /// One action with its optional mode scope.
@@ -182,13 +182,56 @@ impl Definition {
     }
 }
 
-impl ComponentDefinition for Definition {
-    type Ports = Ports;
-    fn contract(&self) -> (&str, u64) {
-        (self.contract, 1)
-    }
-    fn declare(&self, t: &mut ComponentTopology<'_>) -> Result<Ports, TopologyAuthoringError> {
-        let root = t.root().clone();
+impl Definition {
+    /// Import the explicit ABI records without creating an authored reactor declaration.
+    pub fn install(
+        &self,
+        t: &mut ApplicationTopologyBuilder,
+        name: &str,
+        enclave: Option<&str>,
+    ) -> Result<(Instance<()>, Ports), TopologyAuthoringError> {
+        let instance = t.add_component(ComponentInstance::new(name, self.contract, 1)?)?;
+        let root = ReactorId::new(name)?;
+        if let Some(local) = enclave {
+            let id = StableEnclaveId::new(local)?;
+            let group = PlacementGroupId::new(format!("placement/{local}"))?;
+            if local == name {
+                t.add_enclave(id.clone(), root.clone())?;
+                t.add_placement_group(group.clone(), None)?;
+            }
+            t.add_reactor(Reactor::placed(
+                root.clone(),
+                instance.id().clone(),
+                None,
+                None,
+                id,
+                Some(group),
+                None,
+            ))?;
+        } else {
+            t.add_logical_reactor(Reactor::new(
+                root.clone(),
+                instance.id().clone(),
+                None,
+                None,
+                None,
+            ))?;
+        }
+        for (index, (event, kind)) in [
+            ("__startup", ActionKind::Startup),
+            ("__shutdown", ActionKind::Shutdown),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            t.add_action(
+                ActionId::from_path(root.path().append_name(event)?),
+                root.clone(),
+                kind,
+                index as u32,
+                None,
+            )?;
+        }
         let path = |name: &str| root.path().append_name(name).unwrap();
         let mode = |name: &str| ModeId::from_path(path(name));
         let mut ports = Ports {
@@ -196,18 +239,20 @@ impl ComponentDefinition for Definition {
             output: None,
         };
         for (i, &name) in self.ports.iter().enumerate() {
-            match name {
-                "input" => ports.input = Some(t.input(name, i as u32)?),
-                "output" => ports.output = Some(t.output(name, i as u32)?),
+            let (slot, direction) = match name {
+                "input" => (&mut ports.input, PortDirection::Input),
+                "output" => (&mut ports.output, PortDirection::Output),
                 _ => unreachable!(),
-            }
+            };
+            let id = PortId::from_path(path(name));
+            t.add_port(id.clone(), root.clone(), direction, None, i as u32, None)?;
+            *slot = Some(id);
         }
         for (i, name) in self.modes.iter().enumerate() {
-            t.builder()
-                .add_mode(mode(name), root.clone(), None, i == 0)?;
+            t.add_mode(mode(name), root.clone(), None, i == 0)?;
         }
         for (i, Action(name, kind, scope)) in self.actions.iter().enumerate() {
-            t.builder().add_action(
+            t.add_action(
                 ActionId::from_path(path(name)),
                 root.clone(),
                 *kind,
@@ -253,7 +298,7 @@ impl ComponentDefinition for Definition {
                 relation
             });
             let scope = body.scope.map(mode);
-            t.builder().add_reaction(
+            t.add_reaction(
                 ReactionId::from_path(path(body.name)),
                 root.clone(),
                 relations,
@@ -272,6 +317,29 @@ impl ComponentDefinition for Definition {
                 },
             )?;
         }
-        Ok(ports)
+        Ok((instance, ports))
     }
+}
+
+/// Connect explicit ABI ports with the requested route semantics.
+#[allow(dead_code)]
+pub fn connect(
+    t: &mut ApplicationTopologyBuilder,
+    source: &Ports,
+    sink: &Ports,
+    semantics: ConnectionSemantics,
+) -> Result<(), TopologyAuthoringError> {
+    let output = source.output.as_ref().unwrap();
+    let input = sink.input.as_ref().unwrap();
+    let id = StablePath::from_name("boundary")?
+        .append_name(output.to_string())?
+        .append_name(input.to_string())?
+        .append_name("c0")?;
+    t.add_connection(
+        BoundaryId::from_path(id),
+        output.clone(),
+        input.clone(),
+        semantics,
+    )?;
+    Ok(())
 }

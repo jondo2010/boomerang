@@ -30,10 +30,10 @@ use super::{
     },
     packed::{PackedSliceBuilder, PackedSliceOverflow},
     ApplicationTopology, BoundaryId, ComponentInstanceId, CoordinationProjectionError,
-    DeploymentResolution, GlobalFederationImage, ImplementationId, OwnedCompiledDeployment,
-    OwnedCoordinationProjection, OwnedEnclaveImage, OwnedFederateImage, PortId, Reaction,
-    ReactionId, ReactorId, RequiredBinding, RequiredBindings, ResolvedInitializerAction,
-    ResolvedInitializerCapabilities, StableEnclaveId, StablePath,
+    DeploymentResolution, GlobalFederationImage, ImplementationId, LocalObservations,
+    OwnedCompiledDeployment, OwnedCoordinationProjection, OwnedEnclaveImage, OwnedFederateImage,
+    PortId, Reaction, ReactionId, ReactorId, RequiredBinding, RequiredBindings,
+    ResolvedInitializerAction, ResolvedInitializerCapabilities, StableEnclaveId, StablePath,
 };
 use crate::descriptor::{ActionSlotId, DescriptorBound, PortSlotId, ReactionSlotId, ReactorSlotId};
 use boomerang_runtime_types::image::{
@@ -47,8 +47,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use tinymap::TinyMap;
 
 mod enclave;
-mod program;
-pub use program::LocalProgram;
 mod schedule;
 pub use schedule::{PrecedenceCause, ReactionPrecedence};
 #[cfg(test)]
@@ -393,7 +391,7 @@ pub(super) fn lower(
 
 /// Resolve portable policies before selecting levels and local schedules.
 pub(super) fn lower_portable(
-    ports: Option<&mut LocalPorts>,
+    ports: Option<&mut LocalObservations>,
     mut providers: Option<&mut super::deferred::RecordedProviders>,
     deployment: &DeploymentResolution<'_>,
     options: &PortableOptions,
@@ -524,7 +522,7 @@ fn descriptor_slots<'a>(
 
 /// Materializes owner-issued runtime keys from completed semantic analysis.
 fn lower_image(
-    mut ports: Option<&mut LocalPorts>,
+    mut ports: Option<&mut LocalObservations>,
     deployment: &DeploymentResolution<'_>,
     analysis: &GlobalAnalysis,
     descriptor_slots: &BTreeMap<ComponentInstanceId, DescriptorSlots<'_>>,
@@ -941,5 +939,12 @@ const fn route_direction_rank(direction: RouteDirection) -> u8 {
     }
 }
 
-/// Optional local endpoint lookup for hosted observation.
-type LocalPorts = BTreeMap<PortId, boomerang_runtime_types::image::PortIndex>;
+/// Apply the same reactor and mode order used to lower one local enclave.
+pub(super) fn local_mode_ids(topology: &ApplicationTopology) -> Vec<&super::ModeId> {
+    let mut reactors = topology.reactors().collect::<Vec<_>>();
+    sort_by_encoded_identity(&mut reactors);
+    enclave::ordered_modes(topology, &reactors)
+        .into_iter()
+        .map(|(id, _)| id)
+        .collect()
+}

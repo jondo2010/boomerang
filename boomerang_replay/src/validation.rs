@@ -535,7 +535,7 @@ impl Validation {
             t == tag
                 && c.paths
                     .iter()
-                    .any(|p| &p.target == delivery && p.delays.is_empty())
+                    .any(|p| p.prerequisite_for(delivery).is_some())
         })?;
         Ok(self.decision())
     }

@@ -1,14 +1,36 @@
 //! Typed composition of compiler declarations without constructing runtime state.
+mod binding;
+mod component;
+mod ports;
+mod validation;
+pub use binding::ArgumentBinding;
+pub use component::ConfiguredComponent;
+pub use ports::{ComponentPorts, PortView};
+mod directory;
+pub use directory::{
+    ComponentTreeBuilder, ComponentWiring, InstanceDirectory, InstanceView, TreeNode,
+};
 mod import;
 pub use import::*;
 
 use super::*;
-use std::{
-    collections::BTreeMap,
-    marker::PhantomData,
-    num::NonZeroU64,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::borrow::Borrow;
+use std::{collections::BTreeMap, marker::PhantomData, num::NonZeroU64};
+
+tinymap::key_type!(
+    /// A numeric position within one fixed-width bank, independent of field order.
+    BankPosition
+);
+
+/// Allocate one dense slot per position after validating the declared width.
+fn bank_slots<T: Default>(member: BankMember) -> tinymap::TinyMap<BankPosition, T> {
+    (0..member.total()).map(|_| T::default()).collect()
+}
+
+/// Convert validated structural metadata to a local storage key.
+fn position(member: BankMember) -> BankPosition {
+    BankPosition::from(member.index() as usize)
+}
 
 /// Failure while authoring or validating an application topology.
 #[derive(Debug, thiserror::Error)]
@@ -33,19 +55,6 @@ pub enum TopologyAuthoringError {
     ForeignHandle,
 }
 
-/// A component's target-neutral declarations and typed public port surface.
-pub trait ComponentDefinition {
-    /// Public ports returned after successful declaration.
-    type Ports;
-    /// Stable component contract and version.
-    fn contract(&self) -> (&str, u64);
-    /// Declare component members; no runtime state is required.
-    fn declare(
-        &self,
-        topology: &mut ComponentTopology<'_>,
-    ) -> Result<Self::Ports, TopologyAuthoringError>;
-}
-
 /// Identifies the draft that issued a set of instance handles.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TopologyIdentity(NonZeroU64);
@@ -62,13 +71,7 @@ pub(super) struct DeclarationId {
 impl TopologyIdentity {
     /// Allocate once per draft. Uniqueness requires no synchronization of application data.
     pub(super) fn allocate() -> Result<Self, TopologyBuildError> {
-        static NEXT: AtomicU64 = AtomicU64::new(1);
-        let id = NEXT
-            .try_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| TopologyBuildError::IdentityExhausted)?;
-        Ok(Self(
-            NonZeroU64::new(id).expect("draft identities start at one"),
-        ))
+        super::try_new_owner().map(Self)
     }
 
     /// Check the origin of a configuration without comparing declarations.
@@ -94,7 +97,7 @@ pub struct Instance<P> {
 }
 impl<P> Instance<P> {
     /// Project a typed bundle while preserving the identity of this declaration.
-    fn project<Q>(&self, ports: Q) -> Instance<Q> {
+    pub(in crate::compiler) fn project<Q>(&self, ports: Q) -> Instance<Q> {
         Instance {
             owner: self.owner,
             id: self.id.clone(),
@@ -110,17 +113,6 @@ impl<P> Instance<P> {
     pub fn id(&self) -> &ComponentInstanceId {
         &self.id
     }
-}
-
-/// An enclave declared by one particular authoring builder.
-#[derive(Clone, Debug)]
-pub struct TopologyEnclave {
-    /// Identity that ties this enclave to its topology draft.
-    owner: TopologyIdentity,
-    /// Stable identity of the destination enclave.
-    id: StableEnclaveId,
-    /// Placement group for components assigned to this enclave.
-    placement: PlacementGroupId,
 }
 
 /// A typed input port. Handles do not require any payload runtime traits.
@@ -259,8 +251,6 @@ type Ordinals = BTreeMap<(PortId, PortId), u32>;
 pub struct TopologyDraft {
     /// Compiler declarations for the current draft.
     builder: ApplicationTopologyBuilder,
-    /// Origin of all handles issued by this draft.
-    owner: TopologyIdentity,
     /// Last issued generation. This counter stays outside the rollback boundary.
     generation: u64,
     /// Next connection ordinal for each ordered pair of endpoints.
@@ -271,185 +261,188 @@ pub struct TopologyDraft {
     selections: Vec<ImplementationBinding>,
 }
 /// Root ports and the complete directory of successfully declared interfaces.
-pub type ComponentTree<P> = (Instance<P>, BTreeMap<String, Instance<ComponentPorts>>);
+pub type ComponentTree<P> = (Instance<P>, InstanceDirectory);
+
+/// Changes that become visible together after successful port projection.
+struct Installation {
+    /// New declarations and connections in this transaction.
+    graph: ApplicationTopologyBuilder,
+    /// Descriptors absent from the committed catalog.
+    catalog: ImplementationCatalog,
+    /// Implementation choices for the new instances.
+    selections: Vec<ImplementationBinding>,
+}
+
+impl Installation {
+    /// Check compatibility against both earlier installations and this transaction.
+    fn select(
+        &mut self,
+        committed: &ImplementationCatalog,
+        instance: &Instance<ComponentPorts>,
+        component: &ConfiguredComponent,
+    ) -> Result<(), DeclarationError> {
+        self.selections.push(component.register_addition(
+            instance.id.clone(),
+            committed,
+            &mut self.catalog,
+        )?);
+        Ok(())
+    }
+}
+
 impl TopologyDraft {
     /// Return the identity that owns the issued handles.
     pub fn identity(&self) -> TopologyIdentity {
-        self.owner
+        self.builder.owner
     }
     /// Begin an application using its canonical stable identity.
     pub fn new(application: impl Into<Box<str>>) -> Result<Self, TopologyAuthoringError> {
         Ok(Self {
             builder: ApplicationTopologyBuilder::new(application)?,
-            owner: TopologyIdentity::allocate()?,
             generation: 0,
             connections: BTreeMap::new(),
             catalog: ImplementationCatalog::new(),
             selections: Vec::new(),
         })
     }
-    /// Compiler fixtures can populate raw records before final validation.
-    pub fn records(&mut self) -> &mut ApplicationTopologyBuilder {
-        &mut self.builder
+    /// Install a configured root and select its implementation for compilation.
+    pub fn install(
+        &mut self,
+        name: &str,
+        component: &ConfiguredComponent,
+    ) -> Result<Instance<ComponentPorts>, TopologyAuthoringError> {
+        self.install_projected(name, component, Ok)
     }
 
-    /// Declare a complete component tree in parent-first order. Publish only after validation.
-    pub fn component_tree<'a, P>(
+    /// Commit the projection and implementation selection together for one root.
+    pub(in crate::compiler) fn install_projected<P>(
         &mut self,
-        root: &str,
-        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
-        project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
-    ) -> Result<ComponentTree<P>, TopologyAuthoringError> {
-        self.component_tree_with_links(root, components, project, |_| Ok(Vec::new()))
-    }
-
-    /// Declare a complete component tree in parent-first order. Publish only after validation.
-    pub fn component_tree_with_links<'a, P>(
-        &mut self,
-        root: &str,
-        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent)>,
-        project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
-        wire: impl FnOnce(
-            &BTreeMap<String, Instance<ComponentPorts>>,
-        ) -> Result<Vec<PendingLink>, TopologyAuthoringError>,
-    ) -> Result<ComponentTree<P>, TopologyAuthoringError> {
-        let mut staged = self.builder.additions();
-        let mut catalog = ImplementationCatalog::new();
-        let mut selections = Vec::new();
-        let mut instances = BTreeMap::new();
-        for (path, component) in components {
-            let id = ReactorDeclaration::instance_id(path)?;
-            selections.push(component.register_addition(id, &self.catalog, &mut catalog)?);
-            let instance = if let Some((parent, child)) = path.rsplit_once('/') {
-                let parent = instances
-                    .get(parent)
-                    .ok_or(TopologyAuthoringError::ForeignHandle)?;
-                self.stage_child(&mut staged, parent, child, component)?
-            } else {
-                self.declare_component(
-                    &mut staged,
-                    StablePath::from_name(path)?,
-                    None,
-                    component,
-                    None,
-                )?
-            };
-            instances.insert(path.to_owned(), instance);
+        name: &str,
+        component: &ConfiguredComponent,
+        project: impl FnOnce(Instance<ComponentPorts>) -> Result<P, DeclarationError>,
+    ) -> Result<P, TopologyAuthoringError> {
+        if name.contains('/') {
+            return Err(TopologyAuthoringError::Wiring(
+                "expected a root name".into(),
+            ));
         }
-        let instance = instances
-            .get(root)
-            .ok_or(TopologyAuthoringError::ForeignHandle)?;
-        let updates = self.stage_links(&mut staged, wire(&instances)?)?;
-        let selected = self.builder.commit(staged, || {
-            project(&instance.ports)
-                .map(|ports| instance.project(ports))
-                .map_err(TopologyAuthoringError::from)
+        component.check_children(name, None)?;
+        let id = ComponentInstanceId::from_path(StablePath::from_name(name)?);
+        let (installation, instance) = self.stage_root(id, component)?;
+        self.commit_installation(installation, Ordinals::new(), || project(instance))
+    }
+
+    /// Install one complete tree and project its root ports before publishing any changes.
+    /// The tree must contain exactly one root and all intermediate parents.
+    pub fn install_tree<P>(
+        &mut self,
+        tree: &ComponentTreeBuilder<impl Sized, impl Borrow<ConfiguredComponent>>,
+        project: impl FnOnce(&ComponentPorts) -> Result<P, DeclarationError>,
+    ) -> Result<ComponentTree<P>, TopologyAuthoringError> {
+        let mut components = tree.ordered();
+        let (key, root) = components
+            .next()
+            .ok_or_else(|| TopologyAuthoringError::Wiring("component tree has no root".into()))?;
+        let (mut installation, instance) =
+            self.stage_root(root.id.clone(), root.component.borrow())?;
+        let mut instances = InstanceDirectory::default();
+        let mut installed = tinymap::TinySecondaryMap::new();
+        let root_key = instances.insert(root.path.clone(), root.name.clone(), None, None, instance);
+        installed.insert(key, root_key);
+        let mut links = Vec::new();
+        for (key, node) in components {
+            let parent = node.parent.ok_or_else(|| {
+                TopologyAuthoringError::Wiring(format!(
+                    "multiple component roots: {} and {}",
+                    root.name, node.name
+                ))
+            })?;
+            let parent = installed[parent];
+            let parent_id =
+                ReactorId::from_path(instances.at(parent).instance().id().path().clone());
+            let instance = self.declare_component(
+                &mut installation.graph,
+                node.id.clone(),
+                Some(parent_id),
+                node.bank.as_ref().map(|p| p.member),
+                node.scope.clone(),
+                node.component.borrow(),
+            )?;
+            installation.select(&self.catalog, &instance, node.component.borrow())?;
+            let child = instances.insert(
+                node.path.clone(),
+                node.name.clone(),
+                Some(parent),
+                node.bank.clone(),
+                instance,
+            );
+            installed.insert(key, child);
+        }
+        for (key, node) in tree.ordered() {
+            node.component
+                .borrow()
+                .check_children(&node.path, Some(instances.at(installed[key])))?;
+        }
+        for (key, node) in tree.ordered() {
+            let Some(wire) = node.wire else { continue };
+            links.extend(
+                wire(instances.at(installed[key]))
+                    .map_err(|e| TopologyAuthoringError::Wiring(format!("{}: {e}", node.path)))?,
+            );
+        }
+        let updates = self.stage_links(&mut installation.graph, links)?;
+        let root = instances.at(root_key).instance();
+        let selected = self.commit_installation(installation, updates, || {
+            project(&root.ports).map(|ports| root.project(ports))
         })?;
-        self.connections.extend(updates);
-        self.catalog.extend(catalog);
-        self.selections.extend(selections);
         Ok((selected, instances))
     }
 
-    /// Declare an instance without choosing an execution domain.
-    pub fn instance<D: ComponentDefinition>(
+    /// Start either form of installation without allocating an instance directory.
+    fn stage_root(
         &mut self,
-        name: &str,
-        definition: D,
-    ) -> Result<Instance<D::Ports>, TopologyAuthoringError> {
-        let mut staged = self.builder.additions();
-        let instance = self.declare_component(
-            &mut staged,
-            StablePath::from_name(name)?,
-            None,
-            definition,
-            None,
-        )?;
-        self.builder.commit(staged, || Ok(instance))
+        id: ComponentInstanceId,
+        component: &ConfiguredComponent,
+    ) -> Result<(Installation, Instance<ComponentPorts>), TopologyAuthoringError> {
+        let mut installation = Installation {
+            graph: self.builder.additions(),
+            catalog: ImplementationCatalog::new(),
+            selections: Vec::new(),
+        };
+        let instance =
+            self.declare_component(&mut installation.graph, id, None, None, None, component)?;
+        installation.select(&self.catalog, &instance, component)?;
+        Ok((installation, instance))
     }
 
-    /// Project a configured child under a parent from this graph.
-    pub fn child<P>(
+    /// Commit the graph only if projection succeeds. Failed attempts retain their generation.
+    fn commit_installation<P>(
         &mut self,
-        parent: &Instance<P>,
-        name: &str,
-        definition: &ConfiguredComponent,
-    ) -> Result<Instance<ComponentPorts>, TopologyAuthoringError> {
-        let mut staged = self.builder.additions();
-        let instance = self.stage_child(&mut staged, parent, name, definition)?;
-        self.builder.commit(staged, || Ok(instance))
+        installation: Installation,
+        updates: Ordinals,
+        project: impl FnOnce() -> Result<P, DeclarationError>,
+    ) -> Result<P, TopologyAuthoringError> {
+        let projected = self.builder.commit(installation.graph, || {
+            project().map_err(TopologyAuthoringError::from)
+        })?;
+        self.connections.extend(updates);
+        self.catalog.extend(installation.catalog);
+        self.selections.extend(installation.selections);
+        Ok(projected)
     }
 
-    /// Resolve a parent from this tree or an earlier committed declaration.
-    fn stage_child<P>(
-        &mut self,
-        staged: &mut ApplicationTopologyBuilder,
-        parent: &Instance<P>,
-        name: &str,
-        definition: &ConfiguredComponent,
-    ) -> Result<Instance<ComponentPorts>, TopologyAuthoringError> {
-        if self.owner != parent.owner {
-            return Err(TopologyAuthoringError::ForeignHandle);
-        }
-        self.declare_component(
-            staged,
-            import::port_path(parent.id.path(), name)?,
-            Some((ReactorId::from_path(parent.id.path().clone()), name)),
-            definition,
-            None,
-        )
-    }
-
-    /// Declare a shared enclave whose root component will have the given name.
-    pub fn enclave(&mut self, root_name: &str) -> Result<TopologyEnclave, TopologyAuthoringError> {
-        let path = StablePath::from_name(root_name)?;
-        let id = StableEnclaveId::from_path(path.clone());
-        let placement = PlacementGroupId::from_path(
-            StablePath::from_name("placement")?.append_name(path.to_string())?,
-        );
-        let mut staged = self.builder.additions();
-        staged.add_enclave(id.clone(), ReactorId::from_path(path))?;
-        staged.add_placement_group(placement.clone(), None)?;
-        self.builder.commit(staged, || {
-            Ok(TopologyEnclave {
-                owner: self.owner,
-                id,
-                placement,
-            })
-        })
-    }
-    /// Declare a component atomically, returning its typed ports on success.
-    pub fn component<D: ComponentDefinition>(
-        &mut self,
-        name: &str,
-        definition: D,
-        enclave: &TopologyEnclave,
-    ) -> Result<D::Ports, TopologyAuthoringError> {
-        let mut staged = self.builder.additions();
-        let instance = self.declare_component(
-            &mut staged,
-            StablePath::from_name(name)?,
-            None,
-            definition,
-            Some(enclave),
-        )?;
-        self.builder.commit(staged, || Ok(instance.ports))
-    }
     /// Add one declaration to the current transaction. Only the generation survives failure.
-    fn declare_component<D: ComponentDefinition>(
+    fn declare_component(
         &mut self,
         staged: &mut ApplicationTopologyBuilder,
-        path: StablePath,
-        parent: Option<(ReactorId, &str)>,
-        definition: D,
-        enclave: Option<&TopologyEnclave>,
-    ) -> Result<Instance<D::Ports>, TopologyAuthoringError> {
-        if enclave.is_some_and(|e| self.owner != e.owner) {
-            return Err(TopologyAuthoringError::ForeignHandle);
-        }
-        let root = ReactorId::from_path(path.clone());
-        let component = ComponentInstanceId::from_path(path);
-        let (contract, version) = definition.contract();
+        component: ComponentInstanceId,
+        parent: Option<ReactorId>,
+        bank: Option<BankMember>,
+        scope: Option<ModeId>,
+        definition: &ConfiguredComponent,
+    ) -> Result<Instance<ComponentPorts>, TopologyAuthoringError> {
+        let root = ReactorId::from_path(component.path().clone());
+        let descriptor = definition.descriptor();
         if self.builder.contains_component(&component) {
             return Err(TopologyBuildError::DuplicateIdentity {
                 kind: "component",
@@ -457,49 +450,12 @@ impl TopologyDraft {
             }
             .into());
         }
-        staged.add_component(ComponentInstance::from_ids(
+        let instance = staged.add_component(ComponentInstance::from_ids(
             component.clone(),
-            ContractId::new(contract)?,
-            version,
+            descriptor.contract_id().clone(),
+            descriptor.contract_version(),
         ))?;
-        let mut bank = None;
-        let mut scope = None;
-        if let Some((id, name)) = &parent {
-            let parent_id = ComponentInstanceId::from_path(id.path().clone());
-            if let Some(decl) = staged
-                .declaration(&parent_id)
-                .or_else(|| self.builder.declaration(&parent_id))
-            {
-                bank = decl.bank(name)?;
-                for field in &decl.fields {
-                    if let ReactorField::ScopedChild(n, mode) = field {
-                        if n == name {
-                            scope = Some(ModeId::from_path(id.path().append_name(mode.as_str())?));
-                        }
-                    }
-                }
-            }
-        }
-        let parent = parent.map(|(id, _)| id);
-        if let Some(enclave) = enclave {
-            staged.add_reactor(Reactor::placed(
-                root.clone(),
-                component.clone(),
-                parent,
-                None,
-                enclave.id.clone(),
-                Some(enclave.placement.clone()),
-                None,
-            ))?;
-        } else {
-            staged.add_logical_reactor(Reactor::new(
-                root.clone(),
-                component.clone(),
-                parent,
-                bank,
-                scope,
-            ))?;
-        }
+        staged.add_logical_reactor(Reactor::new(root.clone(), component, parent, bank, scope))?;
         for (position, name, kind) in [
             (0, "__startup", ActionKind::Startup),
             (1, "__shutdown", ActionKind::Shutdown),
@@ -519,21 +475,11 @@ impl TopologyDraft {
             .ok_or(TopologyBuildError::IdentityExhausted)?;
         self.generation = generation.get();
         let declaration = DeclarationId {
-            owner: self.owner,
+            owner: self.builder.owner,
             generation,
         };
-        let result = staged.declare(declaration, |builder| {
-            definition.declare(&mut ComponentTopology {
-                builder,
-                root,
-                declaration,
-            })
-        })?;
-        Ok(Instance {
-            owner: self.owner,
-            id: component,
-            ports: result,
-        })
+        let ports = definition.declare(staged, root, declaration)?;
+        Ok(instance.project(ports))
     }
     /// Connect matching payloads with an immediate logical connection.
     pub fn connect<T>(
@@ -609,7 +555,7 @@ impl TopologyDraft {
         } in links
         {
             for (id, declaration) in &endpoints {
-                if declaration.owner != self.owner
+                if declaration.owner != self.builder.owner
                     || !(staged.accepts(id, *declaration) || self.builder.accepts(id, *declaration))
                 {
                     return Err(TopologyAuthoringError::ForeignHandle);
@@ -632,90 +578,18 @@ impl TopologyDraft {
         }
         Ok(updates)
     }
-    /// Freeze the graph and its instance bindings together.
-    pub fn finish_configured(
-        self,
-    ) -> Result<
-        (
-            ApplicationTopology,
-            ImplementationCatalog,
-            Vec<ImplementationBinding>,
-        ),
-        TopologyAuthoringError,
-    > {
-        let graph = self.builder.finish_with_identity(self.owner)?;
-        Ok((graph, self.catalog, self.selections))
+    /// Validate the graph and retain its implementation catalog and selections.
+    pub fn finish(self) -> Result<crate::authoring::AuthoredApplication, TopologyAuthoringError> {
+        Ok(crate::authoring::AuthoredApplication {
+            topology: self.builder.finish()?,
+            catalog: self.catalog,
+            selections: self.selections,
+            bindings: Default::default(),
+        })
     }
-    /// Validate and produce the authoritative canonical topology.
-    pub fn finish(self) -> Result<ApplicationTopology, TopologyAuthoringError> {
-        Ok(self.finish_configured()?.0)
-    }
-}
 
-/// Declaration context for one component, backed by the compiler's existing builder.
-pub struct ComponentTopology<'a> {
-    /// Staged topology that receives this component.
-    builder: &'a mut ApplicationTopologyBuilder,
-    /// Root reactor that owns the component ports.
-    root: ReactorId,
-    /// Origin shared by all handles from this declaration.
-    declaration: DeclarationId,
-}
-impl ComponentTopology<'_> {
-    /// Stable identity of this component's root reactor.
-    pub fn root(&self) -> &ReactorId {
-        &self.root
-    }
-    /// Add records to this transaction. The compiler validates cross-references at freeze time.
-    pub fn builder(&mut self) -> &mut ApplicationTopologyBuilder {
-        self.builder
-    }
-    /// Register a scalar port or bank member under the root reactor.
-    fn port(
-        &mut self,
-        name: &str,
-        direction: PortDirection,
-        position: u32,
-        bank: Option<BankMember>,
-    ) -> Result<PortId, TopologyAuthoringError> {
-        let id = PortId::from_path(if bank.is_some() {
-            import::port_path(self.root.path(), name)?
-        } else {
-            self.root.path().append_name(name)?
-        });
-        self.builder.add_port(
-            id.clone(),
-            self.root.clone(),
-            direction,
-            bank,
-            position,
-            None,
-        )?;
-        self.builder.bind_port(&id, self.declaration)?;
-        Ok(id)
-    }
-    /// Declare a scalar input and return its typed handle.
-    pub fn input<T>(
-        &mut self,
-        name: &str,
-        position: u32,
-    ) -> Result<TopologyInput<T>, TopologyAuthoringError> {
-        Ok(TopologyInput {
-            id: self.port(name, PortDirection::Input, position, None)?,
-            declaration: self.declaration,
-            payload: PhantomData,
-        })
-    }
-    /// Declare a scalar output and return its typed handle.
-    pub fn output<T>(
-        &mut self,
-        name: &str,
-        position: u32,
-    ) -> Result<TopologyOutput<T>, TopologyAuthoringError> {
-        Ok(TopologyOutput {
-            id: self.port(name, PortDirection::Output, position, None)?,
-            declaration: self.declaration,
-            payload: PhantomData,
-        })
+    /// Freeze only the structural graph for independent placement or external binding.
+    pub fn finish_topology(self) -> Result<ApplicationTopology, TopologyAuthoringError> {
+        Ok(self.builder.finish()?)
     }
 }

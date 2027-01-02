@@ -110,6 +110,10 @@ fn explicit_ceilings_reject_the_burst() -> anyhow::Result<()> {
     use rx::runtime::StorageLimits;
     for limits in [
         StorageLimits {
+            payloads: Some(0),
+            ..Default::default()
+        },
+        StorageLimits {
             commands: Some(64),
             ..Default::default()
         },
@@ -127,7 +131,20 @@ fn explicit_ceilings_reject_the_burst() -> anyhow::Result<()> {
         app.component::<Burst>("main", (drops.clone(), None))?;
         let graph = app.finish()?;
         let compiled = graph.compile()?;
-        assert!(compiled.run_with_limits(None, limits).is_err());
+        let error = compiled
+            .run_with_limits(None, limits)
+            .err()
+            .expect("storage limit");
+        if limits.payloads == Some(0) {
+            assert!(matches!(
+                error.downcast_ref::<rx::runtime::ExecutionError>(),
+                Some(rx::runtime::ExecutionError::Capacity {
+                    resource: "payloads"
+                })
+            ));
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            continue;
+        }
         assert_eq!(
             drops.load(Ordering::SeqCst),
             if limits.commands.is_some() { 65 } else { 97 }

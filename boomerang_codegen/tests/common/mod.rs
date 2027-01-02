@@ -25,13 +25,13 @@ pub mod controller {
     }
 }
 pub fn topology() -> ApplicationTopology {
-    let mut topology = TopologyDraft::new("app").unwrap();
-    let enclave = topology.enclave("first").unwrap();
-    topology
-        .component("first", controller::definition(), &enclave)
+    let mut topology = ApplicationTopologyBuilder::new("app").unwrap();
+    let enclave = "first";
+    controller::definition()
+        .install(&mut topology, "first", Some(enclave))
         .unwrap();
-    topology
-        .component("second", controller::definition(), &enclave)
+    controller::definition()
+        .install(&mut topology, "second", Some(enclave))
         .unwrap();
     topology.finish().unwrap()
 }

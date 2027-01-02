@@ -33,21 +33,17 @@ pub trait InterfacePorts {
 }
 impl PortField for () {
     type Handle = ();
-    fn bind(_: &ComponentPorts, _: &str) -> Result<(), DeclarationError> {
+    fn bind(_: PortView<'_>) -> Result<(), DeclarationError> {
         Ok(())
     }
-    fn declare(
-        _: &str,
-        _: &mut Vec<ReactorField>,
-        _: SchemaLookup,
-    ) -> Result<(), DeclarationError> {
+    fn declare(_: &str, _: &mut InterfaceFields, _: SchemaLookup) -> Result<(), DeclarationError> {
         Ok(())
     }
 }
 
 /// Builder-owned storage for port metadata from portable interface declarations.
 #[doc(hidden)]
-pub type InterfaceFields = Vec<ReactorField>;
+pub use crate::builder::compiler::deferred::InterfaceFields;
 
 /// Payload lookup for statically sized interfaces.
 #[doc(hidden)]
@@ -68,35 +64,21 @@ pub trait PortField {
     #[doc(hidden)]
     fn declare(
         name: &str,
-        _: &mut Vec<ReactorField>,
+        _: &mut InterfaceFields,
         _: SchemaLookup,
     ) -> Result<(), DeclarationError> {
         Err(DeclarationError::Port(format!(
             "{name} requires a static port shape"
         )))
     }
-    /// Resolve `name` against the compiled port directory and check the expected field type.
-    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError>;
-
-    /// Resolve a nested field relative to the enclosing interface path.
-    #[doc(hidden)]
-    fn bind_field(
-        ports: &ComponentPorts,
-        prefix: &str,
-        field: &str,
-    ) -> Result<Self::Handle, DeclarationError> {
-        if prefix.is_empty() {
-            Self::bind(ports, field)
-        } else {
-            Self::bind(ports, &format!("{prefix}.{field}"))
-        }
-    }
+    /// Project a resolved field or bank onto a typed handle.
+    fn bind(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError>;
 }
 impl<T: 'static> PortField for Input<T> {
     type Handle = TopologyInput<T>;
     fn declare(
         name: &str,
-        fields: &mut Vec<ReactorField>,
+        fields: &mut InterfaceFields,
         lookup: SchemaLookup,
     ) -> Result<(), DeclarationError> {
         let local = std::any::TypeId::of::<T>();
@@ -107,15 +89,15 @@ impl<T: 'static> PortField for Input<T> {
         ));
         Ok(())
     }
-    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        ports.input(name)
+    fn bind(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.input()
     }
 }
 impl<T: 'static> PortField for Output<T> {
     type Handle = TopologyOutput<T>;
     fn declare(
         name: &str,
-        fields: &mut Vec<ReactorField>,
+        fields: &mut InterfaceFields,
         lookup: SchemaLookup,
     ) -> Result<(), DeclarationError> {
         let local = std::any::TypeId::of::<T>();
@@ -126,34 +108,29 @@ impl<T: 'static> PortField for Output<T> {
         ));
         Ok(())
     }
-    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        ports.output(name)
+    fn bind(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.output()
     }
 }
 impl<T: PortField> PortField for Bank<T> {
     type Handle = Vec<T::Handle>;
-    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        (0..ports.width(name))
-            .map(|i| T::bind(ports, &format!("{name}[{i}]")))
-            .collect()
+    fn bind(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        ports.members().map(T::bind).collect()
     }
 }
 impl<T: PortField, const N: usize> PortField for [T; N] {
     type Handle = [T::Handle; N];
     fn declare(
         name: &str,
-        fields: &mut Vec<ReactorField>,
+        fields: &mut InterfaceFields,
         lookup: SchemaLookup,
     ) -> Result<(), DeclarationError> {
-        for i in 0..N {
-            T::declare(&format!("{name}[{i}]"), fields, lookup)?;
-        }
-        Ok(())
+        fields.bank(name, N, |member| T::declare(name, member, lookup))
     }
-    fn bind(ports: &ComponentPorts, name: &str) -> Result<Self::Handle, DeclarationError> {
-        Bank::<T>::bind(ports, name)?
+    fn bind(ports: PortView<'_>) -> Result<Self::Handle, DeclarationError> {
+        Bank::<T>::bind(ports)?
             .try_into()
-            .map_err(|_| DeclarationError::Port(name.into()))
+            .map_err(|_| DeclarationError::Port(ports.name().into()))
     }
 }
 
@@ -169,7 +146,7 @@ pub struct Immediate {
     /// Target initializer metadata by instance identity.
     pub(crate) bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
     /// Provides public ports by full instance path.
-    pub(crate) instances_by_path: BTreeMap<String, Instance<ComponentPorts>>,
+    pub(crate) instances_by_path: InstanceDirectory,
     /// Collects hosted factories and input endpoints.
     #[cfg(feature = "hosted")]
     pub(crate) live: crate::hosted::LiveBindings,
@@ -188,7 +165,7 @@ impl crate::ApplicationBuilder<Immediate> {
             mode: Immediate {
                 topology: TopologyDraft::new(name)?,
                 bindings: BTreeMap::new(),
-                instances_by_path: BTreeMap::new(),
+                instances_by_path: InstanceDirectory::default(),
                 #[cfg(feature = "hosted")]
                 live: Default::default(),
                 bounds: None,
@@ -249,43 +226,19 @@ impl crate::ApplicationBuilder<Immediate> {
     }
 
     /// Registers the component tree and indexes its public ports by path.
-    pub(crate) fn install_tree<'a, I: Describe>(
+    pub(crate) fn install_tree<I: Describe>(
         &mut self,
-        root: &str,
-        components: impl IntoIterator<Item = (&'a str, &'a ConfiguredComponent, Option<Wiring>)>,
+        components: &ComponentTreeBuilder<impl Sized>,
     ) -> Result<ComponentHandle<I>>
     where
         <I::Declaration as Reactor>::Interface: InterfacePorts,
     {
-        let components: Vec<_> = components.into_iter().collect();
-        let (selected, instances) = self.mode.topology.component_tree_with_links(
-            root,
-            components.iter().map(|&(path, c, _)| (path, c)),
-            <I::Declaration as Reactor>::Interface::ports,
-            |tree| {
-                let mut links = Vec::new();
-                for &(path, _, wire) in &components {
-                    let Some(wire) = wire else { continue };
-                    links.extend(
-                        wire(tree, path)
-                            .map_err(|e| TopologyAuthoringError::Wiring(format!("{path}: {e}")))?,
-                    );
-                }
-                Ok(links)
-            },
-        )?;
+        let (selected, instances) = self
+            .mode
+            .topology
+            .install_tree(components, <I::Declaration as Reactor>::Interface::ports)?;
         self.mode.instances_by_path.extend(instances);
         Ok(selected)
-    }
-
-    /// Install a compiler declaration directly and return its typed ports.
-    #[doc(hidden)]
-    pub fn declare<D: ComponentDefinition>(
-        &mut self,
-        name: &str,
-        definition: D,
-    ) -> DeclarationResult<D::Ports> {
-        Ok(self.mode.topology.instance(name, definition)?)
     }
 
     /// Get the public ports of an assembled instance by its slash-separated path.
@@ -357,12 +310,10 @@ impl crate::ApplicationBuilder<Immediate> {
 
     /// Validate and freeze all declarations.
     pub fn finish(self) -> Result<ConfiguredTopology> {
-        let (graph, catalog, selections) = self.mode.topology.finish_configured()?;
+        let mut authored = self.mode.topology.finish()?;
+        authored.bindings = self.mode.bindings;
         Ok(ConfiguredTopology {
-            bindings: self.mode.bindings,
-            graph,
-            catalog,
-            selections,
+            authored,
             #[cfg(feature = "hosted")]
             inputs: self.mode.live.inputs,
             #[cfg(feature = "hosted")]
@@ -370,10 +321,6 @@ impl crate::ApplicationBuilder<Immediate> {
         })
     }
 }
-
-/// Result of installing a component with a known port bundle.
-#[doc(hidden)]
-pub type DeclarationResult<P> = Result<Instance<P>>;
 
 /// A component declaration accepted by the topology builder.
 pub trait Component {
@@ -458,62 +405,53 @@ where
 
 /// A validated logical topology with optional host factories.
 pub struct ConfiguredTopology {
-    /// Target initializer metadata by instance identity.
-    bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
-    /// Validated instances and connections for placement.
-    pub(crate) graph: ApplicationTopology,
-    /// Available implementations for deployment resolution.
-    pub(crate) catalog: ImplementationCatalog,
-    /// Implementation choices for individual instances.
-    pub(crate) selections: Vec<ImplementationBinding>,
+    /// Common compiler input for hosted execution and code generation.
+    pub(crate) authored: AuthoredApplication,
     /// Input endpoints and observation hooks for hosted execution.
     #[cfg(feature = "hosted")]
     pub(crate) inputs: crate::hosted::Inputs<crate::hosted::HostedValue>,
     /// Deferred hosted factories by instance path.
     #[cfg(feature = "hosted")]
-    pub(crate) exports: BTreeMap<String, crate::hosted::Export>,
+    pub(crate) exports: BTreeMap<ComponentInstanceId, crate::hosted::Export>,
+}
+
+/// Preserve the concrete errors exposed by the facade before compilation moved into the builder.
+pub(crate) fn compilation_error(
+    error: crate::builder::authoring::LocalCompilationError,
+) -> anyhow::Error {
+    use crate::builder::authoring::LocalCompilationError::*;
+    match error {
+        Target(error) => error.into(),
+        Resolve(error) => error.into(),
+        Lower(error) => error.into(),
+        Feedback(paths, error) => {
+            anyhow::Error::new(error).context(format!("immediate feedback cycle through {paths}"))
+        }
+    }
 }
 
 impl ConfiguredTopology {
     /// Borrow the stable graph for placement.
     pub fn topology(&self) -> &ApplicationTopology {
-        &self.graph
+        &self.authored.topology
     }
 
     /// Pass the frozen topology to the deployment compiler.
     pub fn into_topology(self) -> ApplicationTopology {
-        self.graph
+        self.authored.topology
     }
 
     /// Compile a local program without consuming the graph or running a factory.
     pub fn compile_for(&self, target: &str) -> Result<LocalProgram> {
-        self.compile_local(TargetTriple::new(target)?, &Default::default())
-    }
-
-    /// Resolves local placement and compiles the selected target program.
-    pub(crate) fn compile_local(
-        &self,
-        target: TargetTriple,
-        options: &local::PortableOptions,
-    ) -> Result<LocalProgram> {
-        let resolved = DeploymentResolution::local_borrowed(
-            &self.graph,
-            &self.catalog,
-            &self.selections,
-            target,
-        )?;
-        Ok(LocalProgram::compile(resolved, options)?)
+        self.authored
+            .compile_local(TargetTriple::new(target)?, &Default::default(), None, None)
+            .map_err(compilation_error)
     }
 }
 
 impl From<ConfiguredTopology> for AuthoredApplication {
     fn from(graph: ConfiguredTopology) -> Self {
-        Self {
-            topology: graph.graph,
-            catalog: graph.catalog,
-            selections: graph.selections,
-            bindings: graph.bindings,
-        }
+        graph.authored
     }
 }
 

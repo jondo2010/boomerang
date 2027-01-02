@@ -4,7 +4,7 @@
 //! The compiler uses the resulting tree to select implementations and check resource bounds.
 //! Target initialization remains separate from metadata collection.
 
-use crate::builder::authoring::{RootConfig, TargetBinding};
+use crate::builder::authoring::{ChildHandle, RootConfig, TargetBinding};
 use crate::builder::compiler::*;
 use crate::builder::DescriptorBounds;
 use crate::topology::InterfacePorts;
@@ -22,12 +22,10 @@ pub(crate) fn schema_for<D: Reactor>(id: TypeId) -> Option<&'static str> {
     D::Interface::payload_key(id).or_else(|| D::Resources::payload_key(id))
 }
 
-/// Maps instance paths to configured components.
-type Tree = BTreeMap<String, (ConfiguredComponent, Option<crate::topology::Wiring>)>;
 /// Accumulates a component tree before topology installation.
 struct Collection {
     /// Components indexed by full instance path.
-    tree: Tree,
+    tree: ComponentTreeBuilder<()>,
     /// Target initializer details by instance identity.
     bindings: BTreeMap<ComponentInstanceId, TargetBinding>,
     /// Implementation stack for recursive child detection.
@@ -41,18 +39,20 @@ struct Collection {
 /// Type-erased traversal stays on the build host.
 #[derive(Clone, Copy)]
 #[doc(hidden)]
-pub struct ChildMetadata(fn(&mut Collection, &str, &dyn Any) -> Result<()>);
+pub struct ChildMetadata(
+    fn(&mut Collection, &TreeNode, &ChildHandle, &str, &dyn Any) -> Result<()>,
+);
 impl ChildMetadata {
     /// Captures the implementation that checks the erased child configuration.
     pub(crate) fn of<I: Describe>() -> Self
     where
         <I::Declaration as Reactor>::Config: 'static,
     {
-        Self(|collection, path, config| {
+        Self(|collection, parent, handle, name, config| {
             let config = config
                 .downcast_ref()
                 .context("child configuration type mismatch")?;
-            collection.collect::<I>(path, config)
+            collection.collect::<I>(Some((parent, handle)), name, config)
         })
     }
 }
@@ -60,12 +60,14 @@ impl Collection {
     /// Resolves one component and visits its configured descendants.
     fn collect<I: Describe>(
         &mut self,
-        path: &str,
+        parent: Option<(&TreeNode, &ChildHandle)>,
+        name: &str,
         config: &<I::Declaration as Reactor>::Config,
     ) -> Result<()>
     where
         <I::Declaration as Reactor>::Config: 'static,
     {
+        let path = parent.map_or_else(|| name.to_owned(), |(p, _)| format!("{}/{name}", p.path()));
         ensure!(
             !I::REQUIRES_CLOCK,
             "cannot generate initializer for {path} with #[clock]. Use hosted native execution or select an implementation without #[clock]"
@@ -74,14 +76,35 @@ impl Collection {
             !self.ancestors.contains(&TypeId::of::<I>()),
             "recursive child at {path}"
         );
+        self.ancestors.push(TypeId::of::<I>());
+        let (plan, children) = plan::configured_plan::<I>(&path, config)?;
+        let (contract, version) = self.identity.contract::<I>();
+        let projection = crate::builder::authoring::project(
+            &plan,
+            contract,
+            I::implementation_name(),
+            schema_for::<I::Declaration>,
+        )
+        .map_err(anyhow::Error::msg)?;
+        let component = projection
+            .reactor
+            .resolve_version(version, self.bounds, I::SENDERS)?;
+        let wire = crate::topology::wiring::<I::Declaration>();
+        let node = match parent {
+            Some((parent, handle)) => {
+                self.tree
+                    .insert_child(parent, handle, component, wire, ())?
+            }
+            None => self.tree.insert(None, name, component, wire, ())?,
+        };
         if let Some((module, facade)) = I::initializer_source() {
             self.bindings.insert(
-                ReactorDeclaration::instance_id(path)?,
+                node.id().clone(),
                 TargetBinding {
                     module,
                     facade,
                     state: I::implementation_name(),
-                    config: if self.ancestors.is_empty() {
+                    config: if parent.is_none() {
                         root_config(config)
                     } else {
                         RootConfig::Child
@@ -89,34 +112,20 @@ impl Collection {
                 },
             );
         }
-        self.ancestors.push(TypeId::of::<I>());
-        let (plan, children) = plan::configured_plan::<I>(path, config)?;
-        let (contract, version) = self.identity.contract::<I>();
-        let component = crate::builder::authoring::project(
-            &plan,
-            contract,
-            I::implementation_name(),
-            schema_for::<I::Declaration>,
-        )
-        .map_err(anyhow::Error::msg)?
-        .resolve_version(version, self.bounds, I::SENDERS)?;
-        ensure!(
-            self.tree
-                .insert(
-                    path.to_owned(),
-                    (component, crate::topology::wiring::<I::Declaration>())
-                )
-                .is_none(),
-            "duplicate child {path}"
-        );
         for (
-            name,
+            key,
             plan::ChildConfig {
                 config, metadata, ..
             },
         ) in children
         {
-            (metadata.0)(self, &format!("{path}/{name}"), config.as_ref())?;
+            (metadata.0)(
+                self,
+                &node,
+                &projection.children[key],
+                &plan.children()[key].path,
+                config.as_ref(),
+            )?;
         }
         self.ancestors.pop();
         Ok(())
@@ -136,20 +145,14 @@ where
     <I::Declaration as Reactor>::Config: 'static,
 {
     let mut collection = Collection {
-        tree: Tree::new(),
+        tree: ComponentTreeBuilder::default(),
         bindings: BTreeMap::new(),
         ancestors: Vec::new(),
         identity,
         bounds,
     };
-    collection.collect::<I>(name, config)?;
-    let selected = builder.install_tree::<I>(
-        name,
-        collection
-            .tree
-            .iter()
-            .map(|(path, (c, wire))| (path.as_str(), c, *wire)),
-    )?;
+    collection.collect::<I>(None, name, config)?;
+    let selected = builder.install_tree::<I>(&collection.tree)?;
     builder.mode.bindings.extend(collection.bindings);
     Ok(selected)
 }

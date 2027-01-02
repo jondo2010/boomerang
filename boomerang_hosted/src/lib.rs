@@ -75,12 +75,17 @@
 mod capture;
 #[cfg(feature = "replay")]
 mod monitor;
+#[cfg(feature = "replay")]
+mod prefetch;
 pub use capture::CaptureBinding;
 #[cfg(feature = "replay")]
 pub use monitor::DeliveryReport;
 #[cfg(feature = "replay")]
 #[doc(hidden)]
 pub use monitor::ReplayMonitor;
+#[cfg(feature = "replay")]
+#[doc(hidden)]
+pub use prefetch::PrefetchWorkers;
 mod clock;
 mod diagnostics;
 pub use diagnostics::diagnostics;
@@ -91,6 +96,8 @@ mod local;
 mod worker;
 pub use dynamic::{LocalStorage, PayloadRows, StorageLimits};
 pub use local::{LocalError, PreparedLocal};
+#[cfg(feature = "parallel")]
+pub use local::{LocalResources, RunOptions};
 #[cfg(feature = "federated")]
 pub mod federated;
 #[cfg(feature = "federated")]

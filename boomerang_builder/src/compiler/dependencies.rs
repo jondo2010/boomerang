@@ -67,6 +67,31 @@ enum Node<'a> {
 }
 
 impl deferred::Boundary {
+    /// Preserve implementation identities under declared roots. Exclude auxiliary providers.
+    pub fn implementations(
+        &self,
+        app: &crate::authoring::AuthoredApplication,
+    ) -> BTreeMap<ComponentInstanceId, ImplementationId> {
+        app.selections
+            .iter()
+            .filter(|binding| {
+                self.roots.iter().any(|root| {
+                    binding
+                        .component()
+                        .path()
+                        .segments()
+                        .starts_with(root.path().segments())
+                })
+            })
+            .map(|binding| {
+                (
+                    binding.component().clone(),
+                    binding.implementation().clone(),
+                )
+            })
+            .collect()
+    }
+
     /// Project only the selected implementations. Keep root links separate for later cuts.
     pub fn relations(
         &self,

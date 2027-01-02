@@ -266,7 +266,7 @@ fn project(
         if let Some(callback) = image.authored_callback(key) {
             positions.insert(
                 (callback.component, callback.position),
-                (key, callback.arguments),
+                (key, callback.layout),
             );
         }
     }
@@ -461,72 +461,48 @@ fn project(
         for (i, m) in decl.reactions.iter().enumerate() {
             let id = &m.name;
             export(&root.append_name(id.as_str())?, BindingKind::Reaction);
-            let (reaction, ports) = positions
+            let (reaction, layout) = positions
                 .remove(&(instance, i))
                 .context("unresolved callback")?;
             let mut parameters = Vec::new();
-            let bindings = m.bind_arguments(ports)?;
-            let mut member_count = 0;
-            max_args = max_args.max(bindings.len());
-            for binding in bindings {
-                let required = matches!(
-                    binding,
-                    ArgumentBinding::Read(_, _, true) | ArgumentBinding::ActionRead(_, _, true)
-                );
-                let mut timer = quote!(None);
-                let (role, path, port) = match binding {
-                    ArgumentBinding::ActionRead(path, p, _) => {
-                        let i = p.as_u32();
-                        timer = quote!(Some(ActionIndex::new(#i)));
-                        (quote!(Read), path, quote!(None))
-                    }
-                    ArgumentBinding::Schedule(path, p) | ArgumentBinding::Presence(path, p) => {
-                        let i = p.as_u32();
-                        timer = quote!(Some(ActionIndex::new(#i)));
-                        let role = if matches!(binding, ArgumentBinding::Schedule(..)) {
-                            quote!(Schedule)
-                        } else {
-                            quote!(Presence)
-                        };
-                        (role, path, quote!(None))
-                    }
-                    ArgumentBinding::Read(path, p, _) | ArgumentBinding::Write(path, p) => {
-                        let i = p.as_u32();
-                        let role = if matches!(binding, ArgumentBinding::Read(..)) {
-                            quote!(Read)
-                        } else {
-                            quote!(Write)
-                        };
-                        (role, path, quote!(Some(PortIndex::new(#i))))
-                    }
-                    ArgumentBinding::Transition(path, kind) => {
-                        let role = match kind {
-                            ModeTransitionKind::Reset => quote!(Reset),
-                            ModeTransitionKind::History => quote!(History),
-                        };
-                        (role, path, quote!(None))
-                    }
-                    ArgumentBinding::Bank {
-                        path,
-                        write,
-                        members,
-                    } => {
-                        member_count += members.len();
-                        let role = if write { quote!(Write) } else { quote!(Read) };
-                        let members = members.into_iter().map(|(name, port)| {
-                            let port = indices::port(port);
-                            quote!((#name, #port))
-                        });
-                        parameters.push(quote!(portable::Parameter{role:api::Role::#role,path:#path,port:None,timer:None,required:false,members:&[#(#members),*]}));
-                        continue;
-                    }
-                    ArgumentBinding::Tag => (quote!(Tag), "", quote!(None)),
-                    ArgumentBinding::Stop => (quote!(Stop), "", quote!(None)),
+            max_args = max_args.max(layout.parameters.len()).max(layout.members);
+            for parameter in &layout.parameters {
+                use boomerang_builder::authoring::Access;
+                let role = match parameter.role {
+                    Access::Read => quote!(Read),
+                    Access::Write => quote!(Write),
+                    Access::Presence => quote!(Presence),
+                    Access::Schedule => quote!(Schedule),
+                    Access::Tag => quote!(Tag),
+                    Access::Stop => quote!(Stop),
+                    Access::Transition(ModeTransitionKind::Reset) => quote!(Reset),
+                    Access::Transition(ModeTransitionKind::History) => quote!(History),
+                    other => anyhow::bail!("unsupported callback access {other:?} in {id}"),
                 };
-                parameters.push(quote!(portable::Parameter{role:api::Role::#role,path:#path,port:#port,timer:#timer,required:#required,members:&[]}));
+                let path = parameter.path.as_ref();
+                let required = parameter.required;
+                let timer = match parameter.timer {
+                    Some(key) => {
+                        let i = key.as_u32();
+                        quote!(Some(ActionIndex::new(#i)))
+                    }
+                    None => quote!(None),
+                };
+                let port = match parameter.port {
+                    Some(key) => {
+                        let i = key.as_u32();
+                        quote!(Some(PortIndex::new(#i)))
+                    }
+                    None => quote!(None),
+                };
+                let members = parameter.members.iter().map(|(name, port)| {
+                    let name = name.as_ref();
+                    let port = indices::port(*port);
+                    quote!((#name, #port))
+                });
+                parameters.push(quote!(portable::Parameter{role:api::Role::#role,path:#path,port:#port,timer:#timer,required:#required,members:&[#(#members),*]}));
             }
 
-            max_args = max_args.max(member_count);
             let triggers = m.triggers.iter().map(|t| match t {
                 ReactionTrigger::Reset => "reset",
                 ReactionTrigger::Startup => "startup",
